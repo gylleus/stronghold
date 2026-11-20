@@ -7,6 +7,24 @@ use crate::chat::config::MODEL_ENV;
 use crate::ui::settings::{GeneralInfo, KingStatus, NotifyStatus, PaneContext};
 
 impl StrongholdApp {
+    pub fn configure_mcp_auth(
+        &mut self,
+        service: crate::mcp_auth::Result<crate::mcp_auth::Service>,
+    ) {
+        if let Ok(service) = &service {
+            self.whip_window
+                .mcp_servers
+                .set_auth_headers(crate::mcp_auth::ui::provider(service.clone()));
+        }
+        self.whip_window.mcp_auth.configure(service);
+        let _ = self.whip_window.mcp_servers.status();
+    }
+
+    pub(super) fn open_mcp_settings(&mut self) {
+        self.whip_window.open = true;
+        self.whip_window.section = crate::ui::settings::Section::McpServers;
+    }
+
     /// Opens the Settings window on the section it showed last (⌘,, "Settings…").
     pub(super) fn open_settings(&mut self) {
         self.whip_window.open_settings();
@@ -15,6 +33,23 @@ impl StrongholdApp {
     /// Draws the Settings window and applies what was saved in it.
     pub(super) fn settings_window(&mut self, ctx: &egui::Context, now_ms: i64) {
         self.whip_window.mcp_servers.tick();
+        let (probes, notices) = self
+            .whip_window
+            .mcp_auth
+            .tick(&self.whip_window.mcp_servers.snapshot, ctx);
+        for name in probes {
+            self.whip_window.mcp_servers.test(&name);
+        }
+        for name in notices {
+            let notice = crate::notify::Incoming::new(
+                crate::notify::Source::NeedsInput,
+                crate::notify::Severity::Warn,
+                &format!("{name} needs login in Stronghold"),
+                "Open Settings → MCP servers to log in.",
+            )
+            .with_target(format!("{}{name}:{now_ms}", crate::mcp_auth::ui::TARGET));
+            self.raise(notice);
+        }
         if self.whip_window.mcp_servers.busy() {
             ctx.request_repaint_after(std::time::Duration::from_millis(100));
         }

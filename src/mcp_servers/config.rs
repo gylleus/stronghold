@@ -32,6 +32,7 @@ pub(super) struct Connection {
     pub headers: BTreeMap<String, String>,
     pub enabled: bool,
     pub invalid: Option<String>,
+    pub auth_error: Option<super::AuthUnavailable>,
     pub secrets: Vec<String>,
 }
 impl Connection {
@@ -79,10 +80,9 @@ impl Inventory {
                 .iter()
                 .any(|other| other.name == entry.name && c.identity_differs(&other.connection));
             row.endpoints.push(EndpointView {
-                canonical_url: (c.transport == Transport::Http)
+                canonical_url: (c.transport == Transport::Http && c.invalid.is_none())
                     .then(|| sanitize::oauth_identity(&c.url))
                     .flatten(),
-                login: None,
                 source: entry.source,
                 transport: c.transport,
                 status: if !c.enabled {
@@ -391,6 +391,7 @@ fn parse(v: Value, source: Source) -> Connection {
         headers,
         enabled: v["enabled"] != false,
         invalid,
+        auth_error: None,
         secrets,
     }
 }

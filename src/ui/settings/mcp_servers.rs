@@ -47,7 +47,6 @@ pub fn section_with_actions(
                     ui.set_min_width(ui.available_width());
                     ui.horizontal(|ui| {
                         ui.strong(&server.name);
-                        row_actions(ui, server);
                         let presence = if server.presence.len() == 2 {
                             "Claude ✓ · Codex ✓".into()
                         } else {
@@ -63,6 +62,7 @@ pub fn section_with_actions(
                             }
                         });
                     });
+                    row_actions(ui, server);
                     for endpoint in &server.endpoints {
                         ui.horizontal_wrapped(|ui| {
                             ui.label(format!(

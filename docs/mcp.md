@@ -6,6 +6,8 @@ control the Stronghold dashboard. It proxies each clan tool call to the running 
 [control API](control-api.md). It also serves the clan [playbook](#playbook) straight from
 disk, which works without the app.
 
+For outbound HTTP server authentication, see [Stronghold MCP logins](mcp-logins.md).
+
 ## Register it
 
 ```bash
@@ -992,9 +994,12 @@ different result because credentials or enabled settings differ.
 No definitions are persisted in Stronghold settings. Command, URL, arguments, env,
 headers, stderr and credentials are absent from tool output. The panel shows sanitized
 details only. Configured static headers and named environment credentials are used
-privately; OAuth stores and header-helper commands are not read or executed. Helpers,
+privately; Claude/Codex OAuth stores are not read and their header-helper commands are not executed.
+Stronghold-owned logins supply Authorization (replacing it case-insensitively); expired or
+refused logins show Needs login, and unavailable Keychain access shows Keychain unavailable. Helpers,
 legacy SSE and remote executor definitions are shown with explicit unsupported reasons.
-`OAuth required` means the endpoint returned 401; it does not inspect CLI login state.
+`OAuth required` means the endpoint returned 401 or the owned Stronghold login needs
+renewal; it does not inspect CLI login state.
 Missing configs are empty sources; unreadable or malformed configs produce safe source
 errors. Project/local configs and plugin-provided definitions are outside this inventory.
 Requires the running Stronghold app; there is no headless fallback.

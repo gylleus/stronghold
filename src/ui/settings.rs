@@ -133,6 +133,7 @@ pub struct PaneOutput {
 pub struct SettingsPane {
     pub open: bool,
     pub mcp_servers: crate::mcp_servers::Runtime,
+    pub mcp_auth: crate::mcp_auth::ui::Runtime,
     mcp_visible: bool,
     pub section: Section,
     /// Settings as loaded or last saved.
@@ -184,6 +185,7 @@ impl SettingsPane {
         Self {
             open: false,
             mcp_servers: crate::mcp_servers::Runtime::default(),
+            mcp_auth: crate::mcp_auth::ui::Runtime::default(),
             mcp_visible: false,
             section: Section::default(),
             whip_draft: applied.whip.clone(),
@@ -398,11 +400,12 @@ impl SettingsPane {
             Section::King => king::section(self, ui, &cx.king, out),
             Section::Envoy => envoy::section(self, ui, out),
             Section::McpServers => {
-                let actions = mcp_servers::section(
+                let actions = mcp_servers::section_with_actions(
                     ui,
                     &self.mcp_servers.snapshot,
                     self.mcp_servers.busy(),
                     cx.now_ms,
+                    |ui, server| self.mcp_auth.row(ui, server),
                 );
                 if actions.refresh {
                     self.mcp_servers.refresh();

@@ -481,7 +481,7 @@ fn auth_provider_gets_private_original_url_without_leaking_it_to_views() {
     let mut runtime = Runtime::new(paths);
     runtime.set_auth_headers(std::sync::Arc::new(move |name, url| {
         tx.send((name.to_owned(), url.to_owned())).unwrap();
-        Err(AuthUnavailable)
+        Err(AuthUnavailable::Unavailable)
     }));
     runtime.refresh();
     let deadline = Instant::now() + Duration::from_secs(2);
@@ -501,4 +501,40 @@ fn auth_provider_gets_private_original_url_without_leaking_it_to_views() {
             .unwrap()
             .contains("q9Mapleval")
     );
+}
+
+#[test]
+fn unsupported_rows_have_no_login_identity_but_owned_auth_failures_keep_it() {
+    let (_dir, paths) = fixtures(
+        json!({"mcpServers": {
+            "unsupported": {"type":"http", "url":"https://example.com/mcp", "headersHelper":"do-not-run"},
+            "owned": {"type":"http", "url":"https://example.com/mcp"}
+        }}),
+        "",
+    );
+    let mut inventory = config::read(&paths);
+    assert!(
+        inventory
+            .views()
+            .iter()
+            .find(|s| s.name == "unsupported")
+            .unwrap()
+            .endpoints[0]
+            .canonical_url
+            .is_none()
+    );
+    let entry = inventory
+        .entries
+        .iter_mut()
+        .find(|e| e.name == "owned")
+        .unwrap();
+    entry.connection.auth_error = Some(AuthUnavailable::NeedsLogin);
+    let view = probe::run(
+        &entry.connection,
+        entry.source,
+        Duration::from_millis(1),
+        &probe::cancellation(),
+    );
+    assert!(view.canonical_url.is_some());
+    assert_eq!(view.status, Status::OAuthRequired);
 }

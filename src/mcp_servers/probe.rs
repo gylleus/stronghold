@@ -112,10 +112,9 @@ pub(super) fn run(
     cancel: &Cancellation,
 ) -> EndpointView {
     let mut view = EndpointView {
-        canonical_url: (c.transport == Transport::Http)
+        canonical_url: (c.transport == Transport::Http && c.invalid.is_none())
             .then(|| sanitize::oauth_identity(&c.url))
             .flatten(),
-        login: None,
         source,
         transport: c.transport,
         status: Status::Failed,
@@ -132,6 +131,15 @@ pub(super) fn run(
     }
     if let Some(reason) = &c.invalid {
         view.reason = Some(reason.clone());
+        return view;
+    }
+    if let Some(error) = c.auth_error {
+        let (status, reason) = match error {
+            super::AuthUnavailable::NeedsLogin => (Status::OAuthRequired, "Needs login"),
+            super::AuthUnavailable::Unavailable => (Status::Failed, "Keychain unavailable"),
+        };
+        view.status = status;
+        view.reason = Some(reason.into());
         return view;
     }
     let mut stderr = Vec::new();

@@ -54,28 +54,22 @@ pub enum Status {
     Disabled,
 }
 
-#[derive(Clone)]
-pub enum LoginState {
-    LoggedIn,
-    NeedsLogin,
-    InProgress,
-    Error,
-}
-
 /// Called only on a worker with the private, unmodified configured URL. Never log either argument.
 pub type AuthHeaders = std::sync::Arc<
     dyn Fn(&str, &str) -> Result<std::collections::BTreeMap<String, String>, AuthUnavailable>
         + Send
         + Sync,
 >;
-pub struct AuthUnavailable;
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum AuthUnavailable {
+    NeedsLogin,
+    Unavailable,
+}
 
 #[derive(Clone, Serialize)]
 pub struct EndpointView {
     #[serde(skip)]
     pub canonical_url: Option<String>,
-    #[serde(skip)]
-    pub login: Option<LoginState>,
     pub source: Source,
     pub transport: Transport,
     pub status: Status,

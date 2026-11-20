@@ -124,9 +124,7 @@ impl Runtime {
                         .find(|s| s.name == name)
                         .and_then(|s| s.endpoints.iter_mut().find(|e| e.source == view.source))
                     {
-                        let login = target.login.take();
                         *target = view;
-                        target.login = login;
                     }
                 }
                 Update::Done => {
@@ -166,12 +164,15 @@ impl Runtime {
                         match provider(&entry.name, &entry.connection.url) {
                             Ok(headers) => {
                                 entry.connection.secrets.extend(headers.values().cloned());
+                                for key in headers.keys() {
+                                    entry
+                                        .connection
+                                        .headers
+                                        .retain(|existing, _| !existing.eq_ignore_ascii_case(key));
+                                }
                                 entry.connection.headers.extend(headers);
                             }
-                            Err(_) => {
-                                entry.connection.invalid =
-                                    Some("login credentials unavailable".into())
-                            }
+                            Err(error) => entry.connection.auth_error = Some(error),
                         }
                     }
                 }

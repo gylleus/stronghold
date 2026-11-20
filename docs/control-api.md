@@ -925,3 +925,12 @@ the socket. The first read schedules background config import (`loading: true`),
 starting any server. Later reads return the latest snapshot; open Settings → MCP servers
 or use its Refresh/Test buttons for a fresh probe. See [MCP status](mcp.md#mcp_status) for
 probe timing and supported config scope. This method needs the running app.
+
+### `mcp_needs_login` (action)
+
+Params: `{ "name": "example", "url": "https://mcp.example.com/mcp" }`.
+The header helper sends this best-effort signal after a definitive login failure.
+The app validates the name and canonical URL against its imported, enabled HTTP
+server definitions, then records one notification per login-failure episode.
+Returns `{ "accepted": true|false }`. A successful login resets the episode.
+Keychain availability errors do not send this signal.
