@@ -68,14 +68,7 @@ impl GmailClient {
         Self {
             cache: TokenCache::shared(service, provider),
             base: Url::parse(base).expect("fixed Gmail base"),
-            agent: ureq::Agent::config_builder()
-                // A bearer token never follows a redirect.
-                .max_redirects(0)
-                .http_status_as_error(false)
-                .timeout_global(Some(Duration::from_secs(20)))
-                .timeout_connect(Some(Duration::from_secs(5)))
-                .build()
-                .new_agent(),
+            agent: mcp_auth::http_agent(Duration::from_secs(20)),
             status: Status::Unchecked,
         }
     }

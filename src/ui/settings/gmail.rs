@@ -1,12 +1,14 @@
 //! Settings → Envoy → Gmail: the read-only Gmail login (client id and secret, Connect, Disconnect).
-use crate::envoy::gmail_client::GmailClient;
+use crate::envoy::gmail_client::{self, GmailClient};
 use crate::mcp_auth::{
     ClientSecret, Error, StaticProvider, Status,
     ui::{RowState, Runtime},
 };
 use crossbeam_channel::Receiver;
 use eframe::egui;
-use std::fmt;
+use std::{fmt, sync::LazyLock};
+
+static GMAIL: LazyLock<StaticProvider> = LazyLock::new(StaticProvider::gmail);
 
 pub const HINT: &str = "Needs a Desktop app OAuth client from a Google Cloud project with the \
 Gmail API enabled and an Internal consent screen. Access is read-only.";
@@ -24,6 +26,11 @@ pub struct Form {
     pub client_id: String,
     pub client_secret: String,
     pub error: Option<Error>,
+}
+impl Form {
+    fn typed(&self) -> bool {
+        !self.client_id.trim().is_empty() || !self.client_secret.trim().is_empty()
+    }
 }
 impl fmt::Debug for Form {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -83,11 +90,10 @@ pub fn block(ui: &mut egui::Ui, view: &View, form: &mut Form) -> Option<Action> 
             }
         }
         ui.horizontal(|ui| {
-            let typed = !form.client_id.trim().is_empty() || !form.client_secret.trim().is_empty();
             if !connected
                 && ui
                     .add_enabled(
-                        !busy && (typed || view.stored),
+                        !busy && (form.typed() || view.stored),
                         egui::Button::new("Connect"),
                     )
                     .clicked()
@@ -112,8 +118,7 @@ pub fn block(ui: &mut egui::Ui, view: &View, form: &mut Form) -> Option<Action> 
 
 // Empty fields with a stored login reconnect with the stored client; the fields never refill.
 fn connect(form: &mut Form, stored: bool) -> Option<Action> {
-    let typed = !form.client_id.trim().is_empty() || !form.client_secret.trim().is_empty();
-    if !typed && stored {
+    if !form.typed() && stored {
         form.error = None;
         return Some(Action::Connect(None));
     }
@@ -134,36 +139,34 @@ fn connect(form: &mut Form, stored: bool) -> Option<Action> {
 pub struct Gmail {
     form: Form,
     address: Option<String>,
+    // One profile lookup per login; kept after it answers so it isn't repeated.
     lookup: Option<Receiver<Option<String>>>,
-    looked_up: bool,
 }
 
 /// Draws the Gmail login and starts its jobs on the shared MCP login runtime.
 pub fn section(ui: &mut egui::Ui, auth: &mut Runtime, gmail: &mut Gmail) {
-    let provider = StaticProvider::gmail();
-    auth.watch(&provider.identity, ui.ctx());
-    let (state, stored) = auth.state(&provider.identity);
+    auth.watch(&GMAIL.identity, ui.ctx());
+    let (state, stored) = auth.state(&GMAIL.identity);
     if let Some(lookup) = &gmail.lookup
         && let Ok(address) = lookup.try_recv()
     {
         gmail.address = address;
-        gmail.lookup = None;
     }
     if !matches!(state, RowState::Status(Status::LoggedIn { .. })) {
         gmail.address = None;
         gmail.lookup = None;
-        gmail.looked_up = false;
-    } else if !gmail.looked_up
+    } else if gmail.lookup.is_none()
         && let Some(service) = auth.service()
     {
-        gmail.looked_up = true;
         let (tx, rx) = crossbeam_channel::bounded(1);
         let ctx = ui.ctx().clone();
         std::thread::spawn(move || {
-            let profile = GmailClient::new(service).get("users/me/profile", &[]);
-            let address = profile
-                .ok()
-                .and_then(|p| p["emailAddress"].as_str().map(str::to_owned));
+            let mut client = GmailClient::new(service);
+            let _ = client.get("users/me/profile", &[]);
+            let address = match client.status() {
+                gmail_client::Status::Connected { address } => address,
+                _ => None,
+            };
             let _ = tx.send(address);
             ctx.request_repaint();
         });
@@ -175,8 +178,8 @@ pub fn section(ui: &mut egui::Ui, auth: &mut Runtime, gmail: &mut Gmail) {
         address: gmail.address.clone(),
     };
     match block(ui, &view, &mut gmail.form) {
-        Some(Action::Connect(client)) => auth.login_static(provider, client, ui.ctx().clone()),
-        Some(Action::Disconnect) => auth.logout(provider.identity, ui.ctx().clone()),
+        Some(Action::Connect(client)) => auth.login_static(GMAIL.clone(), client, ui.ctx().clone()),
+        Some(Action::Disconnect) => auth.logout(GMAIL.identity.clone(), ui.ctx().clone()),
         None => {}
     }
 }

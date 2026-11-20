@@ -11,6 +11,7 @@ mod tests;
 pub mod ui;
 
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+pub(crate) use discovery::agent as http_agent;
 pub use helper::{Headers, Service, Status, header_helper_command, run_cli};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};

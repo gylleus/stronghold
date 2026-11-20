@@ -130,18 +130,11 @@ impl Runtime {
                     if keys.contains(&identity.file_key) {
                         match result {
                             Ok(warning) => {
-                                let tracked = self.tracked.get_mut(&identity.file_key);
-                                let mcp = tracked.is_none();
-                                match tracked {
-                                    Some(next_read) => *next_read = Instant::now(),
-                                    None => {
-                                        self.pending_status.insert(identity.file_key.clone());
-                                    }
-                                }
+                                self.pending_status.insert(identity.file_key.clone());
                                 self.states.remove(&identity.file_key);
                                 if login {
                                     self.owned.insert(identity.file_key.clone());
-                                    if mcp {
+                                    if identities.iter().any(|i| i.file_key == identity.file_key) {
                                         probes.push(identity.name);
                                     }
                                 } else {
@@ -191,10 +184,12 @@ impl Runtime {
     /// Reads a login outside the MCP snapshot at most every 30 s while its owner draws it.
     pub fn watch(&mut self, identity: &Identity, ctx: &egui::Context) {
         let key = &identity.file_key;
-        let due = self.tracked.get(key).is_none_or(|t| Instant::now() >= *t);
+        let due = self.pending_status.contains(key)
+            || self.tracked.get(key).is_none_or(|t| Instant::now() >= *t);
         if !due || self.active.contains(key) || !self.checking.insert(key.clone()) {
             return;
         }
+        self.pending_status.remove(key);
         self.tracked
             .insert(key.clone(), Instant::now() + Duration::from_secs(30));
         self.read_status(identity.clone(), ctx);

@@ -104,26 +104,14 @@ fn serve(mut stream: TcpStream, state: &Mutex<FakeGoogle>) {
     let header = String::from_utf8(header).unwrap();
     let mut words = header.lines().next().unwrap().split_whitespace();
     let (method, target) = (words.next().unwrap(), words.next().unwrap());
-    let length = header
-        .lines()
-        .find_map(|l| {
-            l.split_once(':')
-                .filter(|(k, _)| k.eq_ignore_ascii_case("content-length"))
-                .map(|(_, v)| v.trim().parse::<usize>().unwrap())
-        })
-        .unwrap_or(0);
+    let length = header_value(&header, "content-length").map_or(0, |v| v.parse().unwrap());
     let mut body = vec![0; length];
     stream.read_exact(&mut body).unwrap();
     let url = url::Url::parse(&format!("http://127.0.0.1{target}")).unwrap();
     let form: HashMap<_, _> = url::form_urlencoded::parse(&body).into_owned().collect();
-    let authorization = header
-        .lines()
-        .find_map(|l| {
-            l.split_once(':')
-                .filter(|(k, _)| k.eq_ignore_ascii_case("authorization"))
-                .map(|(_, v)| v.trim().to_owned())
-        })
-        .unwrap_or_default();
+    let authorization = header_value(&header, "authorization")
+        .unwrap_or_default()
+        .to_owned();
     let mut state = state.lock().unwrap();
     let (mut status, mut extra) = (200, String::new());
     let value = match (method, url.path()) {
@@ -194,6 +182,14 @@ fn serve(mut stream: TcpStream, state: &Mutex<FakeGoogle>) {
     );
 }
 
+fn header_value<'a>(header: &'a str, name: &str) -> Option<&'a str> {
+    header.lines().find_map(|l| {
+        l.split_once(':')
+            .filter(|(k, _)| k.eq_ignore_ascii_case(name))
+            .map(|(_, v)| v.trim())
+    })
+}
+
 /// Memory store that can turn unreadable, records saves and deletes, and refuses nothing else.
 #[derive(Default)]
 pub(crate) struct TestStore {
@@ -245,13 +241,30 @@ pub(crate) struct Connected {
     pub service: Service,
     pub provider: StaticProvider,
 }
-pub(crate) fn connected() -> Connected {
+/// A fake, an empty store sharing the fake's event log, and a service with no login yet.
+pub(crate) fn unconnected() -> Connected {
     let fake = GoogleFake::new();
     let root = tempfile::tempdir().unwrap();
     let store = Arc::new(TestStore::default());
     fake.state.lock().unwrap().log = store.log.clone();
     let service = Service::new(store.clone(), root.path().join("auth"));
     let provider = fake.provider();
+    Connected {
+        fake,
+        root,
+        store,
+        service,
+        provider,
+    }
+}
+pub(crate) fn connected() -> Connected {
+    let Connected {
+        fake,
+        root,
+        store,
+        service,
+        provider,
+    } = unconnected();
     let client = ClientSecret::new("fake-id.apps.example.com", "fake-secret").unwrap();
     service
         .login_static(&provider, Some(client), opener, |_| {})
@@ -353,20 +366,19 @@ fn static_login_requires_refresh_token_and_exact_scope() {
         (Some(String::new()), false),
         (None, true),
     ] {
-        let fake = GoogleFake::new();
-        let root = tempfile::tempdir().unwrap();
-        let store = Arc::new(TestStore::default());
-        let service = Service::new(store.clone(), root.path().into());
+        let c = unconnected();
         {
-            let mut state = fake.state.lock().unwrap();
+            let mut state = c.fake.state.lock().unwrap();
             state.scope = scope;
             state.omit_refresh = omit_refresh;
         }
         let client = ClientSecret::new("fake-id", "fake-secret").unwrap();
-        let result = service.login_static(&fake.provider(), Some(client), opener, |_| {});
+        let result = c
+            .service
+            .login_static(&c.provider, Some(client), opener, |_| {});
         assert_eq!(result, Err(Error::Response));
-        assert!(store.log.lock().unwrap().is_empty());
-        assert_eq!(service.owns(&fake.provider().identity), Ok(false));
+        assert!(c.store.log.lock().unwrap().is_empty());
+        assert_eq!(c.service.owns(&c.provider.identity), Ok(false));
     }
 }
 
@@ -390,17 +402,15 @@ fn static_reconnect_reuses_stored_client() {
 
 #[test]
 fn static_login_without_client_needs_one() {
-    let fake = GoogleFake::new();
-    let root = tempfile::tempdir().unwrap();
-    let service = Service::new(Arc::new(TestStore::default()), root.path().into());
+    let c = unconnected();
     assert_eq!(
-        service.login_static(&fake.provider(), None, opener, |_| {}),
+        c.service.login_static(&c.provider, None, opener, |_| {}),
         Err(Error::NoClient)
     );
     for (id, secret) in [("", "s"), ("i", " "), ("a\"b", "s"), ("i", "with space")] {
         assert_eq!(ClientSecret::new(id, secret).unwrap_err(), Error::NoClient);
     }
-    assert!(fake.state.lock().unwrap().authorize.is_empty());
+    assert!(c.fake.state.lock().unwrap().authorize.is_empty());
 }
 
 #[test]
@@ -576,21 +586,13 @@ fn cache_reconnect_wins_over_cached_and_unsaved_tokens() {
 fn cache_logout_between_check_and_lock_recreates_nothing() {
     let c = connected();
     c.reject();
-    let lock = std::fs::OpenOptions::new()
-        .read(true)
-        .write(true)
-        .open(
-            c.service
-                .root
-                .join(format!("{}.lock", c.provider.identity.file_key)),
+    let lock = c
+        .service
+        .lock(
+            &c.provider.identity,
+            Instant::now() + Duration::from_secs(1),
         )
         .unwrap();
-    use std::os::fd::AsRawFd;
-    // SAFETY: the test owns the descriptor and keeps it alive while locked.
-    assert_eq!(
-        unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) },
-        0
-    );
     let cache = c.cache();
     let worker = thread::spawn(move || cache.lock().unwrap().headers().map(|_| ()));
     thread::sleep(Duration::from_millis(100));
@@ -673,14 +675,10 @@ fn header_helper_refuses_static_logins() {
         (code, out.as_str(), reason),
         (1, "", Some(Error::NotServed))
     );
-    let lock =
-        std::fs::File::open(c.service.root.join(format!("{}.lock", identity.file_key))).unwrap();
-    use std::os::fd::AsRawFd;
-    // SAFETY: the test owns the descriptor and keeps it alive while locked.
-    assert_eq!(
-        unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) },
-        0
-    );
+    let lock = c
+        .service
+        .lock(identity, Instant::now() + Duration::from_secs(1))
+        .unwrap();
     let mut value = c.store.get(c.account()).unwrap();
     value.expires_at = now() + 30;
     c.store
@@ -727,7 +725,7 @@ fn static_login_replacing_a_dcr_login_is_never_served() {
     let mut dcr = c.metadata();
     dcr.static_client = false;
     dcr.login_id = None;
-    std::fs::write(&path, serde_json::to_vec(&dcr).unwrap()).unwrap();
+    c.service.write_metadata(identity, &dcr).unwrap();
     assert_eq!(c.bearer(), Err(Error::NeedsLogin));
     let mut value = c.store.get(c.account()).unwrap();
     value.expires_at = now().saturating_sub(1);
@@ -751,13 +749,11 @@ fn static_login_replacing_a_dcr_login_is_never_served() {
 #[test]
 fn edited_metadata_endpoints_are_never_used() {
     let c = connected();
-    let path = c
-        .service
-        .root
-        .join(format!("{}.json", c.provider.identity.file_key));
     let mut metadata = c.metadata();
     metadata.token_endpoint = format!("{}/elsewhere", c.fake.url);
-    std::fs::write(&path, serde_json::to_vec(&metadata).unwrap()).unwrap();
+    c.service
+        .write_metadata(&c.provider.identity, &metadata)
+        .unwrap();
     assert_eq!(c.bearer(), Err(Error::NeedsLogin));
     assert_eq!(c.fake.state.lock().unwrap().refreshes, 0);
 }

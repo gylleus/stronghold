@@ -30,7 +30,8 @@ struct ServerMetadata {
     code_challenge_methods_supported: Vec<String>,
     token_endpoint_auth_methods_supported: Option<Vec<String>>,
 }
-pub(super) fn agent(timeout: Duration) -> ureq::Agent {
+/// Never follows a redirect, so a bearer token or OAuth form can't land elsewhere.
+pub(crate) fn agent(timeout: Duration) -> ureq::Agent {
     ureq::Agent::config_builder()
         .max_redirects(0)
         .http_status_as_error(false)

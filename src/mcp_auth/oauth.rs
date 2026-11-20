@@ -61,6 +61,7 @@ fn token(
     Ok(credentials)
 }
 fn exchange(endpoint: &str, params: Vec<(&str, String)>, timeout: Duration) -> Result<Token> {
+    loopback_in_tests(endpoint);
     let mut response = discovery::agent(timeout)
         .post(endpoint)
         .send_form(params)
@@ -97,7 +98,6 @@ pub(super) fn refresh(
         ("client_id", old.client_id.clone()),
     ];
     if metadata.static_client {
-        loopback_in_tests(&endpoint);
         if let Some(secret) = &old.client_secret {
             params.push(("client_secret", secret.clone()));
         }
@@ -117,11 +117,11 @@ pub(super) fn refresh(
 pub(super) fn revoke(identity: &Identity, metadata: &Metadata, value: &Credentials) -> Result<()> {
     if let Some(endpoint) = &metadata.revocation_endpoint {
         let endpoint = identity.endpoint(endpoint)?;
+        loopback_in_tests(endpoint.as_str());
         let refresh = value.refresh_token.as_ref();
         let token = refresh.unwrap_or(&value.access_token).as_str();
         let request = discovery::agent(Duration::from_secs(3)).post(endpoint.as_str());
         let response = if metadata.static_client {
-            loopback_in_tests(&endpoint);
             // Google's documented revoke form takes the token alone.
             request.send_form([("token", token)])
         } else {
@@ -152,12 +152,7 @@ pub(super) fn login(
 ) -> Result<(Metadata, Credentials)> {
     progress("Discovering authorization server…");
     let found = discovery::discover(identity)?;
-    let listener =
-        TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).map_err(|_| Error::Callback)?;
-    let redirect = format!(
-        "http://127.0.0.1:{}/callback",
-        listener.local_addr().map_err(|_| Error::Callback)?.port()
-    );
+    let (listener, redirect) = loopback("/callback")?;
     progress("Registering Stronghold…");
     let registration = serde_json::json!({
         "client_name": "Stronghold",
@@ -193,19 +188,12 @@ pub(super) fn login(
     {
         return Err(Error::Unsupported);
     }
-    let state = random()?;
-    let verifier = random()?;
-    let challenge = URL_SAFE_NO_PAD.encode(Sha256::digest(verifier.as_bytes()));
+    let pkce = Pkce::new()?;
     let mut authorization = found.authorization;
-    authorization.query_pairs_mut().extend_pairs([
-        ("response_type", "code"),
-        ("client_id", &registered.client_id),
-        ("redirect_uri", &redirect),
-        ("state", &state),
-        ("code_challenge", &challenge),
-        ("code_challenge_method", "S256"),
-        ("resource", identity.url.as_str()),
-    ]);
+    pkce.request(&mut authorization, &registered.client_id, &redirect);
+    authorization
+        .query_pairs_mut()
+        .append_pair("resource", identity.url.as_str());
     if !found.metadata.scopes.is_empty() {
         authorization
             .query_pairs_mut()
@@ -215,7 +203,7 @@ pub(super) fn login(
     opener(&authorization)?;
     let code = callback(
         listener,
-        &state,
+        &pkce.state,
         &found.metadata.issuer,
         "/callback",
         Duration::from_secs(300),
@@ -228,7 +216,7 @@ pub(super) fn login(
             ("code", code),
             ("redirect_uri", redirect),
             ("client_id", registered.client_id.clone()),
-            ("code_verifier", verifier),
+            ("code_verifier", pkce.verifier),
             ("resource", identity.url.to_string()),
         ],
         Duration::from_secs(10),
@@ -253,25 +241,12 @@ pub(super) fn login_static(
     let identity = &provider.identity;
     let mut authorization = identity.endpoint(&provider.authorization)?;
     let token_endpoint = identity.endpoint(&provider.token)?;
-    loopback_in_tests(&authorization);
-    loopback_in_tests(&token_endpoint);
-    let listener =
-        TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).map_err(|_| Error::Callback)?;
+    loopback_in_tests(authorization.as_str());
     // Google's documented loopback redirect is the bare root.
-    let redirect = format!(
-        "http://127.0.0.1:{}",
-        listener.local_addr().map_err(|_| Error::Callback)?.port()
-    );
-    let state = random()?;
-    let verifier = random()?;
-    let challenge = URL_SAFE_NO_PAD.encode(Sha256::digest(verifier.as_bytes()));
+    let (listener, redirect) = loopback("")?;
+    let pkce = Pkce::new()?;
+    pkce.request(&mut authorization, &client.id, &redirect);
     authorization.query_pairs_mut().extend_pairs([
-        ("response_type", "code"),
-        ("client_id", &client.id),
-        ("redirect_uri", &redirect),
-        ("state", &state),
-        ("code_challenge", &challenge),
-        ("code_challenge_method", "S256"),
         ("scope", provider.scope),
         // Google issues a refresh token only for offline access on a consent prompt.
         ("access_type", "offline"),
@@ -281,7 +256,7 @@ pub(super) fn login_static(
     opener(&authorization)?;
     let code = callback(
         listener,
-        &state,
+        &pkce.state,
         &provider.issuer,
         "/",
         Duration::from_secs(300),
@@ -295,7 +270,7 @@ pub(super) fn login_static(
             ("redirect_uri", redirect),
             ("client_id", client.id.clone()),
             ("client_secret", client.secret.clone()),
-            ("code_verifier", verifier),
+            ("code_verifier", pkce.verifier),
         ],
         Duration::from_secs(10),
     )?;
@@ -329,13 +304,43 @@ pub(super) fn login_static(
     )?;
     Ok((metadata, credentials))
 }
-fn loopback_in_tests(_endpoint: &Url) {
+fn loopback_in_tests(_endpoint: &str) {
     #[cfg(test)]
-    assert_eq!(
-        _endpoint.host_str(),
-        Some("127.0.0.1"),
+    assert!(
+        _endpoint.starts_with("http://127.0.0.1:"),
         "tests must never reach Google"
     );
+}
+// The one-shot callback listener and its redirect, `suffix` being the path after the port.
+fn loopback(suffix: &str) -> Result<(TcpListener, String)> {
+    let listener =
+        TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).map_err(|_| Error::Callback)?;
+    let port = listener.local_addr().map_err(|_| Error::Callback)?.port();
+    Ok((listener, format!("http://127.0.0.1:{port}{suffix}")))
+}
+struct Pkce {
+    state: String,
+    verifier: String,
+}
+impl Pkce {
+    fn new() -> Result<Self> {
+        Ok(Self {
+            state: random()?,
+            verifier: random()?,
+        })
+    }
+    /// Adds the authorization parameters every PKCE S256 login sends.
+    fn request(&self, url: &mut Url, client_id: &str, redirect: &str) {
+        let challenge = URL_SAFE_NO_PAD.encode(Sha256::digest(self.verifier.as_bytes()));
+        url.query_pairs_mut().extend_pairs([
+            ("response_type", "code"),
+            ("client_id", client_id),
+            ("redirect_uri", redirect),
+            ("state", &self.state),
+            ("code_challenge", &challenge),
+            ("code_challenge_method", "S256"),
+        ]);
+    }
 }
 pub(super) fn callback(
     listener: TcpListener,

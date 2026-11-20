@@ -137,15 +137,7 @@ impl TokenCache {
             .map(str::to_owned);
     }
     pub fn headers(&mut self) -> Result<Headers> {
-        // Readable while locked, so a logout or reconnect ends the cached login here.
-        match self.current()? {
-            Some(id) if self.cached.as_ref().is_some_and(|c| c.login_id == id) => {}
-            Some(_) => self.cached = None,
-            None => {
-                self.cached = None;
-                return Err(Error::NeedsLogin);
-            }
-        }
+        self.current_login()?;
         if let Some(c) = &self.cached
             && fresh(&c.value, self.expired.as_deref())
             && (c.unsaved.is_none() || Instant::now() < self.next_retry)
@@ -153,6 +145,16 @@ impl TokenCache {
             return Ok(Headers::new(&c.value, None));
         }
         self.renew()
+    }
+    // The metadata file stays readable while locked, so a logout or reconnect ends the cached
+    // login here; a different login_id is a reconnect.
+    fn current_login(&mut self) -> Result<String> {
+        let Some(id) = self.current()? else {
+            self.cached = None;
+            return Err(Error::NeedsLogin);
+        };
+        self.cached.take_if(|c| c.login_id != id);
+        Ok(id)
     }
     fn current(&self) -> Result<Option<String>> {
         match self.service.metadata(&self.provider.identity) {
@@ -181,38 +183,32 @@ impl TokenCache {
             return self.fallback(Error::Unavailable);
         };
         // Login and logout change the item and its metadata under this lock.
-        let Some(login_id) = self.current()? else {
-            self.cached = None;
-            return Err(Error::NeedsLogin);
-        };
-        let mut cached = self.cached.take().filter(|c| c.login_id == login_id);
-        let memory = match self.load(&login_id) {
+        let login_id = self.current_login()?;
+        let (cached, memory) = match (self.load(&login_id), self.cached.take()) {
             // The memory copy is newer while the item still holds the token it replaced.
-            Ok((metadata, value)) => {
-                cached = match cached {
-                    Some(mut c) if c.unsaved.is_some() && value.refresh_token == c.unsaved => {
-                        c.metadata = metadata;
-                        Some(c)
-                    }
-                    _ => Some(Cached {
-                        login_id: login_id.clone(),
-                        metadata,
-                        value,
-                        unsaved: None,
-                    }),
-                };
-                false
+            (Ok((metadata, value)), Some(mut c))
+                if c.unsaved.is_some() && value.refresh_token == c.unsaved =>
+            {
+                c.metadata = metadata;
+                (c, false)
             }
-            Err(Error::NeedsLogin) => return Err(Error::NeedsLogin),
-            Err(_) if cached.is_some() => true,
-            Err(error) => return Err(error),
+            (Ok((metadata, value)), _) => (
+                Cached {
+                    login_id,
+                    metadata,
+                    value,
+                    unsaved: None,
+                },
+                false,
+            ),
+            (Err(Error::NeedsLogin), _) => return Err(Error::NeedsLogin),
+            (Err(_), Some(c)) => (c, true),
+            (Err(error), None) => return Err(error),
         };
-        let cached = cached.expect("loaded or kept");
         if fresh(&cached.value, self.expired.as_deref()) {
             if !memory && cached.unsaved.is_some() {
-                let expected = cached.unsaved.clone();
                 let value = cached.value.clone();
-                return self.settle(cached, expected, value, false);
+                return self.settle(cached, value);
             }
             let headers = Headers::new(&cached.value, None);
             self.cached = Some(cached);
@@ -238,14 +234,7 @@ impl TokenCache {
             &cached.value,
             Duration::from_secs(3),
         ) {
-            Ok(new) => {
-                let expected = cached
-                    .unsaved
-                    .clone()
-                    .or_else(|| cached.value.refresh_token.clone());
-                let rotated = new.refresh_token != cached.value.refresh_token;
-                self.settle(cached, expected, new, rotated)
-            }
+            Ok(new) => self.settle(cached, new),
             Err(Error::Refused) => {
                 let mut metadata = cached.metadata;
                 metadata.needs_login = true;
@@ -258,29 +247,27 @@ impl TokenCache {
             }
         }
     }
-    // Saves `value` only over `expected`, under the caller's lock, and serves `value` either way.
-    fn settle(
-        &mut self,
-        mut cached: Cached,
-        expected: Option<String>,
-        value: Credentials,
-        rotated: bool,
-    ) -> Result<Headers> {
+    // Saves `value` only over what the Keychain holds, under the caller's lock, and serves it.
+    fn settle(&mut self, mut cached: Cached, value: Credentials) -> Result<Headers> {
         let headers = Headers::new(&value, None);
+        let expected = cached
+            .unsaved
+            .clone()
+            .or_else(|| cached.value.refresh_token.clone());
+        let rotated = value.refresh_token != cached.value.refresh_token;
         match self.compare_and_save(&cached.login_id, expected.as_deref(), &value) {
             Save::Written => {
                 cached.value = value;
                 cached.unsaved = None;
             }
+            // An unrotated refresh token in the Keychain still works; nothing to retry.
             Save::Pending => {
-                if rotated || cached.unsaved.is_some() {
-                    if cached.unsaved.is_none() {
-                        self.next_retry = Instant::now() + SAVE_RETRY;
-                        log::warn!(
-                            "{} login: refreshed token kept in memory until the Keychain accepts it",
-                            self.provider.identity.name
-                        );
-                    }
+                if rotated && cached.unsaved.is_none() {
+                    self.next_retry = Instant::now() + SAVE_RETRY;
+                    log::warn!(
+                        "{} login: refreshed token kept in memory until the Keychain accepts it",
+                        self.provider.identity.name
+                    );
                     cached.unsaved = expected;
                 }
                 cached.value = value;
