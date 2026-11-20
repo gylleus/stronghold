@@ -3,7 +3,8 @@
 use eframe::egui::{self, Id, Margin, Sense, Ui, pos2, vec2};
 use egui::collapsing_header::CollapsingState;
 
-use super::tools::{MAX_DETAIL_CHARS, mono_text, pretty};
+use super::markdown::Names;
+use super::tools::{MAX_DETAIL_CHARS, disclosure, mono_text, pretty};
 use super::{ChatAction, looks_like_node};
 use crate::chat::permissions::{
     DESTRUCTIVE_TOOLS, own_tool, short_tool_name, summarize_input, truncate,
@@ -17,7 +18,7 @@ use crate::ui::tokens::{self, Tone, Weight, radius, space, ty};
 pub(super) fn card(
     ui: &mut Ui,
     card: &PermissionCard,
-    names: &dyn Fn(&NodeId) -> Option<String>,
+    names: Names,
     actions: &mut Vec<ChatAction>,
 ) {
     let t = tokens::of(ui);
@@ -75,11 +76,7 @@ pub(super) fn card(
 }
 
 /// The input's fields as a key/value list, then the whole input behind a disclosure.
-fn well(
-    ui: &mut Ui,
-    request: &crate::chat::protocol::PermissionRequest,
-    names: &dyn Fn(&NodeId) -> Option<String>,
-) {
+fn well(ui: &mut Ui, request: &crate::chat::protocol::PermissionRequest, names: Names) {
     let t = tokens::of(ui);
     egui::Frame::new()
         .fill(t.p.sunken)
@@ -89,20 +86,23 @@ fn well(
             ui.set_width(ui.available_width());
             ui.spacing_mut().item_spacing.y = space::SM;
             let fields = summarize_input(&request.input, 240);
-            let key_width = fields
+            let keys: Vec<_> = fields
                 .iter()
-                .map(|(key, _)| kit::galley(ui, key, ty::SMALL, t.p.text).size().x)
+                .map(|(key, _)| kit::galley(ui, key, ty::SMALL, t.p.text_tertiary))
+                .collect();
+            let key_width = keys
+                .iter()
+                .map(|g| g.size().x)
                 .fold(32.0_f32, f32::max)
                 .min(120.0)
                 + space::LG;
-            for (key, value) in &fields {
+            for ((key, value), g) in fields.iter().zip(keys) {
                 ui.horizontal_top(|ui| {
                     ui.spacing_mut().item_spacing.x = 0.0;
                     let (rect, _) = ui.allocate_exact_size(
                         vec2(key_width, ty::UI.line_height.unwrap_or(18.0)),
                         Sense::hover(),
                     );
-                    let g = kit::galley(ui, key, ty::SMALL, t.p.text_tertiary);
                     ui.painter().galley(
                         pos2(rect.left(), rect.center().y - g.size().y / 2.0),
                         g,
@@ -116,7 +116,7 @@ fn well(
 }
 
 /// Ids, paths and commands in mono; a node id also names its dwarf.
-fn field_value(ui: &mut Ui, key: &str, value: &str, names: &dyn Fn(&NodeId) -> Option<String>) {
+fn field_value(ui: &mut Ui, key: &str, value: &str, names: Names) {
     let t = tokens::of(ui);
     let mono = key == "command" || !value.contains(char::is_whitespace);
     kit::text(ui, value, if mono { ty::MONO } else { ty::UI }, t.p.text);
@@ -134,40 +134,19 @@ fn full_input(ui: &mut Ui, request: &crate::chat::protocol::PermissionRequest) {
         Id::new(("perm_input", &request.request_id)),
         false,
     );
-    let label = kit::galley(
-        ui,
-        "Full input",
-        ty::SMALL.weight(Weight::Medium),
-        t.p.text_secondary,
-    );
-    let (rect, response) =
-        ui.allocate_exact_size(vec2(label.size().x + 18.0, 20.0), Sense::click());
-    let caret = if state.is_open() {
-        icons::CARET_DOWN
-    } else {
-        icons::CARET_RIGHT
-    };
-    let cy = rect.center().y;
-    kit::paint_icon(
-        ui.painter(),
-        pos2(rect.left() + 6.0, cy),
-        caret,
-        12.0,
-        t.p.text_tertiary,
-    );
-    ui.painter().galley(
-        pos2(rect.left() + 18.0, cy - label.size().y / 2.0),
-        label,
-        t.p.text,
-    );
-    if response
-        .on_hover_cursor(egui::CursorIcon::PointingHand)
-        .clicked()
-    {
+    let width = kit::galley(ui, "Full input", ty::SMALL.weight(Weight::Medium), t.p.text)
+        .size()
+        .x;
+    if disclosure(ui, "Full input", state.is_open(), vec2(width + 20.0, 20.0)).clicked() {
         state.toggle(ui);
     }
     state.show_body_unindented(ui, |ui| {
-        mono_text(ui, &truncate(&pretty(&request.input), MAX_DETAIL_CHARS));
+        mono_text(
+            ui,
+            &truncate(&pretty(&request.input), MAX_DETAIL_CHARS),
+            ty::MONO_SMALL,
+            t.p.text_secondary,
+        );
     });
 }
 

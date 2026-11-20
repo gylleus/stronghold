@@ -50,8 +50,6 @@ fn composer(
             1.0,
             if focused { t.p.accent } else { t.p.border },
         ))
-        // The panel clips at its edges; leave the focus ring room.
-        .outer_margin(Margin::symmetric(space::XS as i8, 0))
         .inner_margin(Margin {
             left: 14,
             right: 8,

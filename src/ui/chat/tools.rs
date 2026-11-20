@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use eframe::egui::{
     self, Align, Color32, Galley, Id, Layout, Margin, Rect, Response, RichText, Sense, Ui,
-    UiBuilder, pos2, vec2,
+    UiBuilder, Vec2, pos2, vec2,
 };
 use egui::collapsing_header::CollapsingState;
 use serde_json::Value;
@@ -17,10 +17,21 @@ use crate::ui::tokens::{self, Font, Tone, Weight, height, radius, space, ty};
 
 /// Longest tool input or result shown in full.
 pub(super) const MAX_DETAIL_CHARS: usize = 4000;
-const ROW_HEIGHT: f32 = 28.0;
+const ROW_HEIGHT: f32 = height::MD;
 const HEADER_HEIGHT: f32 = 26.0;
+const GROUP_MARGIN: f32 = space::XS;
 /// Details line up with the tool name, past the icon.
 const DETAIL_INSET: i8 = 28;
+
+/// The height of `n` tool rows, folded details, before they are drawn.
+pub(super) fn estimate(n: usize) -> f32 {
+    let rows = n as f32 * ROW_HEIGHT;
+    if n > 1 {
+        rows + HEADER_HEIGHT + 2.0 * GROUP_MARGIN
+    } else {
+        rows
+    }
+}
 
 /// A run of tool calls in one hairline container whose "N tool calls" header folds it.
 pub(super) fn tool_group(ui: &mut Ui, calls: &[&ToolCall]) {
@@ -33,11 +44,13 @@ pub(super) fn tool_group(ui: &mut Ui, calls: &[&ToolCall]) {
     egui::Frame::new()
         .stroke(t.hairline())
         .corner_radius(radius::MD)
-        .inner_margin(Margin::same(space::XS as i8))
+        .inner_margin(Margin::same(GROUP_MARGIN as i8))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.spacing_mut().item_spacing.y = 0.0;
-            if group_header(ui, calls.len(), state.is_open()).clicked() {
+            let label = format!("{} tool calls", calls.len());
+            let width = ui.available_width();
+            if disclosure(ui, &label, state.is_open(), vec2(width, HEADER_HEIGHT)).clicked() {
                 state.toggle(ui);
             }
             state.show_body_unindented(ui, |ui| {
@@ -48,34 +61,31 @@ pub(super) fn tool_group(ui: &mut Ui, calls: &[&ToolCall]) {
         });
 }
 
-fn group_header(ui: &mut Ui, n: usize, open: bool) -> Response {
+/// A caret and `label` in a `size` row; the caller folds what it opens.
+pub(super) fn disclosure(ui: &mut Ui, label: &str, open: bool, size: Vec2) -> Response {
     let t = tokens::of(ui);
-    let (rect, response) =
-        ui.allocate_exact_size(vec2(ui.available_width(), HEADER_HEIGHT), Sense::click());
-    let painter = ui.painter();
-    if response.hovered() {
-        painter.rect_filled(rect, radius::SM, t.p.hover);
-    }
-    let cy = rect.center().y;
+    let (rect, response) = ui.allocate_exact_size(size, Sense::click());
     let caret = if open {
         icons::CARET_DOWN
     } else {
         icons::CARET_RIGHT
     };
+    let cy = rect.center().y;
     kit::paint_icon(
-        painter,
-        pos2(rect.left() + 12.0, cy),
+        ui.painter(),
+        pos2(rect.left() + 8.0, cy),
         caret,
         12.0,
         t.p.text_tertiary,
     );
     let g = kit::galley(
         ui,
-        &format!("{n} tool calls"),
+        label,
         ty::SMALL.weight(Weight::Medium),
         t.p.text_secondary,
     );
-    painter.galley(pos2(rect.left() + 24.0, cy - g.size().y / 2.0), g, t.p.text);
+    ui.painter()
+        .galley(pos2(rect.left() + 20.0, cy - g.size().y / 2.0), g, t.p.text);
     response.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
@@ -194,7 +204,7 @@ fn detail_block(ui: &mut Ui, text: &str) {
         .inner_margin(Margin::symmetric(10, 8))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
-            mono_text(ui, text);
+            mono_text(ui, text, ty::MONO_SMALL, t.p.text_secondary);
         });
     // contains_pointer, so the button survives its own hover.
     if frame.response.contains_pointer() {
@@ -203,27 +213,25 @@ fn detail_block(ui: &mut Ui, text: &str) {
             pos2(rect.right() - height::SM - 4.0, rect.top() + 4.0),
             vec2(height::SM, height::SM),
         );
-        copy_button(ui, at, text);
+        ui.scope_builder(UiBuilder::new().max_rect(at), |ui| copy_button(ui, text));
     }
 }
 
-/// Small mono text, its file paths clickable.
-pub(super) fn mono_text(ui: &mut Ui, text: &str) {
-    let t = tokens::of(ui);
-    let font = ty::MONO_SMALL;
+/// Mono text, its file paths clickable.
+pub(super) fn mono_text(ui: &mut Ui, text: &str, font: Font, color: Color32) {
     crate::ui::file_links::label(
         ui,
         RichText::new(text)
             .font(font.resolve(ui.ctx()))
             .line_height(font.line_height)
-            .color(t.p.text_secondary),
+            .color(color),
         true,
     );
 }
 
-fn copy_button(ui: &mut Ui, at: Rect, text: &str) {
+pub(super) fn copy_button(ui: &mut Ui, text: &str) {
     if ui
-        .put(at, kit::icon_button(icons::COPY).small())
+        .add(kit::icon_button(icons::COPY).small())
         .on_hover_text("Copy")
         .clicked()
     {

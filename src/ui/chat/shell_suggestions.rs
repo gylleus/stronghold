@@ -1,14 +1,14 @@
 //! Conservative extraction: code spans, complete code blocks and standalone bang lines.
 //! Prose without clear command boundaries is left alone.
 
-use eframe::egui::{self, Margin, Ui};
+use eframe::egui::Ui;
 use pulldown_cmark::{Event, Parser, Tag, TagEnd};
 
 use super::ChatAction;
 use crate::agent_input::bang_command;
 use crate::ui::icons;
 use crate::ui::kit::{self, Kind};
-use crate::ui::tokens::{self, Tone, radius, space, ty};
+use crate::ui::tokens::{self, Tone, space, ty};
 
 pub(super) fn commands(text: &str) -> Vec<String> {
     let mut commands = Vec::new();
@@ -81,32 +81,25 @@ pub(super) fn show(ui: &mut Ui, text: &str, actions: &mut Vec<ChatAction>) {
         ui.push_id(("shell_suggestion", index), |ui| {
             let t = tokens::of(ui);
             ui.add_space(space::SM);
-            egui::Frame::new()
-                .fill(t.tone_bg(Tone::Accent))
-                .corner_radius(radius::MD)
-                .inner_margin(Margin::symmetric(12, 10))
-                .show(ui, |ui| {
-                    ui.set_width(ui.available_width());
-                    ui.spacing_mut().item_spacing.y = space::SM;
-                    kit::text(ui, &format!("! {command}"), ty::MONO, t.p.text);
-                    if ui
-                        .add(
-                            kit::button(Kind::Secondary, "Review command…")
-                                .icon(icons::TERMINAL_WINDOW)
-                                .small(),
-                        )
-                        .on_hover_text("Review this agent suggestion before running it")
-                        .clicked()
-                    {
-                        actions.push(ChatAction::ReviewCommand(command.clone()));
-                    }
-                });
+            kit::callout(ui, Tone::Accent, icons::TERMINAL_WINDOW, |ui| {
+                ui.spacing_mut().item_spacing.y = space::SM;
+                kit::text(ui, &format!("! {command}"), ty::MONO, t.p.text);
+                if ui
+                    .add(kit::button(Kind::Secondary, "Review command…").small())
+                    .on_hover_text("Review this agent suggestion before running it")
+                    .clicked()
+                {
+                    actions.push(ChatAction::ReviewCommand(command.clone()));
+                }
+            });
         });
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use eframe::egui;
+
     use super::*;
 
     #[test]

@@ -22,6 +22,8 @@ const COLLAPSED_CHARS: usize = 1200;
 /// The speaker's turns sit right of their avatar.
 const INDENT: f32 = 30.0;
 const AVATAR: f32 = 22.0;
+/// A speaker line and the gap under it.
+const SPEAKER_LINE: f32 = AVATAR + space::SM;
 
 /// Draft and focus state of the pane, kept by the app across frames.
 #[derive(Debug, Default)]
@@ -147,7 +149,8 @@ pub fn chat_ui(ui: &mut Ui, state: &mut ChatPanelState, view: ChatView<'_>) -> V
     let mut actions = Vec::new();
     header::header(ui, &view, &mut actions);
     egui::Panel::bottom("king_chat_input_panel")
-        .frame(egui::Frame::NONE)
+        // The panel clips at its edges; the margin leaves the focus ring room.
+        .frame(egui::Frame::NONE.inner_margin(Margin::symmetric(space::XS as i8, 0)))
         .show_separator_line(false)
         .show(ui, |ui| composer::bottom(ui, state, &view, &mut actions));
     if view.transcript.items.is_empty() {
@@ -250,30 +253,24 @@ enum Row<'a> {
     Thinking,
 }
 
-#[derive(Clone, Copy, PartialEq)]
-enum Side {
-    User,
-    /// The speaker's turn: indented under their avatar.
-    Agent,
-    /// Notes, agent mail and errors, across the whole width.
-    Meta,
-}
-
 impl Row<'_> {
-    fn side(&self) -> Side {
-        match self {
-            Row::Item(_, ChatItem::User(_) | ChatItem::VoiceUser(_)) => Side::User,
+    /// Part of the speaker's turn, indented under their avatar. The user's messages, notes,
+    /// agent mail and errors span the whole width.
+    fn in_turn(&self) -> bool {
+        !matches!(
+            self,
             Row::Item(
                 _,
-                ChatItem::Inbox(_)
-                | ChatItem::AgentTraffic(_)
-                | ChatItem::Notice(_)
-                | ChatItem::System(_)
-                | ChatItem::CommandOutput(_)
-                | ChatItem::Error(_),
-            ) => Side::Meta,
-            _ => Side::Agent,
-        }
+                ChatItem::User(_)
+                    | ChatItem::VoiceUser(_)
+                    | ChatItem::Inbox(_)
+                    | ChatItem::AgentTraffic(_)
+                    | ChatItem::Notice(_)
+                    | ChatItem::System(_)
+                    | ChatItem::CommandOutput(_)
+                    | ChatItem::Error(_),
+            )
+        )
     }
 
     fn source(&self) -> Option<usize> {
@@ -311,7 +308,7 @@ fn rows<'a>(items: &[(usize, &'a ChatItem)], thinking: bool) -> Vec<Row<'a>> {
 /// Which rows begin a turn of the speaker's: their first row after anything else.
 fn turn_starts(rows: &[Row]) -> Vec<bool> {
     (0..rows.len())
-        .map(|i| rows[i].side() == Side::Agent && (i == 0 || rows[i - 1].side() != Side::Agent))
+        .map(|i| rows[i].in_turn() && (i == 0 || !rows[i - 1].in_turn()))
         .collect()
 }
 
@@ -330,7 +327,7 @@ fn conversation(
     ui.scope(|ui| {
         let body = ty::BODY.resolve(ui.ctx());
         ui.style_mut().text_styles.insert(TextStyle::Body, body);
-        ui.visuals_mut().override_text_color = Some(t.p.text);
+        ui.visuals_mut().widgets.noninteractive.fg_stroke.color = t.p.text;
         let id = ui.make_persistent_id(&id_salt);
         let hidden = transcript
             .items
@@ -364,27 +361,23 @@ fn conversation(
         let now = jiff::Zoned::now();
         let metrics = TextMetrics::of(ui);
         let estimate = |i: usize, width: f32| {
-            rows.get(i)
-                .map_or(metrics.row, |row| estimate_row(row, width, &metrics))
-                + if starts.get(i).copied().unwrap_or(false) {
-                    AVATAR + space::SM
-                } else {
-                    0.0
-                }
+            estimate_row(&rows[i], width, &metrics) + if starts[i] { SPEAKER_LINE } else { 0.0 }
         };
         let mut clicked = None;
         list.show(ui, id_salt, rows.len(), &estimate, &mut |ui, i| {
             let row = &rows[i];
-            let time = row.source().and_then(|s| transcript.timestamp(s));
-            let when = time.map(|ts| timestamp_labels(ts, &now));
-            let selected = match row.side() {
-                Side::User | Side::Meta => match row {
-                    Row::Item(_, item) => item_ui(ui, item, when.as_ref(), cx, actions),
-                    _ => None,
-                },
-                Side::Agent => {
+            // Times show where a turn begins and on rows outside turns.
+            let when = (starts[i] || !row.in_turn())
+                .then(|| row.source().and_then(|s| transcript.timestamp(s)))
+                .flatten()
+                .map(|ts| timestamp_labels(ts, &now));
+            let selected = match row {
+                Row::Item(_, item) if !row.in_turn() => {
+                    item_ui(ui, item, when.as_ref(), cx, actions)
+                }
+                _ => {
                     if starts[i] {
-                        speaker_line(ui, &cx.voice, time, &now);
+                        speaker_line(ui, &cx.voice, when.as_ref());
                         ui.add_space(space::SM);
                     }
                     indented(ui, |ui| match row {
@@ -398,7 +391,7 @@ fn conversation(
                             None
                         }
                         Row::Thinking => {
-                            working(ui);
+                            note(ui, true, WORKING);
                             None
                         }
                     })
@@ -427,30 +420,19 @@ fn indented<R>(ui: &mut Ui, body: impl FnOnce(&mut Ui) -> R) -> R {
 }
 
 /// The speaker's avatar, name and the time their turn began.
-fn speaker_line(ui: &mut Ui, voice: &Voice<'_>, time: Option<jiff::Timestamp>, now: &jiff::Zoned) {
+fn speaker_line(ui: &mut Ui, voice: &Voice<'_>, when: Option<&(String, String)>) {
     let t = tokens::of(ui);
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = space::MD;
         kit::avatar(ui, voice.face(), voice.tone, AVATAR);
         kit::text_line(ui, voice.name, ty::LABEL, t.p.text);
-        if let Some(time) = time {
-            let (short, full) = timestamp_labels(time, now);
-            kit::text_line(ui, &short, ty::SMALL, t.p.text_tertiary).on_hover_text(full);
+        if let Some((short, full)) = when {
+            kit::text_line(ui, short, ty::SMALL, t.p.text_tertiary).on_hover_text(full);
         }
     });
 }
 
-/// The last row while the agent works and no reply streams yet.
-fn working(ui: &mut Ui) {
-    let t = tokens::of(ui);
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = space::SM;
-        ui.add(egui::Spinner::new().size(14.0).color(t.p.text_tertiary));
-        kit::text_line(ui, WORKING, ty::SMALL, t.p.text_tertiary);
-    });
-}
-
-/// A quiet line in place of a conversation (loading, empty).
+/// A quiet line: loading, an empty conversation, the agent at work.
 fn note(ui: &mut Ui, spinner: bool, text: &str) {
     let t = tokens::of(ui);
     ui.horizontal(|ui| {
@@ -481,7 +463,7 @@ pub fn transcript_conversation(
         note(ui, false, "No messages yet.");
         return None;
     }
-    let names = |id: &NodeId| is_node(id).then(|| id.0.clone());
+    let names = markdown::names_from(is_node);
     let cx = Cx {
         names: &names,
         base,
@@ -557,11 +539,8 @@ impl TextMetrics {
 fn estimate_row(row: &Row, width: f32, m: &TextMetrics) -> f32 {
     match row {
         Row::Thinking => m.row,
-        Row::Tools(calls, _) => {
-            let rows = calls.len() as f32 * 28.0;
-            if calls.len() > 1 { rows + 34.0 } else { rows }
-        }
-        Row::Item(_, item) if row.side() == Side::Agent => estimate_height(item, width - INDENT, m),
+        Row::Tools(calls, _) => tools::estimate(calls.len()),
+        Row::Item(_, item) if row.in_turn() => estimate_height(item, width - INDENT, m),
         Row::Item(_, item) => estimate_height(item, width, m),
     }
 }
@@ -691,15 +670,9 @@ fn inbox_card(
             kit::pill(ui, Tone::Neutral, false, &message.kind);
             if let Some(id) = &message.node_id {
                 let node = NodeId(id.clone());
+                let font = ty::SMALL.weight(Weight::Medium).resolve(ui.ctx());
                 if let Some(name) = (cx.names)(&node)
-                    && ui
-                        .link(
-                            RichText::new(name)
-                                .font(ty::SMALL.weight(Weight::Medium).resolve(ui.ctx()))
-                                .color(ui.visuals().hyperlink_color),
-                        )
-                        .on_hover_text(format!("{id} · Select this node"))
-                        .clicked()
+                    && markdown::node_link(ui, RichText::new(name).font(font), &node).clicked()
                 {
                     selected = Some(node);
                 }
@@ -729,14 +702,8 @@ fn inbox_card(
 /// The reply's spoken line (`<say>…</say>`): a tinted summary above the rest.
 fn say_line(ui: &mut Ui, say: &str) {
     let t = tokens::of(ui);
-    let size = TextStyle::Body.resolve(ui.style()).size;
     kit::callout(ui, Tone::Accent, icons::SPEAKER_HIGH, |ui| {
-        kit::text(
-            ui,
-            say,
-            ty::BODY.size(size).weight(Weight::Medium),
-            t.p.text,
-        );
+        kit::text(ui, say, ty::BODY.weight(Weight::Medium), t.p.text);
     });
 }
 
@@ -833,27 +800,9 @@ fn user_bubble(ui: &mut Ui, text: &str, when: Option<String>) {
 
 /// A user message's text, its web links clickable.
 fn bubble_text(ui: &mut Ui, text: &str) {
-    let line = markdown::line_height(TextStyle::Body.resolve(ui.style()).size);
     let mut spans = Vec::new();
     push_plain(&mut spans, text, &|_| None, false);
-    if !spans.iter().any(|s| matches!(s, Span::Link { .. })) {
-        ui.add(egui::Label::new(RichText::new(text).line_height(Some(line))).wrap());
-        return;
-    }
-    ui.horizontal_wrapped(|ui| {
-        ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
-        for span in spans {
-            match span {
-                Span::Link { text, url, .. } => {
-                    link_ui(ui, RichText::new(text).line_height(Some(line)), &url);
-                }
-                Span::Plain(s) => {
-                    ui.label(RichText::new(s).line_height(Some(line)));
-                }
-                _ => {}
-            }
-        }
-    });
+    markdown::body_paragraph(ui, &spans);
 }
 
 mod composer;
@@ -864,11 +813,11 @@ mod shell_suggestions;
 mod tool_history;
 mod tools;
 #[cfg(test)]
-use markdown::{Block, parse_blocks, parse_spans};
+use markdown::{Block, Span, parse_blocks, parse_spans};
 pub use markdown::{
     PreparedMarkdown, is_web_url, markdown, markdown_with_base, markdown_with_names, trim_url,
 };
-use markdown::{Span, link_ui, looks_like_node, push_plain};
+use markdown::{link_ui, looks_like_node, push_plain};
 
 #[cfg(test)]
 mod tests {

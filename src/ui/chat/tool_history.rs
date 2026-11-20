@@ -3,8 +3,26 @@ use serde_json::Value;
 use super::tools::bare_name;
 use crate::chat::transcript::ToolCall;
 
+/// Whether [`text`] has a message for `call`, without building it.
+pub(super) fn is_message(call: &ToolCall) -> bool {
+    let Some(input) = &call.input else {
+        return false;
+    };
+    match bare_name(&call.name) {
+        "AskUserQuestion" | "request_user_input" | "request_user_input_async" => {
+            input["questions"].is_array()
+        }
+        "ExitPlanMode" | "ask_user" => true,
+        "TodoWrite" | "update_plan" => input["todos"].is_array() || input["plan"].is_array(),
+        _ => false,
+    }
+}
+
 /// Human-facing tool messages remain conversation content after the live card disappears.
 pub(super) fn text(call: &ToolCall) -> Option<String> {
+    if !is_message(call) {
+        return None;
+    }
     let name = bare_name(&call.name);
     let input = call.input.as_ref()?;
     let mut out = String::new();

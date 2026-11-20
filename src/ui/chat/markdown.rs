@@ -5,8 +5,8 @@ use eframe::egui::{
 };
 use pulldown_cmark::{Alignment, CodeBlockKind, Event, Options, Parser, Tag};
 
+use super::tools::{copy_button, mono_text};
 use crate::model::NodeId;
-use crate::ui::icons;
 use crate::ui::kit;
 use crate::ui::tokens::{self, Font, Weight, radius, space, ty};
 
@@ -499,7 +499,14 @@ pub fn markdown_with_base(
     is_node: &dyn Fn(&NodeId) -> bool,
     base: Option<&std::path::Path>,
 ) -> Option<NodeId> {
-    markdown_with_names(ui, text, &|id| is_node(id).then(|| id.0.clone()), base)
+    markdown_with_names(ui, text, &names_from(is_node), base)
+}
+
+/// [`Names`] for callers that only know which ids are nodes: a node shows its id.
+pub(super) fn names_from(
+    is_node: &dyn Fn(&NodeId) -> bool,
+) -> impl Fn(&NodeId) -> Option<String> + '_ {
+    move |id| is_node(id).then(|| id.0.clone())
 }
 
 /// [`markdown_with_base`], node references shown by the name `names` gives them.
@@ -616,7 +623,8 @@ fn render_blocks(ui: &mut Ui, blocks: &[Block], clicked: &mut Option<NodeId>) {
                             bottom: 2,
                         })
                         .show(ui, |ui| {
-                            ui.visuals_mut().override_text_color = Some(t.p.text_secondary);
+                            ui.visuals_mut().widgets.noninteractive.fg_stroke.color =
+                                t.p.text_secondary;
                             render_blocks(ui, children, clicked)
                         });
                     let rect = frame.response.rect;
@@ -646,16 +654,18 @@ fn list(ui: &mut Ui, items: &[(String, Vec<Block>)], body: f32, clicked: &mut Op
     let t = tokens::of(ui);
     let line = line_height(body);
     let font = egui::FontId::proportional(body);
-    let marker_width = items
+    let widest = items
         .iter()
-        .filter(|(marker, _)| marker != BULLET)
-        .map(|(marker, _)| {
-            ui.fonts_mut(|f| f.layout_no_wrap(marker.clone(), font.clone(), Color32::WHITE))
-                .size()
-                .x
-                + space::MD
-        })
-        .fold(18.0_f32, f32::max);
+        .map(|(marker, _)| marker)
+        .filter(|marker| *marker != BULLET)
+        .max_by_key(|marker| marker.len());
+    let marker_width = widest.map_or(18.0, |marker| {
+        let width = ui
+            .fonts_mut(|f| f.layout_no_wrap(marker.clone(), font.clone(), Color32::WHITE))
+            .size()
+            .x;
+        (width + space::MD).max(18.0)
+    });
     for (i, (marker, children)) in items.iter().enumerate() {
         if i > 0 {
             ui.add_space(ITEM_GAP);
@@ -708,24 +718,10 @@ pub(super) fn code_block(ui: &mut Ui, label: &str, text: &str) {
             ui.horizontal(|ui| {
                 kit::text_line(ui, label, ty::SMALL, t.p.text_tertiary);
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if ui
-                        .add(kit::icon_button(icons::COPY).small())
-                        .on_hover_text("Copy")
-                        .clicked()
-                    {
-                        ui.ctx().copy_text(text.to_owned());
-                    }
+                    copy_button(ui, text);
                 });
             });
-            let font = ty::MONO;
-            crate::ui::file_links::label(
-                ui,
-                RichText::new(text)
-                    .font(font.resolve(ui.ctx()))
-                    .line_height(font.line_height)
-                    .color(t.p.text),
-                true,
-            );
+            mono_text(ui, text, ty::MONO, t.p.text);
         });
 }
 
@@ -780,6 +776,16 @@ fn table(
                     }
                 });
         });
+}
+
+/// Spans as one paragraph of the scope's Body text, without markdown.
+pub(super) fn body_paragraph(ui: &mut Ui, spans: &[Span]) {
+    let size = egui::TextStyle::Body.resolve(ui.style()).size;
+    let text = Text {
+        size,
+        strong: false,
+    };
+    paragraph(ui, spans, text, Align::Min, &mut None);
 }
 
 /// Spans flowing as one paragraph, wrapping at the available width.
@@ -868,15 +874,14 @@ fn span_ui(ui: &mut Ui, span: &Span, text: Text, marks: Marks, clicked: &mut Opt
     // code wraps on a flat background.
     let t = tokens::of(ui);
     let chip = code && {
-        let width = ui
-            .fonts_mut(|f| f.layout_no_wrap(s.to_owned(), font.clone(), Color32::WHITE))
-            .size()
-            .x;
+        // Mono: one glyph's width per character.
+        let width = ui.fonts_mut(|f| f.glyph_width(&font, '0')) * s.chars().count() as f32;
         width + 2.0 * CHIP_PAD <= ui.max_rect().width()
     };
     if code && !chip {
         rich = rich.background_color(t.p.active);
     }
+    let wrap = ui.style().wrap_mode;
     let slot = chip.then(|| {
         ui.add_space(CHIP_PAD);
         ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
@@ -884,9 +889,7 @@ fn span_ui(ui: &mut Ui, span: &Span, text: Text, marks: Marks, clicked: &mut Opt
     });
     let response = match span {
         Span::Node { id, .. } => {
-            let response = ui
-                .link(rich.color(ui.visuals().hyperlink_color))
-                .on_hover_text(format!("{} · Select this node", id.as_str()));
+            let response = node_link(ui, rich, id);
             if response.clicked() {
                 *clicked = Some(id.clone());
             }
@@ -897,7 +900,7 @@ fn span_ui(ui: &mut Ui, span: &Span, text: Text, marks: Marks, clicked: &mut Opt
     };
     if let Some(slot) = slot {
         ui.add_space(CHIP_PAD);
-        ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Wrap);
+        ui.style_mut().wrap_mode = wrap;
         let r = response.rect;
         let mut bg = Rect::from_center_size(
             r.center(),
@@ -915,9 +918,18 @@ fn span_ui(ui: &mut Ui, span: &Span, text: Text, marks: Marks, clicked: &mut Opt
     }
 }
 
+/// A node reference: its name as a link; the handle shows on hover.
+pub(super) fn node_link(ui: &mut Ui, text: RichText, id: &NodeId) -> Response {
+    // Explicit, so a strong (bold) span keeps the link colour.
+    ui.link(text.color(ui.visuals().hyperlink_color))
+        .on_hover_ui(|ui| {
+            ui.label(format!("{} · Select this node", id.as_str()));
+        })
+}
+
 /// Shared by markdown and literal user messages.
 pub(super) fn link_ui(ui: &mut Ui, text: RichText, url: &str) -> Response {
-    // Explicit, or a scope's `override_text_color` would win over the link colour.
+    // Explicit, so a strong (bold) span keeps the link colour.
     let link = text.clone().color(ui.visuals().hyperlink_color);
     match crate::links::resolve(url, None) {
         Some(crate::links::Target::Web(_)) => ui
