@@ -147,7 +147,7 @@ impl AppEnvoy {
             crate::claude::hook::data_dir(),
             ctx,
             crate::envoy::slack::SlackCli,
-            crate::envoy::gmail::Offline,
+            crate::envoy::gmail::Live::default(),
             crate::envoy::slack::bridge_dir(),
         )
     }

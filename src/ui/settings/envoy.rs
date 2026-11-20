@@ -151,7 +151,11 @@ pub(super) fn section(pane: &mut SettingsPane, ui: &mut egui::Ui, out: &mut supe
         });
     ui.separator();
     ui.strong("Sources");
-    source_rows(ui, &mut draft.settings);
+    source_rows(
+        ui,
+        &mut draft.settings,
+        super::gmail::connected(&pane.mcp_auth),
+    );
     super::gmail::section(ui, &mut pane.mcp_auth, &mut pane.gmail);
     ui.separator();
     ui.strong("Asks");
@@ -269,8 +273,9 @@ impl SettingsPane {
     }
 }
 
-/// What the Envoy may write to, per source.
-pub fn source_rows(ui: &mut egui::Ui, settings: &mut EnvoySettings) {
+/// What the Envoy may write to, per source. Gmail can be turned on once it is connected, and off
+/// at any time.
+pub fn source_rows(ui: &mut egui::Ui, settings: &mut EnvoySettings, gmail_connected: bool) {
     egui::Grid::new("envoy_sources")
         .num_columns(2)
         .show(ui, |ui| {
@@ -281,9 +286,10 @@ pub fn source_rows(ui: &mut egui::Ui, settings: &mut EnvoySettings) {
             ui.label("Gmail");
             ui.horizontal(|ui| {
                 ui.weak("Read only");
+                let enabled = &mut settings.sources.gmail.enabled;
                 ui.add_enabled(
-                    false,
-                    egui::Checkbox::new(&mut settings.sources.gmail.enabled, "Enabled"),
+                    gmail_connected || *enabled,
+                    egui::Checkbox::new(enabled, "Enabled"),
                 )
                 .on_disabled_hover_text("Connect Gmail first");
             });

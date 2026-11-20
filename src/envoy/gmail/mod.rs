@@ -3,6 +3,7 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::envoy::gmail_client::{ClientError, GmailClient};
 use crate::envoy::settings::{EnvoySettings, GmailSource};
 
 #[cfg(test)]
@@ -36,6 +37,35 @@ pub struct Offline;
 impl GmailIo for Offline {
     fn get(&mut self, _: &str, _: &[(&str, &str)]) -> Result<serde_json::Value, GmailError> {
         Err(GmailError::NeedsLogin)
+    }
+}
+
+impl GmailIo for GmailClient {
+    fn get(&mut self, path: &str, query: &[(&str, &str)]) -> Result<serde_json::Value, GmailError> {
+        GmailClient::get(self, path, query).map_err(|e| match e {
+            ClientError::NeedsLogin | ClientError::Http(401) => GmailError::NeedsLogin,
+            ClientError::Unavailable => GmailError::Unavailable,
+            ClientError::Http(404) => GmailError::NotFound,
+            ClientError::Http(429) => GmailError::RateLimited,
+            ClientError::Http(status) => GmailError::Other(format!("HTTP {status}")),
+            ClientError::Network => GmailError::Other("network".into()),
+            ClientError::InvalidRequest => GmailError::Other("request refused".into()),
+        })
+    }
+}
+
+/// The signed-in client, built on the first read so a disabled Gmail never opens the Keychain.
+#[derive(Default)]
+pub struct Live(Option<GmailClient>);
+
+impl GmailIo for Live {
+    fn get(&mut self, path: &str, query: &[(&str, &str)]) -> Result<serde_json::Value, GmailError> {
+        if self.0.is_none() {
+            let service =
+                crate::mcp_auth::Service::production().map_err(|_| GmailError::Unavailable)?;
+            self.0 = Some(GmailClient::new(service));
+        }
+        GmailIo::get(self.0.as_mut().expect("built above"), path, query)
     }
 }
 

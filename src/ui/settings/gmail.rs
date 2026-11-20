@@ -141,6 +141,14 @@ pub struct Gmail {
     lookup: Option<Receiver<Option<String>>>,
 }
 
+/// Whether Gmail is signed in, as the login runtime last read it.
+pub(super) fn connected(auth: &Runtime) -> bool {
+    matches!(
+        auth.state(&GMAIL.identity).0,
+        RowState::Status(Status::LoggedIn { .. })
+    )
+}
+
 /// Draws the Gmail login and starts its jobs on the shared MCP login runtime.
 pub(super) fn section(ui: &mut egui::Ui, auth: &mut Runtime, gmail: &mut Gmail) {
     auth.watch(&GMAIL.identity, ui.ctx());
