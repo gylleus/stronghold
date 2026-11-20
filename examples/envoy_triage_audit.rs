@@ -1,6 +1,6 @@
 //! Headless captures of the Envoy pane's Triage audit over sanitized records:
 //! `cargo run --example envoy_triage_audit -- OUT_DIR`. `--ruling` instead captures
-//! Settings → Envoy's approval rows and the Inbox's Automatic sends.
+//! Settings → Envoy's approval rows and the automatic sends on History.
 #[path = "support/headless.rs"]
 mod headless;
 
@@ -133,7 +133,7 @@ fn records(now: i64) -> Vec<Record> {
         .collect()
 }
 
-/// Settings → Envoy's approval rows and the Inbox's Automatic sends, in both themes.
+/// Settings → Envoy's approval rows and the automatic sends on History, in both themes.
 fn ruling(out: &str) {
     use stronghold::envoy::auto_reply::{Record as Sent, Source, SourceKind, Status};
     use stronghold::envoy::settings::{AGENT_COMMS, EnvoySettings, Rule};
@@ -219,8 +219,11 @@ fn ruling(out: &str) {
             });
         };
         let path = format!("{out}/ruling-automatic-sends-{name}.png");
-        let frames = (0..3).map(|f| headless::input(SIZE, f as f64 * 0.1, vec![]));
-        gpu.capture(&ctx, SIZE, frames, &path, &mut draw);
+        let mut capture = headless::Capture::new(&gpu, &ctx, SIZE);
+        capture.click("History", &mut draw);
+        // Past the 600 ms cooldown a tab click arms, so buttons draw enabled.
+        capture.idle(0.8, &mut draw);
+        capture.save(&path);
         println!("{path}");
     }
 }
@@ -278,6 +281,7 @@ fn main() {
             });
         };
         let mut capture = headless::Capture::new(&gpu, &ctx, SIZE);
+        capture.click("History", &mut draw);
         capture.click("Triage", &mut draw);
         if filter != Filter::All {
             let count = loaded.iter().filter(|r| filter.matches(r)).count();
