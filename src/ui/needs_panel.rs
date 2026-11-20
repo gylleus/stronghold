@@ -1,4 +1,4 @@
-//! Envoy items handled one at a time in place, through the shared drafts panel.
+//! Envoy items handled one at a time in a floating panel under the pill.
 
 use eframe::egui::{self, Layout, RichText, Ui};
 
@@ -49,9 +49,10 @@ impl NeedsPanel {
         self.key.is_some()
     }
 
-    /// A bare Esc closes the panel unless a popup or modal above it takes the key.
+    /// A bare Esc closes the panel unless a text box, popup or modal takes the key first.
     pub fn handle_escape(&mut self, ctx: &egui::Context) {
         if self.is_open()
+            && !ctx.text_edit_focused()
             && !egui::Popup::is_any_open(ctx)
             && ctx.memory(|m| m.top_modal_layer().is_none())
             && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
@@ -89,7 +90,8 @@ impl NeedsPanel {
         let item = items[self.index];
         self.key = Some(item.key.clone());
         let shown = (item.key.clone(), revision(item, review.drafts, entries));
-        if self.shown_key.as_ref() != Some(&shown) {
+        // A popover over the panel can close under a click meant for it.
+        if self.shown_key.as_ref() != Some(&shown) || egui::Popup::is_any_open(ctx) {
             review.panel.note_interaction(ctx);
             self.shown_key = Some(shown);
         }

@@ -353,7 +353,7 @@ fn requests_count_for_decisions_and_otherwise_through_their_drafts() {
         Some("review the failed send")
     );
 
-    // Scheduled for auto-send: its request waits too.
+    // Scheduled for auto-send: neither the draft nor its request needs the user.
     w.drafts[0].auto_at_ms = Some(NOW + MINUTE);
     assert!(
         !w.keys()

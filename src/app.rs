@@ -1082,6 +1082,8 @@ impl StrongholdApp {
         let row_rect = egui::Rect::from_min_max(bar.min, egui::pos2(bar.right(), bar.top() + row));
         let (picked, end) = ui::needs_pill::at_row_end(ui, row_rect, &self.needs.summary);
         if let Some(target) = picked {
+            // Whatever the pick opens or uncovers waits out the send cooldown.
+            self.envoy_panel.note_interaction(ui.ctx());
             self.open_needs(target);
         }
         let x = ui::columns::quick_actions_x(

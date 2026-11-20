@@ -738,7 +738,7 @@ impl AppEnvoy {
         self.drafts.as_ref().map_or(0, DraftQueue::pending_count)
     }
 
-    /// Failed drafts the user hid from the pane.
+    /// Drafts the user hid from the pane.
     pub(in crate::app) fn hidden_drafts(&self) -> &std::collections::BTreeSet<String> {
         &self.cleanup.drafts
     }

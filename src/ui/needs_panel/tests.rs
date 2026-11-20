@@ -27,6 +27,7 @@ struct Harness {
     panel: NeedsPanel,
     drafts_panel: DraftsPanel,
     drafts: Vec<Draft>,
+    entries: Vec<Entry>,
 }
 
 impl Harness {
@@ -42,6 +43,7 @@ impl Harness {
             panel: NeedsPanel::default(),
             drafts_panel: DraftsPanel::default(),
             drafts,
+            entries: Vec::new(),
         }
     }
 
@@ -54,7 +56,7 @@ impl Harness {
                 hidden_drafts: &empty,
                 requests: &[],
                 dismissed_requests: &empty,
-                reports: &[],
+                reports: &self.entries,
                 asks: &EnvoyAsks::default(),
                 snapshot: &ClanSnapshot::default(),
                 gates: vec![],
@@ -82,7 +84,7 @@ impl Harness {
                         inbox: &Inbox::default(),
                         dry_run: true,
                     },
-                    &[],
+                    &self.entries,
                     &EnvoyAsks::default(),
                     &ClanSnapshot::default(),
                     None,
@@ -203,7 +205,7 @@ fn the_panel_closes_when_nothing_is_left_and_opens_drafts_in_the_pane() {
 }
 
 #[test]
-fn a_long_card_keeps_its_footer_in_view() {
+fn the_panel_grows_past_its_first_frame_size() {
     let mut h = Harness::new(&["d1"]);
     h.drafts[0].text = "A longer reply.\n\n".repeat(12);
     h.panel.open_at("draft:d1");
@@ -220,4 +222,33 @@ fn a_long_card_keeps_its_footer_in_view() {
         Some(true),
         "drawn inside the visible part of the panel"
     );
+}
+
+#[test]
+fn ask_answers_wait_out_the_cooldown_on_open_and_under_a_popover() {
+    let report = crate::agent_reports::envoy::ask_report(
+        "Reply to Avery?",
+        serde_json::json!({"thread": "C123:1791300000.000001"}),
+        0,
+    );
+    let key = format!("report:{}", report.id);
+    let mut h = Harness::new(&[]);
+    h.entries.push(Entry {
+        node_id: report.node_id.clone(),
+        handle: String::new(),
+        label: "Envoy".into(),
+        slot: 0,
+        queued_at_ms: 0,
+        report: Some(report),
+    });
+    let answer = |h: &mut Harness| h.click("Ignore").report.envoy_answer;
+    h.panel.open_at(&key);
+    assert_eq!(answer(&mut h), None, "right after opening");
+    h.wait();
+    // A popover over the panel, picked or closed, uncovers buttons under the pointer.
+    egui::Popup::open_id(&h.ctx, egui::Id::new("a popover"));
+    h.frame(vec![]);
+    assert_eq!(answer(&mut h), None, "right after a popover");
+    h.wait();
+    assert!(matches!(answer(&mut h), Some((_, _, a)) if a.answer == "ignore"));
 }

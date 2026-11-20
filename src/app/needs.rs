@@ -1,4 +1,4 @@
-//! The needs-you pill, its floating approve panel and the dock badge, all read one summary.
+//! The needs summary, rebuilt each frame, and where opening an item leads.
 
 use super::StrongholdApp;
 use crate::attention::needs::{self, NeedsInputs, NeedsKind, NeedsSummary, NeedsTarget};

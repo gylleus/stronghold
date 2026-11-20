@@ -104,7 +104,7 @@ fn clan() -> ClanSnapshot {
     snapshot
 }
 
-/// What needs the user in each shot, built from real drafts and reports.
+/// What needs the user in each shot.
 struct Fixtures {
     drafts: Vec<Draft>,
     entries: Vec<Entry>,

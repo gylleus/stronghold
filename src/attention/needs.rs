@@ -20,13 +20,13 @@ pub const RUN_FAILURE_MAX_AGE_MS: i64 = 3 * 24 * 3_600_000;
 /// An Envoy ask this close to its deadline is urgent.
 const URGENT_DEADLINE_MS: i64 = 3_600_000;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Group {
     Envoy,
     Dwarf,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NeedsKind {
     Draft,
     FailedSend,
@@ -55,13 +55,13 @@ impl NeedsKind {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum NeedsTarget {
     EnvoyDraft(String),
     /// An Envoy ask or stuck delivery, by item key.
     EnvoyItem(String),
     Node(NodeId),
-    /// A pending decision, shown in the details of this node (its run's coordinator, or the King).
+    /// A pending gate, shown in this node's details.
     Gate(NodeId),
     EnvoyPane,
 }
@@ -112,7 +112,7 @@ impl NeedsSummary {
 
 pub struct NeedsInputs<'a> {
     pub drafts: &'a [Draft],
-    /// Failed drafts the user hid from the Envoy pane.
+    /// Drafts the user hid from the Envoy pane.
     pub hidden_drafts: &'a BTreeSet<String>,
     pub requests: &'a [Request],
     /// Requests the user cleared from the Envoy pane.
@@ -185,7 +185,6 @@ pub fn failed_send_needs_karl(draft: &Draft, hidden: bool) -> bool {
     draft.status == DraftStatus::Failed && !hidden
 }
 
-/// A request whose only reason is an unsent turn counts through that turn's draft.
 pub fn request_needs_karl(request: &Request, draft_ids: &HashSet<&str>) -> bool {
     request_attention::needs_attention_except(request, |id| draft_ids.contains(id))
 }
@@ -194,8 +193,8 @@ pub fn is_run_failure(report: &Report) -> bool {
     report.node_id.starts_with(super::failures::NODE_PREFIX)
 }
 
-/// Envoy items follow their own lifecycle; plain reports need a live node, or are a recent
-/// run failure, and never a done report or a snoozed todo.
+/// Envoy items until their ask is answered; other reports while their node is live, or run
+/// failures under 3 days; never a done report or a snoozed todo.
 pub fn report_needs_karl(report: &Report, node_live: bool, now_ms: i64) -> bool {
     if report.acknowledged {
         return false;
@@ -212,7 +211,8 @@ pub fn report_needs_karl(report: &Report, node_live: bool, now_ms: i64) -> bool 
         }
 }
 
-/// Envoy items are never archivable: an answered ask waits unacknowledged for delivery.
+/// Plain reports that no longer need the user; never Envoy items, whose answered asks wait
+/// unacknowledged for delivery.
 pub fn report_archivable(report: &Report, node_live: bool, now_ms: i64) -> bool {
     report.envoy.is_none() && !report_needs_karl(report, node_live, now_ms)
 }
@@ -267,15 +267,16 @@ fn failed_item(draft: &Draft) -> NeedsItem {
 }
 
 fn request_item(request: &Request) -> NeedsItem {
-    // The Envoy pane's order and wording for the same request.
+    // The Envoy pane's order, without its positional words.
+    let has = |status| request.status == status || request.turns.iter().any(|t| t.status == status);
     let reason = if request.binding_proposal.is_some() {
         "approve or decline reply routing"
     } else if request.deliveries.iter().any(|d| d.inbox) {
         "review a reply with no active dwarf"
-    } else if request.status == Status::Failed
-        || request.turns.iter().any(|t| t.status == Status::Failed)
-    {
+    } else if has(Status::Failed) {
         "review the failed send"
+    } else if has(Status::Drafted) {
+        "review its draft"
     } else {
         "choose Keep watching or Stop watching"
     };

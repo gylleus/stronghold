@@ -9,7 +9,8 @@ pub fn needs_attention(request: &Request) -> bool {
             && (unsent(request.status) || request.turns.iter().any(|t| unsent(t.status))))
 }
 
-/// Like [`needs_attention`], but a drafted or failed turn whose draft is `queued` defers to it.
+/// Like [`needs_attention`], but a request whose only reason is an unsent turn defers to that
+/// turn's draft while it is `queued`.
 pub fn needs_attention_except(request: &Request, queued: impl Fn(&str) -> bool) -> bool {
     needs_decision(request)
         || (open(request)

@@ -45,7 +45,9 @@ pub fn needs_pill(ui: &mut Ui, summary: &NeedsSummary) -> Option<NeedsTarget> {
             _ => "Show what needs you".to_owned(),
         });
     if let Some(at) = memory.pulse_at {
-        memory.pulse_at = paint_pulse(ui, response.rect, (now - at) / PULSE_SECONDS).then_some(at);
+        let ring = colors(ui, n, summary.urgent).0;
+        memory.pulse_at =
+            paint_pulse(ui, response.rect, ring, (now - at) / PULSE_SECONDS).then_some(at);
     }
     memory.rect = Some(response.rect);
     let mut picked = None;
@@ -189,12 +191,12 @@ fn paint_pill(ui: &mut Ui, n: usize, urgent: usize) -> egui::Response {
 }
 
 /// One ring that grows and fades; false once it is done.
-fn paint_pulse(ui: &Ui, rect: Rect, progress: f64) -> bool {
+fn paint_pulse(ui: &Ui, rect: Rect, color: Color32, progress: f64) -> bool {
     if !(0.0..1.0).contains(&progress) {
         return false;
     }
     let p = progress as f32;
-    let color = severity_color(Severity::Warn, ui.visuals().dark_mode).gamma_multiply(1.0 - p);
+    let color = color.gamma_multiply(1.0 - p);
     ui.painter().rect_stroke(
         rect.expand(1.0 + 6.0 * p),
         rect.height() / 2.0 + 6.0 * p,

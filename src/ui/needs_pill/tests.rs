@@ -27,7 +27,6 @@ fn nothing() -> String {
     format!("{}Nothing needs you", icons::CHECK)
 }
 
-/// Three items: two Envoy, one dwarf.
 fn three() -> NeedsSummary {
     summary(vec![
         item("a", Group::Envoy, NeedsKind::Draft, false),
