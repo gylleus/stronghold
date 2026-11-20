@@ -780,7 +780,11 @@ fn archived_row(
     let lead = lead(entry, &id, snapshot).clone();
     let title = preview_line(&report.summary).unwrap_or_default();
     let subtitle = meta(&[&entry.label, reason.label(), &clock.age(report)]);
-    let (glyph, _) = look(report);
+    let glyph = if report.kind == "done" {
+        icons::CHECK_CIRCLE
+    } else {
+        look(report).0
+    };
     ui.push_id(&report.id, |ui| {
         let row = kit::row(
             ui,
