@@ -67,6 +67,8 @@ const VIEWS: &[(&str, View)] = &[
     ("file-viewer", file_viewer),
     ("sidebar", sidebar),
     ("treasury", treasury),
+    ("worktrees", worktrees),
+    ("worktree-card", worktree_card),
 ];
 
 fn main() {
@@ -1322,4 +1324,194 @@ fn spend_sample() -> stronghold::spend::Snapshot {
         spend.days.insert(date, day);
     }
     spend.with_estimates()
+}
+
+// ---- Worktrees -----------------------------------------------------------------------------
+
+/// The worktree cleanup side panel at its review stage, and the top bar's census popup.
+fn worktrees(shooter: &Shooter, dark: bool) {
+    use stronghold::ui::worktrees::WorktreePanel;
+    let listed = worktree_list();
+    for (name, census) in [("worktrees", false), ("worktrees-census", true)] {
+        let ctx = context(dark);
+        let mut panel = WorktreePanel::new(&ctx);
+        panel.show_plan(cleanup_plan());
+        let mut capture = shooter.capture(&ctx, [1000, 680]);
+        let mut draw = |ui: &mut egui::Ui| {
+            egui::Panel::top("audit_top_bar").show(ui, |ui| panel.top_bar(ui, &listed));
+            panel.show(ui);
+            egui::CentralPanel::default().show(ui, |_| {});
+        };
+        capture.idle(0.5, &mut draw);
+        if census {
+            capture.click(&format!("{} worktrees", listed.len() - 1), &mut draw);
+            capture.idle(0.4, &mut draw);
+        }
+        shooter.save(&mut capture, name, dark);
+    }
+}
+
+/// Orca's worktree list: the main checkout and three linked worktrees in two repos.
+fn worktree_list() -> Vec<stronghold::orca::spawn::Worktree> {
+    let card = |repo: &str, name: &str, main: bool| {
+        serde_json::from_value::<stronghold::orca::spawn::Worktree>(json!({
+            "id": format!("{repo}::/tmp/ui-audit/{repo}/{name}"),
+            "repoId": repo,
+            "path": format!("/tmp/ui-audit/orca/workspaces/{repo}/{name}"),
+            "branch": format!("refs/heads/karl/{name}"),
+            "isMainWorktree": main,
+        }))
+        .expect("worktree fixture")
+    };
+    vec![
+        card("stronghold", "main", true),
+        card("stronghold", "farm-view", false),
+        card("stronghold", "graph-trackpad-pan", false),
+        card("web", "recs-pool-dedupe", false),
+    ]
+}
+
+fn plan_entry(
+    repo: &str,
+    name: &str,
+    bytes: Option<u64>,
+    remove: bool,
+    reason: &str,
+) -> stronghold::worktrees::PlanEntry {
+    use stronghold::worktrees::{BuildDir, PlanEntry, Verdict};
+    PlanEntry {
+        unlisted: false,
+        wrap_up: Default::default(),
+        id: format!("{repo}::{name}"),
+        name: name.into(),
+        repo: repo.into(),
+        path: format!("~/orca/workspaces/{repo}/{name}"),
+        branch: Some(format!("karl/{name}")),
+        bytes,
+        build: bytes
+            .filter(|_| !remove)
+            .map(|b| {
+                vec![
+                    BuildDir {
+                        path: "target".into(),
+                        bytes: b * 3 / 5,
+                    },
+                    BuildDir {
+                        path: ".venv".into(),
+                        bytes: b / 5,
+                    },
+                ]
+            })
+            .unwrap_or_default(),
+        verdict: Verdict {
+            remove,
+            reasons: vec![reason.into()],
+            ..Verdict::default()
+        },
+    }
+}
+
+/// Six worktrees to clear, three kept and one folder git doesn't know.
+fn cleanup_plan() -> stronghold::worktrees::Plan {
+    const GB: u64 = 1024 * 1024 * 1024;
+    stronghold::worktrees::Plan {
+        entries: vec![
+            plan_entry(
+                "stronghold",
+                "farm-view",
+                Some(12 * GB),
+                true,
+                "everything is in origin/main",
+            ),
+            plan_entry(
+                "stronghold",
+                "graph-trackpad-pan",
+                Some(6 * GB),
+                true,
+                "merged into main",
+            ),
+            plan_entry(
+                "web",
+                "recs-pool-dedupe",
+                Some(5 * GB),
+                true,
+                "PR #135 merged; HEAD is on origin/karl/recs-pool-dedupe",
+            ),
+            plan_entry(
+                "shop",
+                "docs-recs-custom-css",
+                Some(GB / 3),
+                true,
+                "PR #8291 closed; HEAD is on origin/karl/docs-recs-custom-css",
+            ),
+            plan_entry(
+                "web",
+                "rperf",
+                Some(4 * GB),
+                true,
+                "HEAD is in merged PR #150's head",
+            ),
+            plan_entry(
+                "web",
+                "serving-field",
+                Some(GB * 12 / 5),
+                true,
+                "PR #137 closed; HEAD is on origin/karl/live-static-baseline",
+            ),
+            plan_entry(
+                "web",
+                "demo-check-store",
+                Some(3 * GB),
+                false,
+                "untracked files need a decision: demo-check/ (139 MB)",
+            ),
+            plan_entry(
+                "shop",
+                "live-cart",
+                None,
+                false,
+                "live terminal: live-cart; PR #8118 is open",
+            ),
+            plan_entry(
+                "api",
+                "median-per-pricelist",
+                Some(2 * GB),
+                false,
+                "1 uncommitted change (?? MEDIAN-PRICELIST-REPORT.md)",
+            ),
+        ],
+        orphans: vec!["~/orca/workspaces/platform/upload-flow-fix".into()],
+        evaluated_at_ms: 0,
+    }
+}
+
+/// Orca's worktree card in a dwarf's details (full) and in its hover card (compact), plus a
+/// card with only Orca's defaults.
+fn worktree_card(shooter: &Shooter, dark: bool) {
+    let mut card = stronghold::orca::spawn::parse_worktree_list(include_bytes!(
+        "../tests/fixtures/orca/worktree_cards.json"
+    ))
+    .unwrap()
+    .worktrees
+    .remove(0);
+    card.linked_pr = Some(json!({"number": 42, "state": "open"}));
+    card.linear_issue_details = stronghold::orca::cards::parse_linear_issue(include_bytes!(
+        "../tests/fixtures/orca/linear_issue.json"
+    ))
+    .unwrap();
+    let mut bare = card.clone();
+    bare.comment = None;
+    bare.workspace_status = Some("in-progress".into());
+    bare.linked_pr = None;
+    bare.linked_linear_issue = None;
+    bare.linear_issue_details = None;
+    shooter.still("worktree-card", dark, [760, 300], 0.3, |ui| {
+        egui::CentralPanel::default().show(ui, |ui| {
+            ui.columns(3, |columns| {
+                ui::worktree_card::show(&mut columns[0], &card, false);
+                ui::worktree_card::show(&mut columns[1], &card, true);
+                ui::worktree_card::show(&mut columns[2], &bare, false);
+            });
+        });
+    });
 }
