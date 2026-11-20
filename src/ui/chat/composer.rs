@@ -1,7 +1,7 @@
 //! The King's input: the context offer once the context is nearly full, a raised multi-line
 //! field with the send button inside it, and a quiet footer line.
 
-use eframe::egui::{self, Align, Layout, Margin, RichText, Stroke, Ui, UiBuilder, vec2};
+use eframe::egui::{self, Align, Layout, Margin, Stroke, Ui, UiBuilder, vec2};
 
 use super::{AUTO_HINT, ChatAction, ChatPanelState, ChatView, can_compact, input_id};
 use crate::chat::SessionState;
@@ -65,15 +65,10 @@ fn composer(
             ui.spacing_mut().item_spacing.y = space::XS;
             let response = ui.add_enabled(
                 ready,
-                egui::TextEdit::multiline(&mut state.draft)
+                kit::text_area(&mut state.draft, "Ask the King…", 2..=8)
                     .id(id)
-                    .frame(egui::Frame::NONE)
-                    .margin(Margin::ZERO)
-                    .font(ty::BODY.resolve(ui.ctx()))
-                    .text_color(t.p.text)
-                    .hint_text(RichText::new("Ask the King…").color(t.p.text_tertiary))
-                    .desired_rows(2)
-                    .desired_width(f32::INFINITY),
+                    .bare()
+                    .body(),
             );
             if state.focus_input && ready {
                 response.request_focus();
