@@ -130,6 +130,7 @@ fn allowed_tools(mode: Mode) -> Vec<String> {
     allowed.extend(READ_TOOLS.iter().map(|n| format!("mcp__ledger__{n}")));
     if mode == Mode::Live {
         allowed.extend(WRITE_TOOLS.iter().map(|n| format!("mcp__ledger__{n}")));
+        allowed.push("mcp__stronghold__lorekeeper_archive".into());
     }
     allowed
 }
@@ -269,8 +270,10 @@ pub fn codex_launch(
 ) -> crate::spawn::restricted_codex::Launch {
     use crate::spawn::restricted_codex::{Launch, ledger, stronghold};
     let mut ledger_tools = READ_TOOLS.to_vec();
+    let mut tools = vec!["lorekeeper_report", "lorekeeper_lookup", "finish_session"];
     if saved.mode == Mode::Live {
         ledger_tools.extend(WRITE_TOOLS);
+        tools.push("lorekeeper_archive");
     }
     Launch {
         data: paths.data.clone(),
@@ -286,7 +289,7 @@ pub fn codex_launch(
                 "STRONGHOLD_LEDGER_DIR": paths.ledger,
                 "STRONGHOLD_LEDGER_MCP_URL": paths.endpoint,
                 (RUN_ENV): saved.run_id,
-            }), &["lorekeeper_report", "lorekeeper_lookup", "finish_session"]),
+            }), &tools),
             "ledger": ledger(&paths.endpoint, &ledger_tools),
         }),
     }
@@ -351,6 +354,9 @@ pub fn launch(paths: &Paths, settings: &Settings, budget: usize) -> Result<Saved
         );
     }
     std::fs::write(paths.data.join("lorekeeper-system-prompt.md"), prompt)?;
+    if let Err(e) = super::archive::purge(&super::archive::root(&paths.agents), now) {
+        log::warn!("Cannot purge the Ledger archive: {e:#}");
+    }
     let snapshot = super::snapshot::create(
         &paths.ledger,
         &paths.agents.join("archive/ledger"),
@@ -565,10 +571,15 @@ mod tests {
                 Path::new("/bin/stronghold"),
             );
             assert_eq!(launch.servers.as_object().unwrap().len(), 2);
-            assert_eq!(
-                launch.servers["stronghold"]["enabled_tools"],
-                serde_json::json!(["lorekeeper_report", "lorekeeper_lookup", "finish_session"])
-            );
+            let mut tools =
+                serde_json::json!(["lorekeeper_report", "lorekeeper_lookup", "finish_session"]);
+            if mode == Mode::Live {
+                tools
+                    .as_array_mut()
+                    .unwrap()
+                    .push("lorekeeper_archive".into());
+            }
+            assert_eq!(launch.servers["stronghold"]["enabled_tools"], tools);
             let tools = launch.servers["ledger"]["enabled_tools"]
                 .as_array()
                 .unwrap();
@@ -661,6 +672,15 @@ mod tests {
                     !(read || write)
                 );
             }
+            let archive = "mcp__stronghold__lorekeeper_archive";
+            assert_eq!(
+                allowed.split_whitespace().any(|s| s == archive),
+                mode == Mode::Live
+            );
+            assert_eq!(
+                denied.split_whitespace().any(|s| s == archive),
+                mode == Mode::DryRun
+            );
             assert!(cmd.contains(RUN_ENV));
             assert!(!cmd.contains("\"RUN_ENV\""));
             assert!(cmd.contains("--add-dir /home/user/repo"));

@@ -1,5 +1,6 @@
 //! A bounded session that maintains the Ledger.
 
+pub mod archive;
 pub mod lookup;
 pub mod mcp;
 pub mod report;

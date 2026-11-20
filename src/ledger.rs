@@ -110,7 +110,7 @@ fn entry(dir: &Path, path: &Path, modified_ms: i64) -> Entry {
 }
 
 /// A top-level `key: value` of the YAML frontmatter `text` starts with, quotes stripped.
-fn frontmatter(text: &str, key: &str) -> Option<String> {
+pub(crate) fn frontmatter(text: &str, key: &str) -> Option<String> {
     let mut lines = text.lines();
     if lines.next()?.trim() != "---" {
         return None;

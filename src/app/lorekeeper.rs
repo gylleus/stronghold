@@ -355,18 +355,12 @@ mod tests {
         };
         let report = crate::lorekeeper::report::persist(
             &root.join("reports"),
+            dir.path(),
             &saved,
             "term_lorekeeper",
             crate::lorekeeper::report::Report {
-                checked: 0,
-                kept: 0,
-                updated: 0,
-                superseded: 0,
-                merged: 0,
-                deleted: 0,
-                flagged: 0,
                 dry_run: true,
-                items: vec![],
+                ..Default::default()
             },
         )
         .unwrap();

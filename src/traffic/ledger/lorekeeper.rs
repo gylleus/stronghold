@@ -47,6 +47,7 @@ fn activity(name: &str, input: &Value, mode: Mode) -> Option<Activity> {
         match name {
             "Read" | "Grep" | "Glob" | "mcp__stronghold__lorekeeper_lookup" => false,
             "mcp__stronghold__lorekeeper_report" => input["dry_run"] != true,
+            "mcp__stronghold__lorekeeper_archive" => true,
             _ => return None,
         }
     };
@@ -104,6 +105,7 @@ mod tests {
             "mcp__ledger__move_note",
             "mcp__ledger__delete_note",
             "mcp__stronghold__lorekeeper_report",
+            "mcp__stronghold__lorekeeper_archive",
         ] {
             assert_eq!(
                 activity(tool, &json!({}), Mode::Live),

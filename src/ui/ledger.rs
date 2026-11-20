@@ -201,8 +201,23 @@ impl LedgerModal {
                     &format!("Snapshot: {}", saved.snapshot.display()),
                     false,
                 );
-                let mut items = saved
-                    .report
+                let report = &saved.report;
+                // Dry-run folds and archives are proposals: nothing reached the manifest.
+                if !report.dry_run
+                    && report.folded + report.archived > 0
+                    && let Some(agents) = crate::paths::agents_dir()
+                {
+                    let root = crate::lorekeeper::archive::root(&agents);
+                    crate::ui::file_links::text(
+                        ui,
+                        &format!(
+                            "Archive manifest: {}",
+                            crate::lorekeeper::archive::manifest(&root).display()
+                        ),
+                        false,
+                    );
+                }
+                let mut items = report
                     .items
                     .iter()
                     .filter(|i| i.action != crate::lorekeeper::report::Action::Keep)
@@ -213,8 +228,12 @@ impl LedgerModal {
                     .max_height(240.0)
                     .show(ui, |ui| {
                         for item in items {
+                            let category = item
+                                .category
+                                .map(|c| format!(" ({})", c.name()))
+                                .unwrap_or_default();
                             ui.label(format!(
-                                "{} · {}: {}",
+                                "{}{category} · {}: {}",
                                 item.action.name(),
                                 item.path,
                                 item.reason
@@ -696,7 +715,7 @@ mod tests {
 #[cfg(test)]
 mod lorekeeper_tests {
     use super::*;
-    use crate::ui::test_util::click_label;
+    use crate::ui::test_util::{after_clicks, click_label};
 
     #[test]
     fn linear_button_requests_the_pane_and_closes_the_modal() {
@@ -713,6 +732,89 @@ mod lorekeeper_tests {
         });
         assert!(pane.linear_requested);
         assert!(!pane.is_open());
+    }
+
+    fn texts(output: &egui::FullOutput) -> Vec<String> {
+        fn walk(shape: &egui::Shape, out: &mut Vec<String>) {
+            match shape {
+                egui::Shape::Text(t) => out.push(t.galley.text().to_owned()),
+                egui::Shape::Vec(shapes) => shapes.iter().for_each(|s| walk(s, out)),
+                _ => {}
+            }
+        }
+        let mut out = Vec::new();
+        output.shapes.iter().for_each(|c| walk(&c.shape, &mut out));
+        out
+    }
+
+    #[test]
+    fn report_details_show_archive_categories_fold_targets_and_the_live_manifest() {
+        use crate::lorekeeper::report::{Action, Item, Report, SavedReport};
+        let item = |path: &str, action| Item {
+            path: path.into(),
+            action,
+            reason: "Checked".into(),
+            target: None,
+            category: None,
+            draft: None,
+        };
+        let report = Report {
+            checked: 2,
+            folded: 1,
+            archived: 1,
+            items: vec![
+                Item {
+                    target: Some("repo/core.md".into()),
+                    ..item("repo/fold.md", Action::Fold)
+                },
+                Item {
+                    category: Some(crate::lorekeeper::archive::Category::Closed),
+                    ..item("repo/old.md", Action::Archive)
+                },
+            ],
+            ..Report::default()
+        };
+        for dry_run in [false, true] {
+            let saved = SavedReport {
+                at_ms: 0,
+                run_id: "1".into(),
+                terminal: "t".into(),
+                snapshot: "/snapshot".into(),
+                report: Report {
+                    dry_run,
+                    ..report.clone()
+                },
+            };
+            let mut pane = LedgerModal::default();
+            let output = after_clicks(&["Last report details"], |ui| {
+                pane.maintenance(
+                    ui,
+                    0,
+                    &Maintenance {
+                        report: Some(&saved),
+                        ..Default::default()
+                    },
+                )
+            });
+            let texts = texts(&output);
+            for expected in [
+                "fold · repo/fold.md: Checked",
+                "→ repo/core.md",
+                "archive (closed) · repo/old.md: Checked",
+            ] {
+                assert!(texts.iter().any(|t| t == expected), "{expected}: {texts:?}");
+            }
+            assert!(
+                texts
+                    .iter()
+                    .any(|t| t.contains("1 folded into 0 new core · 1 archived"))
+            );
+            assert_eq!(
+                texts.iter().any(|t| t.starts_with("Archive manifest: ")
+                    && t.ends_with("ledger-forgotten/manifest.jsonl")),
+                !dry_run
+            );
+        }
     }
 
     #[test]

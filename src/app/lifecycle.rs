@@ -446,18 +446,12 @@ mod tests {
         let reports = dir.path().join("lorekeeper/reports");
         std::fs::create_dir_all(&reports).unwrap();
         let report = crate::lorekeeper::report::Report {
-            checked: 0,
-            kept: 0,
-            updated: 0,
-            superseded: 0,
-            merged: 0,
-            deleted: 0,
-            flagged: 0,
             dry_run: true,
-            items: vec![],
+            ..Default::default()
         };
         let mut persisted =
-            crate::lorekeeper::report::persist(&reports, &saved, "lorekeeper", report).unwrap();
+            crate::lorekeeper::report::persist(&reports, dir.path(), &saved, "lorekeeper", report)
+                .unwrap();
         for (handle, terminal, expected) in [
             (None, None, false),
             (Some(""), Some(""), false),
