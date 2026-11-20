@@ -47,7 +47,7 @@ pub struct Inbox {
     pub pins_seen: Option<BTreeSet<String>>,
     /// Head branches of PRs events named (`repo#N` → branch; empty when there is no such PR).
     pub pr_heads: BTreeMap<String, String>,
-    /// Boxed so the worker's update enum, which carries the inbox, stays small.
+    /// Boxed so `Inbox` stays small; it moves by value.
     pub gmail: Box<super::gmail::GmailState>,
 }
 

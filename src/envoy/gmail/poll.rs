@@ -23,8 +23,8 @@ const RESYNC_OVERLAP_SECS: i64 = 600;
 /// The next poll comes sooner while mail is pending, later after a rate limit.
 const PENDING_DELAY_MS: i64 = 5_000;
 const RATE_LIMIT_DELAY_MS: i64 = 300_000;
-/// Failed reads of one message, while history reads work, before it is given up.
-const MAX_MESSAGE_FAILURES: u32 = 5;
+/// How long one message may keep failing, while history reads work, before it is given up.
+const GIVE_UP_AFTER_MS: i64 = 86_400_000;
 
 pub struct GmailPoller<G: GmailIo> {
     io: G,
@@ -37,7 +37,8 @@ pub struct GmailPoller<G: GmailIo> {
     profile_checked: bool,
     /// Thread id to its first message's ts.
     roots: HashMap<String, String>,
-    failures: HashMap<String, u32>,
+    /// When each message's reads started failing.
+    failing_since: HashMap<String, i64>,
     /// Events saved but not yet taken.
     unsent: Vec<InboundEvent>,
 }
@@ -61,14 +62,16 @@ impl<G: GmailIo> GmailPoller<G> {
             next_poll_ms: 0,
             profile_checked: false,
             roots: HashMap::new(),
-            failures: HashMap::new(),
+            failing_since: HashMap::new(),
             unsent: Vec::new(),
         }
     }
 
     /// `None` turns Gmail off.
     pub fn configure(&mut self, config: Option<GmailSource>) {
-        self.next_poll_ms = 0;
+        if self.health != GmailHealth::RateLimited {
+            self.next_poll_ms = 0;
+        }
         self.profile_checked = false;
         if config.is_none() {
             self.health = GmailHealth::Off;
@@ -122,6 +125,7 @@ impl<G: GmailIo> GmailPoller<G> {
             log::warn!("envoy: {notice}");
             *inbox = old;
             self.unsent.truncate(queued);
+            self.profile_checked = false;
             self.health = GmailHealth::Error;
             self.notices = vec![notice];
         } else if counts.fetched > 0 {
@@ -178,33 +182,36 @@ impl<G: GmailIo> GmailPoller<G> {
             config.allow.clone(),
             config.mute.clone(),
         );
-        while counts.fetched < FETCH_PER_POLL {
-            let Some(id) = inbox.gmail.pending.first().cloned() else {
-                break;
-            };
+        let mut failed = None;
+        for _ in 0..FETCH_PER_POLL.min(inbox.gmail.pending.len()) {
+            let id = inbox.gmail.pending.remove(0);
             counts.fetched += 1;
             match self.ingest(inbox, &id, &noise, counts) {
+                Ok(()) => {}
                 // Deleted since it arrived.
-                Ok(()) | Err(GmailError::NotFound) => {}
+                Err(GmailError::NotFound) => {}
+                // History just answered, so only this message fails: retry it behind the rest.
                 Err(GmailError::Other(e)) => {
-                    let failures = self.failures.entry(id.clone()).or_default();
-                    *failures += 1;
-                    // History just answered, so only this message keeps failing.
-                    if *failures < MAX_MESSAGE_FAILURES {
-                        return Err(GmailError::Other(e));
+                    let since = *self.failing_since.entry(id.clone()).or_insert(now_ms);
+                    if now_ms - since < GIVE_UP_AFTER_MS {
+                        inbox.gmail.pending.push(id);
+                        failed = Some(GmailError::Other(e));
+                        continue;
                     }
-                    log::warn!("envoy: gmail message {id} given up after {failures} failed reads");
+                    log::warn!("envoy: gmail message {id} given up after a day of failed reads");
                 }
-                Err(e) => return Err(e),
+                Err(e) => {
+                    inbox.gmail.pending.insert(0, id);
+                    return Err(e);
+                }
             }
-            self.failures.remove(&id);
-            inbox.gmail.pending.remove(0);
+            self.failing_since.remove(&id);
         }
         let filtered = &mut inbox.gmail.filtered;
         filtered.retain(|f| now_ms - f.at_ms < FILTERED_KEEP_MS);
         let excess = filtered.len().saturating_sub(MAX_FILTERED);
         filtered.drain(..excess);
-        Ok(())
+        failed.map_or(Ok(()), Err)
     }
 
     fn profile(&mut self) -> Result<(String, u64), GmailError> {
@@ -290,7 +297,7 @@ impl<G: GmailIo> GmailPoller<G> {
         Ok(())
     }
 
-    /// Reads every page of `path`, handing each to `each`; the last page.
+    /// Reads every page of `path`, handing each to `each`; returns the last page.
     fn pages(
         &mut self,
         path: &str,
@@ -345,7 +352,6 @@ impl<G: GmailIo> GmailPoller<G> {
         }
         match noise::classify(&m, noise) {
             Verdict::Own => {
-                // The user's own mail only marks the thread as theirs.
                 let root = self.root(&m)?;
                 inbox
                     .user_threads
@@ -416,7 +422,7 @@ impl<G: GmailIo> GmailPoller<G> {
         conversation: &str,
     ) -> Result<(String, Vec<InboundEvent>), String> {
         if self.config.is_none() {
-            return Err("Gmail is off".into());
+            return Err("Gmail is off or the Envoy isn't running".into());
         }
         let thread = thread_of(conversation).ok_or("Not a Gmail thread")?;
         let v = self
@@ -451,7 +457,7 @@ impl<G: GmailIo> GmailPoller<G> {
     /// inbox can no longer take it, so the entry stays.
     pub fn show(&mut self, inbox: &mut Inbox, path: &Path, id: &str) -> Result<(), String> {
         if self.config.is_none() {
-            return Err("Gmail is off".into());
+            return Err("Gmail is off or the Envoy isn't running".into());
         }
         let at = inbox
             .gmail

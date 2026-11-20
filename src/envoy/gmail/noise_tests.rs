@@ -25,6 +25,23 @@ fn filtered(reason: &str) -> Verdict {
 #[test]
 fn home_domain_comes_from_the_users_address() {
     assert_eq!(config().home_domains, ["@example.com"]);
+    let elsewhere = NoiseConfig::new(
+        &[KARL.into(), "karl@mail.example.org".into()],
+        vec![],
+        vec![],
+    );
+    assert_eq!(
+        elsewhere.home_domains,
+        ["@example.com"],
+        "an alias makes no colleagues"
+    );
+    let m = message(
+        &from("anyone@mail.example.org")
+            .labels(&["INBOX", "CATEGORY_PROMOTIONS"])
+            .json(),
+    )
+    .unwrap();
+    assert_eq!(classify(&m, &elsewhere), filtered("Promotions tab"));
 }
 
 #[test]

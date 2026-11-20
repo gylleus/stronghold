@@ -16,7 +16,7 @@ pub struct NoiseConfig {
 }
 
 impl NoiseConfig {
-    /// The domains of `own` are home.
+    /// The account address, first in `own`, sets the home domain; an alias elsewhere doesn't.
     pub fn new(own: &[String], allow: Vec<String>, mute: Vec<String>) -> Self {
         let clean = |list: &[String]| -> Vec<String> {
             list.iter()
@@ -25,12 +25,11 @@ impl NoiseConfig {
                 .collect()
         };
         let own = clean(own);
-        let mut home_domains: Vec<String> = own
-            .iter()
-            .filter_map(|a| Some(format!("@{}", a.rsplit_once('@')?.1)))
+        let home_domains = own
+            .first()
+            .and_then(|a| Some(format!("@{}", a.rsplit_once('@')?.1)))
+            .into_iter()
             .collect();
-        home_domains.sort();
-        home_domains.dedup();
         Self {
             allow: clean(&allow),
             mute: clean(&mute),

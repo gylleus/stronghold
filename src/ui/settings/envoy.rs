@@ -253,6 +253,23 @@ pub(super) fn section(pane: &mut SettingsPane, ui: &mut egui::Ui, out: &mut supe
 }
 
 impl SettingsPane {
+    /// Adds `sender` (an address or `@domain`) to Gmail's allow list and saves it, keeping the
+    /// pane's unsaved edits. `None` when there is nothing to add.
+    pub fn allow_gmail_sender(&mut self, sender: &str) -> Option<EnvoySettings> {
+        let sender = sender.trim().to_ascii_lowercase();
+        if sender.is_empty() || self.applied.envoy.sources.gmail.allow.contains(&sender) {
+            return None;
+        }
+        let mut next = self.applied.clone();
+        next.envoy.sources.gmail.allow.push(sender.clone());
+        self.commit(next);
+        let draft = &mut self.envoy_draft.settings.sources.gmail.allow;
+        if !draft.contains(&sender) {
+            draft.push(sender);
+        }
+        Some(self.applied.envoy.clone())
+    }
+
     fn save_envoy(&mut self) -> Option<EnvoySettings> {
         let settings = self.envoy_draft.value();
         if let Err(e) = settings.validate_policies() {
@@ -368,22 +385,28 @@ mod tests {
     }
 
     #[test]
-    fn a_sender_allowed_outside_the_pane_survives_its_next_save() {
+    fn an_allowed_sender_survives_the_panes_next_save_and_keeps_its_edits() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("settings.json");
         let mut pane = SettingsPane::load(Some(path.clone()));
-        let mut settings = pane.envoy().clone();
-        settings
-            .sources
-            .gmail
-            .allow
-            .push("avery@example.org".into());
-        pane.set_envoy(settings);
         pane.envoy_draft.settings.ruling = false;
+        assert!(pane.allow_gmail_sender("  Avery@Example.org ").is_some());
+        assert_eq!(pane.allow_gmail_sender("avery@example.org"), None, "once");
+        assert_eq!(pane.allow_gmail_sender("  "), None);
+        assert!(!pane.envoy_draft.settings.ruling, "an unsaved edit stays");
+        assert_eq!(
+            crate::whip::Settings::load_from(&path)
+                .settings
+                .envoy
+                .sources
+                .gmail
+                .allow,
+            ["avery@example.org"],
+            "saved at once"
+        );
         let saved = pane.save_envoy().unwrap();
         assert_eq!(saved.sources.gmail.allow, ["avery@example.org"]);
-        let loaded = SettingsPane::load(Some(path));
-        assert_eq!(loaded.envoy().sources.gmail.allow, ["avery@example.org"]);
+        assert!(!saved.ruling);
     }
 
     #[test]

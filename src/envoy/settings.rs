@@ -128,7 +128,7 @@ impl Default for SlackSource {
 #[serde(default)]
 pub struct GmailSource {
     pub enabled: bool,
-    /// Seconds between polls; at least 30.
+    /// Seconds between polls, 30 to 3,600.
     pub poll_secs: u64,
     /// Senders always shown: addresses or `@domain`s.
     pub allow: Vec<String>,

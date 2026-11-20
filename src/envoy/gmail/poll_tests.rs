@@ -230,7 +230,7 @@ fn an_expired_cursor_resyncs_from_a_fresh_profile_and_recent_mail() {
 }
 
 #[test]
-fn a_failing_read_keeps_the_message_until_it_has_failed_repeatedly() {
+fn a_failing_read_waits_behind_the_rest_and_is_given_up_after_a_day() {
     let mut rig = Rig::enabled();
     rig.history(&["d1", "d2"], 130);
     rig.fake().on(
@@ -239,15 +239,15 @@ fn a_failing_read_keeps_the_message_until_it_has_failed_repeatedly() {
     );
     rig.fake().mail(&colleague("d2", "d0", NOW + 1_000));
     rig.thread("d0", NOW + 1_000);
-    for poll in 1..MAX_MESSAGE_FAILURES as i64 {
-        assert!(rig.poll(NOW + poll * MINUTE).is_empty());
-        assert_eq!(rig.inbox.gmail.pending, ["d1", "d2"]);
-        assert_eq!(rig.source.health(), GmailHealth::Error);
-        assert_eq!(rig.source.notices(), ["Gmail: error (HTTP 500)"]);
-    }
-    let events = rig.poll(NOW + 10 * MINUTE);
-    assert_eq!(events.len(), 1, "d1 given up, d2 fetched");
-    assert!(rig.inbox.gmail.pending.is_empty());
+    let events = rig.poll(NOW + MINUTE);
+    assert_eq!(events.len(), 1, "d2 doesn't wait for d1");
+    assert_eq!(rig.inbox.gmail.pending, ["d1"]);
+    assert_eq!(rig.source.health(), GmailHealth::Error);
+    assert_eq!(rig.source.notices(), ["Gmail: error (HTTP 500)"]);
+    rig.poll(NOW + 2 * MINUTE);
+    assert_eq!(rig.inbox.gmail.pending, ["d1"], "kept within a day");
+    rig.poll(NOW + MINUTE + GIVE_UP_AFTER_MS);
+    assert!(rig.inbox.gmail.pending.is_empty(), "given up after a day");
     assert_eq!(rig.source.health(), GmailHealth::Ok);
 }
 
@@ -257,13 +257,13 @@ fn login_needed_is_a_steady_notice_and_never_stops_the_caller() {
     rig.fake().on(HISTORY, Err(GmailError::NeedsLogin));
     rig.poll(NOW + MINUTE);
     assert_eq!(rig.source.health(), GmailHealth::NeedsLogin);
-    assert_eq!(rig.source.notices(), ["Gmail: login needed"]);
+    assert_eq!(rig.source.notices(), ["Gmail: needs login"]);
     let calls = rig.fake().calls().len();
     rig.poll(NOW + MINUTE + 2_000);
     assert_eq!(rig.fake().calls().len(), calls, "not due yet");
     assert_eq!(
         rig.source.notices(),
-        ["Gmail: login needed"],
+        ["Gmail: needs login"],
         "the notice stays between polls"
     );
     rig.source.configure(None);
@@ -404,6 +404,27 @@ fn another_account_starts_over() {
     assert_eq!(state.history_id, Some(700));
     assert_eq!(state.enabled_ms, Some(NOW + MINUTE));
     assert!(state.pending.is_empty());
+}
+
+#[test]
+fn a_failed_save_after_an_account_change_checks_the_account_again() {
+    let mut rig = Rig::enabled();
+    rig.fake().on(
+        "users/me/profile",
+        Ok(json!({"emailAddress": "other@example.org", "historyId": "700"})),
+    );
+    rig.source.configure(Some(GmailSource {
+        enabled: true,
+        ..Default::default()
+    }));
+    std::fs::write(rig.dir.path().join("blocker"), "").unwrap();
+    let blocked = rig.dir.path().join("blocker/inbox.json");
+    rig.source.poll(&mut rig.inbox, &blocked, NOW + MINUTE);
+    assert_eq!(rig.inbox.gmail.address, KARL, "rolled back");
+    rig.source.next_poll_ms = 0;
+    rig.poll(NOW + 2 * MINUTE);
+    assert_eq!(rig.inbox.gmail.address, "other@example.org");
+    assert_eq!(rig.inbox.gmail.history_id, Some(700));
 }
 
 #[test]

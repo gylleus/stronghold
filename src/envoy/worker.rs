@@ -68,6 +68,8 @@ pub enum Work {
     },
     /// Types a filtered Gmail message to the Envoy after all.
     ShowFiltered(String),
+    /// Settings for the send check while no session is attached.
+    Policy(EnvoySettings),
 }
 
 /// A read of an open ask's thread, for the app's check whether the user replied.
@@ -361,6 +363,7 @@ impl Worker {
                         }));
                         wake();
                     }
+                    Ok(Work::Policy(settings)) => writable = settings,
                     Ok(Work::ShowFiltered(id)) => {
                         if let Err(error) = gmail.show(&mut slack.inbox, &inbox_path, &id) {
                             let _ = results.send(Update::GmailError(error));
@@ -827,7 +830,7 @@ mod gmail_tests {
         assert_eq!(health, Some(GmailHealth::NeedsLogin));
         let notices = notices.unwrap();
         assert!(
-            notices.contains(&"Gmail: login needed".to_owned()),
+            notices.contains(&"Gmail: needs login".to_owned()),
             "{notices:?}"
         );
         assert!(
@@ -871,7 +874,7 @@ mod gmail_tests {
             .recv_timeout(Duration::from_secs(10))
             .unwrap()
             .unwrap();
-        assert_eq!(answer["error"], "Gmail is off");
+        assert_eq!(answer["error"], "Gmail is off or the Envoy isn't running");
         assert!(calls.lock().unwrap().is_empty());
     }
 
@@ -982,6 +985,12 @@ mod gmail_tests {
         rig.worker.submit(Work::Configure(Some(off))).unwrap();
         rig.worker.submit(send("C123")).unwrap();
         assert_eq!(result(&rig), Err(Source::Slack.refusal()));
-        assert_eq!(*rig.sent.lock().unwrap(), ["C123"]);
+        rig.worker.submit(Work::Policy(settings(false))).unwrap();
+        rig.worker.submit(send("C123")).unwrap();
+        assert!(
+            result(&rig).is_ok(),
+            "settings saved while detached reach the check"
+        );
+        assert_eq!(*rig.sent.lock().unwrap(), ["C123", "C123"]);
     }
 }

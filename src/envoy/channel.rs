@@ -45,7 +45,7 @@ pub struct InboundEvent {
     pub email: Option<Box<EmailMeta>>,
 }
 
-/// Mail headers an email event carries; addresses only, lowercased.
+/// Mail headers an email event carries; from, to and cc are bare lowercased addresses.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EmailMeta {
     /// The Gmail message id.

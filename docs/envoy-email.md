@@ -34,12 +34,11 @@ no approval gate.
 
 Today `SlackChannel` owns the `Inbox`, and the worker thread polls only Slack.
 
-- **One worker, one inbox, several channels.** The worker owns the `Inbox`. Each source
-  implements `Channel` (`poll`, `health`, and `send` only if it can write) and polls into that
-  inbox, so inserts and the source's cursor still save in one write. Gmail stores its
-  `historyId` under `inbox.cursors["gmail"]`. Gmail polls every 60 s (setting), not on the
+- **One worker, one inbox, several sources.** Each source polls into the worker's one `Inbox`,
+  so its inserts and its cursor save in one write; only a source that can write implements
+  `Channel`. Gmail's cursor is `inbox.gmail`. Gmail polls every 60 s (setting), not on the
   worker's 2 s tick.
-- **Health per source.** A Gmail outage or a missing login shows as "Gmail: login needed /
+- **Health per source.** A Gmail outage or a missing login shows as "Gmail: needs login /
   error" on the Envoy node and in Settings. It never stops Slack, and the reverse holds too.
 - **`InboundEvent` for mail.**
   - `channel_kind: "gmail"` and `kind: EventKind::Email` (a new variant).
@@ -79,9 +78,9 @@ pub trait GmailIo: Send {
 
 `GmailError` separates `NeedsLogin`, `Unavailable` (Keychain locked or unreadable),
 `NotFound` (a 404: on `history` the cursor expired and the poller resyncs; on a message, the mail
-is gone), `RateLimited` and `Other`. The poller borrows the worker's one `Inbox`, so Gmail's
-cursor and events save in the same write as Slack's. Gmail has no send and does not implement
-`Channel`. Tests use a fake `GmailIo` fed from JSON fixtures. No test touches a real mailbox.
+is gone), `RateLimited` and `Other`. The poller borrows the worker's one `Inbox` and saves it
+itself, so Gmail's cursor and its events land in one write. Gmail has no send and does not
+implement `Channel`. Tests use a fake `GmailIo` fed from JSON fixtures. No test touches a real mailbox.
 
 ## 2. Triage: keeping newsletters and noise away from the Envoy
 

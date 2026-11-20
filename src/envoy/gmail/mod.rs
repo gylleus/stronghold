@@ -46,7 +46,8 @@ impl GmailIo for GmailClient {
             ClientError::NeedsLogin | ClientError::Http(401) => GmailError::NeedsLogin,
             ClientError::Unavailable => GmailError::Unavailable,
             ClientError::Http(404) => GmailError::NotFound,
-            ClientError::Http(429) => GmailError::RateLimited,
+            // Gmail answers per-user rate and quota limits with 403.
+            ClientError::Http(403 | 429) => GmailError::RateLimited,
             ClientError::Http(status) => GmailError::Other(format!("HTTP {status}")),
             ClientError::Network => GmailError::Other("network".into()),
             ClientError::InvalidRequest => GmailError::Other("request refused".into()),
@@ -81,11 +82,11 @@ pub enum GmailHealth {
 }
 
 impl GmailHealth {
-    /// The suffix on the Envoy's health label; healthy and off add nothing.
+    /// Short status text; `None` when healthy or off.
     pub fn label(self) -> Option<&'static str> {
         match self {
             Self::Off | Self::Ok => None,
-            Self::NeedsLogin => Some("Gmail: login needed"),
+            Self::NeedsLogin => Some("Gmail: needs login"),
             Self::Unavailable => Some("Gmail: Keychain unavailable"),
             Self::RateLimited => Some("Gmail: rate limited"),
             Self::Error => Some("Gmail: error"),

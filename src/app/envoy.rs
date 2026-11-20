@@ -834,6 +834,8 @@ impl AppEnvoy {
         if self.handle.is_some() {
             self.worker()?
                 .submit(Work::Configure(Some(settings.clone())))?;
+        } else if let Some(worker) = &self.worker {
+            worker.submit(Work::Policy(settings.clone()))?;
         }
         self.settings = settings;
         Ok(())
@@ -1277,7 +1279,7 @@ impl AppEnvoy {
                 Update::GmailError(error) => notifications.push(Incoming::new(
                     Source::Envoy,
                     Severity::Warn,
-                    "Envoy Gmail show failed",
+                    "Envoy mail not shown",
                     &error,
                 )),
                 Update::PollError {

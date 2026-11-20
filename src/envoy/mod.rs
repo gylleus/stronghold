@@ -270,7 +270,7 @@ mod gmail_label_tests {
         status.gmail = gmail::GmailHealth::NeedsLogin;
         assert_eq!(
             status.label(),
-            "listening · 1 fact-finder running · Gmail: login needed"
+            "listening · 1 fact-finder running · Gmail: needs login"
         );
         assert_eq!(status.health(), EnvoyHealth::Listening, "Slack is fine");
     }

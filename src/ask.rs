@@ -423,6 +423,28 @@ mod envoy_param_tests {
     use super::*;
 
     #[test]
+    fn mail_threads_are_ask_threads() {
+        let parse = |thread: &str| {
+            AskRequest::from_params(&json!({"question": "Reply to Avery?", "thread": thread,
+                "origin": {"terminal_handle": "envoy"}}))
+        };
+        let ask = parse("gmail_18c0a0:1791300000.000000").unwrap();
+        assert_eq!(
+            ask.thread.as_deref(),
+            Some("gmail_18c0a0:1791300000.000000")
+        );
+        assert!(parse("C123:1791300000.000000").is_ok());
+        for bad in [
+            "gmail_18C0:1.0",
+            "gmail_../x:1.0",
+            "gmail_a:b:c",
+            "gmail_:1.0",
+        ] {
+            assert!(parse(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
     fn keys_replaces_and_deadlines_are_validated() {
         let parse = |extra: Value| {
             let mut params = json!({"question":"Deploy?", "origin":{"terminal_handle":"envoy"}});

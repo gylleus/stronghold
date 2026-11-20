@@ -21,15 +21,9 @@ impl StrongholdApp {
 
     /// Always shows mail from `sender` (an address or `@domain`) to the Envoy.
     pub fn allow_gmail_sender(&mut self, sender: &str) {
-        let sender = sender.trim().to_ascii_lowercase();
-        let mut settings = self.whip_window.envoy().clone();
-        let allow = &mut settings.sources.gmail.allow;
-        if sender.is_empty() || allow.contains(&sender) {
-            return;
+        if let Some(saved) = self.whip_window.allow_gmail_sender(sender) {
+            self.apply_envoy_settings(&saved);
         }
-        allow.push(sender);
-        let saved = self.whip_window.set_envoy(settings);
-        self.apply_envoy_settings(&saved);
     }
 
     pub(super) fn envoy_status(&self) -> EnvoyStatus {
