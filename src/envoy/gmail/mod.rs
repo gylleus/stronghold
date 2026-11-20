@@ -46,8 +46,7 @@ impl GmailIo for GmailClient {
             ClientError::NeedsLogin | ClientError::Http(401) => GmailError::NeedsLogin,
             ClientError::Unavailable => GmailError::Unavailable,
             ClientError::Http(404) => GmailError::NotFound,
-            // Gmail answers per-user rate and quota limits with 403.
-            ClientError::Http(403 | 429) => GmailError::RateLimited,
+            ClientError::Http(429) => GmailError::RateLimited,
             ClientError::Http(status) => GmailError::Other(format!("HTTP {status}")),
             ClientError::Network => GmailError::Other("network".into()),
             ClientError::InvalidRequest => GmailError::Other("request refused".into()),

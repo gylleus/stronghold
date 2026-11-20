@@ -835,7 +835,7 @@ impl AppEnvoy {
             self.worker()?
                 .submit(Work::Configure(Some(settings.clone())))?;
         } else if let Some(worker) = &self.worker {
-            worker.submit(Work::Policy(settings.clone()))?;
+            let _ = worker.submit(Work::Policy(settings.clone()));
         }
         self.settings = settings;
         Ok(())

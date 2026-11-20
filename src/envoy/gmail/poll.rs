@@ -69,6 +69,7 @@ impl<G: GmailIo> GmailPoller<G> {
 
     /// `None` turns Gmail off.
     pub fn configure(&mut self, config: Option<GmailSource>) {
+        // A reconfigure doesn't cut a rate-limit backoff short.
         if self.health != GmailHealth::RateLimited {
             self.next_poll_ms = 0;
         }
