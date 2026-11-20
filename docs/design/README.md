@@ -16,13 +16,15 @@ What makes the UI feel old today (see `audit/README.md` for the full list):
    them, with status text in raw orange and red between them.
 2. **Boxes in boxes.** Dock panes, cards and sections each draw their own border, so the
    eye reads frames, not content. Dividers separate everything from everything.
-3. **One-off styling everywhere.** 324 hand-set radii, frames, strokes, colours, font sizes
-   and spacings across 60 chrome files (`audit/styling-inventory.md`, pixel art excluded),
-   so similar things look different.
+3. **One-off styling everywhere.** 363 hand-set radii, frames, strokes, colours, font sizes
+   and spacings across 62 chrome files (`audit/styling-inventory.md`, pixel art excluded).
+   Cards and controls size to their content, so nothing lines up: four report-card widths,
+   Settings controls starting at four x positions.
 4. **Stock egui tells.** Collapsing triangles, checkbox ticks, tab chips, the window title
    bar, tight 6 px rhythm, and handles (`term:w-tax`) where names should be.
-5. **Type has no range.** Helvetica Neue at 14.5 for nearly everything, with no weights
-   between regular and bold.
+5. **Type has no range, and contrast slips.** Helvetica Neue at 14.5 for nearly everything,
+   no weights between regular and bold, and low-contrast text in dark user bubbles and the
+   light theme's pills and disabled buttons. Severity is signalled four different ways.
 
 The proposal: **design tokens + a bundled UI font + one shared component kit**, applied view
 by view. It stays on egui and needs no framework change.
