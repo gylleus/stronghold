@@ -302,9 +302,9 @@ delete mail.
   Cc` (a list or Bcc) is not.
 - **Filtered email.** Mail the filter kept (category tabs, lists, bulk, automatic or no-reply
   senders, calendar notices, muted senders) is only listed, with no body: the collapsed
-  **Filtered email** section at the end of the Inbox tab shows sender, subject, reason, time and
-  a Gmail link for 7 days. **Show to Envoy** types that one message; **Always allow sender** adds
-  the sender to Settings → Envoy → Gmail's allow list.
+  **Filtered email** section at the end of the History tab, after Triage, shows sender, subject,
+  reason, time and a Gmail link for 7 days. **Show to Envoy** types that one message; **Always
+  allow sender** adds the sender to Settings → Envoy → Gmail's allow list.
 - **Asks.** An email that needs the user becomes an `ask_user` keyed by its `gmail_` thread. A
   message from the user's own address in that thread expires the ask as `karl_replied`, just as
   a Slack reply does.
