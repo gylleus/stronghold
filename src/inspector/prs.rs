@@ -63,6 +63,17 @@ pub struct Evidence {
     pub in_review_queue: bool,
 }
 impl Evidence {
+    fn queue_follow_up(&self) -> &'static str {
+        if self.in_review_queue {
+            return "none_already_queued";
+        }
+        match self.status.as_ref().map(|s| s.state) {
+            Some(PrState::Open | PrState::Draft) => "fix_if_owned_otherwise_nudge",
+            Some(PrState::Closed | PrState::Merged) => "none_closed_or_merged",
+            None => "nudge_check_state_and_ownership",
+        }
+    }
+
     pub fn missing_open(&self) -> bool {
         !self.in_review_queue
             && self
@@ -376,7 +387,7 @@ pub fn collect(
 }
 
 pub fn render(candidate: &Candidate) -> Value {
-    json!({"git_refs":candidate.git_refs,"errors":candidate.pr_errors,"prs":candidate.prs.iter().map(|p| json!({"evidence":p,"missing_open_pr":p.missing_open(),"ownership":"Assess from quoted evidence; a mention or shared ref alone is insufficient"})).collect::<Vec<_>>()})
+    json!({"git_refs":candidate.git_refs,"errors":candidate.pr_errors,"prs":candidate.prs.iter().map(|p| json!({"evidence":p,"missing_open_pr":p.missing_open(),"queue_follow_up":p.queue_follow_up(),"ownership":"Assess from quoted evidence; a mention or shared ref alone is insufficient"})).collect::<Vec<_>>()})
 }
 
 pub fn validate_fix(candidate: &Candidate, url: &str, status: &PrStatus) -> anyhow::Result<()> {
@@ -416,6 +427,49 @@ mod tests {
     }
     fn candidate() -> Candidate {
         serde_json::from_value(json!({"id":"term:a","handle":"a","label":"Builder","state":"Idle","room":"Chamber","branch":"topic","worktree":null,"reviews":[],"reports":[],"ask":null,"screen":[],"transcript":null})).unwrap()
+    }
+    #[test]
+    fn dossier_queue_follow_up_covers_open_draft_unknown_closed_and_queued_prs() {
+        for (state, expected) in [
+            (Some(PrState::Open), "fix_if_owned_otherwise_nudge"),
+            (Some(PrState::Draft), "fix_if_owned_otherwise_nudge"),
+            (None, "nudge_check_state_and_ownership"),
+            (Some(PrState::Merged), "none_closed_or_merged"),
+            (Some(PrState::Closed), "none_closed_or_merged"),
+        ] {
+            let mut c = candidate();
+            let url = "https://github.com/example/project/pull/379";
+            c.prs.push(Evidence {
+                url: url.into(),
+                number: 379,
+                sources: vec![format!("terminal: Discussed {url}; ownership unclear")],
+                status: state.map(|state| PrStatus {
+                    url: url.into(),
+                    number: 379,
+                    ..status(state)
+                }),
+                error: state.is_none().then(|| "GitHub lookup failed".into()),
+                in_review_queue: false,
+            });
+            let rendered = render(&c);
+            let row = &rendered["prs"][0];
+            assert_eq!(row["queue_follow_up"], expected);
+            assert_eq!(row["evidence"]["url"], url);
+            assert_eq!(row["evidence"]["in_review_queue"], false);
+            assert!(row["ownership"].as_str().unwrap().contains("insufficient"));
+            let dossier = super::super::dossier::render(&c, &[], &json!([])).unwrap();
+            assert!(dossier.contains(expected));
+            assert!(dossier.contains(url));
+            if state.is_none() {
+                assert!(dossier.contains("GitHub lookup failed"));
+                assert!(!c.prs[0].missing_open());
+            }
+            c.prs[0].in_review_queue = true;
+            assert_eq!(
+                render(&c)["prs"][0]["queue_follow_up"],
+                "none_already_queued"
+            );
+        }
     }
     #[test]
     fn extraction_normalizes_urls_and_resolves_only_unambiguous_repo_numbers() {
@@ -570,6 +624,40 @@ mod tests {
             Ok(status(PrState::Draft))
         }
     }
+    #[test]
+    fn failed_pr_lookup_keeps_mentioned_url_for_ownership_nudge() {
+        struct Unavailable;
+        impl GhSource for Unavailable {
+            fn view(&self, _: &str, _: i64) -> Result<PrStatus, crate::review::github::GhError> {
+                Err(crate::review::github::GhError::Failed(
+                    "lookup timed out".into(),
+                ))
+            }
+        }
+        let mut c = candidate();
+        let url = "https://github.com/example/project/pull/2144";
+        c.screen = vec![format!("Discussed {url}")];
+        collect(
+            &mut c,
+            &Ok(vec![]),
+            &ReviewQueue::default(),
+            &Unavailable,
+            &[],
+        );
+        assert_eq!(c.prs.len(), 1);
+        assert!(c.prs[0].status.is_none());
+        assert_eq!(c.prs[0].error.as_deref(), Some("lookup timed out"));
+        let rendered = super::super::dossier::render(&c, &[], &json!([])).unwrap();
+        for evidence in [
+            url,
+            "terminal:",
+            "lookup timed out",
+            "nudge_check_state_and_ownership",
+        ] {
+            assert!(rendered.contains(evidence), "Missing evidence: {evidence}");
+        }
+    }
+
     #[test]
     fn historical_pr_reports_never_become_actionable_open_reports() {
         let mut c = candidate();
