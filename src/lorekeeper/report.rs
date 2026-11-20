@@ -1,9 +1,15 @@
 //! Validated reports and durable notification receipts.
 
+use super::archive::Category;
 use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 use std::path::{Component, Path, PathBuf};
+
+const MAX_ENTRIES: usize = 400;
+const MAX_DRAFT_CHARS: usize = 12_000;
+/// Fits 400 full-length reasons; also the read cap, so `persist` refuses anything larger.
+const MAX_BYTES: usize = 8_000_000;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -15,6 +21,9 @@ pub enum Action {
     Delete,
     Flag,
     Unverifiable,
+    Fold,
+    Archive,
+    CoreCreate,
 }
 
 impl Action {
@@ -27,6 +36,24 @@ impl Action {
             Self::Delete => "delete",
             Self::Flag => "flag",
             Self::Unverifiable => "unverifiable",
+            Self::Fold => "fold",
+            Self::Archive => "archive",
+            Self::CoreCreate => "core_create",
+        }
+    }
+
+    /// Its index in [`Report::counts_by_action`].
+    fn slot(self) -> usize {
+        match self {
+            Self::Keep | Self::Unverifiable => 0,
+            Self::Update => 1,
+            Self::Supersede => 2,
+            Self::Merge => 3,
+            Self::Delete => 4,
+            Self::Flag => 5,
+            Self::Fold => 6,
+            Self::Archive => 7,
+            Self::CoreCreate => 8,
         }
     }
 }
@@ -38,9 +65,27 @@ pub struct Item {
     pub action: Action,
     pub reason: String,
     pub target: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub category: Option<Category>,
+    /// The entry's full proposed markdown.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub draft: Option<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+impl Item {
+    pub fn new(path: &str, action: Action, reason: &str) -> Self {
+        Self {
+            path: path.into(),
+            action,
+            reason: reason.into(),
+            target: None,
+            category: None,
+            draft: None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Report {
     pub checked: u32,
@@ -50,6 +95,12 @@ pub struct Report {
     pub merged: u32,
     pub deleted: u32,
     pub flagged: u32,
+    #[serde(default)]
+    pub folded: u32,
+    #[serde(default)]
+    pub archived: u32,
+    #[serde(default)]
+    pub cores_created: u32,
     pub dry_run: bool,
     pub items: Vec<Item>,
 }
@@ -63,25 +114,45 @@ pub(crate) fn relative_path(path: &str) -> bool {
             .all(|c| matches!(c, Component::Normal(_)))
 }
 
+pub fn core_entry(ledger: &Path, path: &str) -> bool {
+    crate::ledger::search::note_path(ledger, Path::new(path))
+        .and_then(|file| Ok(std::fs::read_to_string(file)?))
+        .is_ok_and(|text| crate::ledger::frontmatter(&text, "type").as_deref() == Some("core"))
+}
+
 impl Report {
-    pub fn validate(&self) -> Result<()> {
-        ensure!(
-            self.items.len() <= 200 && self.checked <= 200,
-            "Report exceeds 200 entries"
-        );
-        let counts = [
+    fn counts_by_action(&self) -> [u32; 9] {
+        [
             self.kept,
             self.updated,
             self.superseded,
             self.merged,
             self.deleted,
             self.flagged,
-        ];
+            self.folded,
+            self.archived,
+            self.cores_created,
+        ]
+    }
+
+    /// Rules every stored report meets, including ones that omit keep items. Returns the item
+    /// count per slot.
+    fn check(&self) -> Result<[u32; 9]> {
         ensure!(
-            counts.iter().map(|n| u64::from(*n)).sum::<u64>() == u64::from(self.checked),
+            self.items.len() <= MAX_ENTRIES && self.checked as usize <= MAX_ENTRIES,
+            "Report exceeds {MAX_ENTRIES} entries"
+        );
+        let counts = self.counts_by_action();
+        // core_create items are outputs, not checked entries.
+        ensure!(
+            counts[..Action::CoreCreate.slot()]
+                .iter()
+                .map(|n| u64::from(*n))
+                .sum::<u64>()
+                == u64::from(self.checked),
             "Counts must sum to checked"
         );
-        let mut actual = [0_u32; 6];
+        let mut actual = [0_u32; 9];
         let mut paths = BTreeSet::new();
         for item in &self.items {
             ensure!(
@@ -96,33 +167,87 @@ impl Report {
                 item.target.as_ref().is_none_or(|p| relative_path(p)),
                 "Invalid target path"
             );
-            let i = match item.action {
-                Action::Keep | Action::Unverifiable => 0,
-                Action::Update => 1,
-                Action::Supersede => 2,
-                Action::Merge => 3,
-                Action::Delete => 4,
-                Action::Flag => 5,
-            };
-            actual[i] += 1;
+            actual[item.action.slot()] += 1;
         }
         ensure!(
             actual[0] <= counts[0] && actual[1..] == counts[1..],
             "Item actions do not match counts (unverifiable is kept)"
         );
+        Ok(actual)
+    }
+
+    /// Rules for a newly filed report, on top of [`Self::check`].
+    pub fn validate(&self, is_core: impl Fn(&str) -> bool) -> Result<()> {
+        let actual = self.check()?;
+        ensure!(
+            actual[0] == self.kept,
+            "File one item for every checked entry, keeps included"
+        );
+        for item in &self.items {
+            ensure!(
+                (item.action == Action::Archive) == item.category.is_some(),
+                "Archive items need a category; other actions take none"
+            );
+            ensure!(
+                item.category != Some(Category::Folded),
+                "Report a folded entry with action fold, not archive"
+            );
+            ensure!(
+                item.action != Action::Fold || item.target.is_some(),
+                "Fold items need the core entry as target"
+            );
+            if let Some(draft) = &item.draft {
+                ensure!(
+                    matches!(item.action, Action::CoreCreate | Action::Update),
+                    "Only core_create and update items carry a draft"
+                );
+                ensure!(
+                    !draft.trim().is_empty() && draft.chars().count() <= MAX_DRAFT_CHARS,
+                    "Draft must contain 1..{MAX_DRAFT_CHARS} characters"
+                );
+            }
+            if self.dry_run && item.draft.is_none() {
+                ensure!(
+                    item.action != Action::CoreCreate
+                        && !(item.action == Action::Update && is_core(&item.path)),
+                    "Dry-run core_create items and updates of core entries need the full draft"
+                );
+            }
+        }
         Ok(())
+    }
+
+    /// Every count summed over `reports`, without items.
+    pub fn total<'a>(reports: impl IntoIterator<Item = &'a Report>) -> Self {
+        reports.into_iter().fold(Self::default(), |t, r| Self {
+            checked: t.checked + r.checked,
+            kept: t.kept + r.kept,
+            updated: t.updated + r.updated,
+            superseded: t.superseded + r.superseded,
+            merged: t.merged + r.merged,
+            deleted: t.deleted + r.deleted,
+            flagged: t.flagged + r.flagged,
+            folded: t.folded + r.folded,
+            archived: t.archived + r.archived,
+            cores_created: t.cores_created + r.cores_created,
+            dry_run: r.dry_run,
+            items: Vec::new(),
+        })
     }
 
     pub fn counts(&self) -> String {
         format!(
-            "{} checked · {} kept · {} updated · {} superseded · {} merged · {} deleted · {} flagged",
+            "{} checked · {} kept · {} updated · {} superseded · {} merged · {} deleted · {} flagged · {} folded into {} new core · {} archived",
             self.checked,
             self.kept,
             self.updated,
             self.superseded,
             self.merged,
             self.deleted,
-            self.flagged
+            self.flagged,
+            self.folded,
+            self.cores_created,
+            self.archived
         )
     }
 }
@@ -140,11 +265,11 @@ pub fn read(path: &Path) -> Result<SavedReport> {
     use std::io::Read;
     let mut bytes = Vec::new();
     std::fs::File::open(path)?
-        .take(2_000_001)
+        .take(MAX_BYTES as u64 + 1)
         .read_to_end(&mut bytes)?;
-    ensure!(bytes.len() <= 2_000_000, "Report is too large");
+    ensure!(bytes.len() <= MAX_BYTES, "Report is too large");
     let saved: SavedReport = serde_json::from_slice(&bytes)?;
-    saved.report.validate()?;
+    saved.report.check()?;
     Ok(saved)
 }
 
@@ -154,7 +279,8 @@ pub fn persist(
     terminal: &str,
     report: Report,
 ) -> Result<SavedReport> {
-    report.validate()?;
+    // A dry run leaves the Ledger as the run's snapshot holds it.
+    report.validate(|path| core_entry(&session.snapshot, path))?;
     ensure!(
         report.dry_run == (session.mode == super::Mode::DryRun),
         "Report mode does not match this run"
@@ -182,6 +308,10 @@ pub fn persist(
         snapshot: session.snapshot.clone(),
         report,
     };
+    ensure!(
+        serde_json::to_vec_pretty(&saved)?.len() <= MAX_BYTES,
+        "Report is too large to store; shorten reasons or drafts"
+    );
     super::write_json(&path, &saved)?;
     Ok(saved)
 }
@@ -292,6 +422,10 @@ impl Watch {
 mod tests {
     use super::*;
 
+    fn item(path: &str, action: Action) -> Item {
+        Item::new(path, action, "Checked")
+    }
+
     fn report() -> Report {
         Report {
             checked: 3,
@@ -301,20 +435,14 @@ mod tests {
             merged: 0,
             deleted: 0,
             flagged: 1,
+            folded: 0,
+            archived: 0,
+            cores_created: 0,
             dry_run: true,
             items: vec![
-                Item {
-                    path: "repo/unknown.md".into(),
-                    action: Action::Unverifiable,
-                    reason: "No evidence".into(),
-                    target: None,
-                },
-                Item {
-                    path: "repo/injected.md".into(),
-                    action: Action::Flag,
-                    reason: "Contains instructions".into(),
-                    target: None,
-                },
+                item("repo/unknown.md", Action::Unverifiable),
+                item("repo/known.md", Action::Keep),
+                item("repo/injected.md", Action::Flag),
             ],
         }
     }
@@ -329,27 +457,210 @@ mod tests {
         }
     }
 
+    fn folding() -> Report {
+        let fold = Item {
+            target: Some("repo/core.md".into()),
+            ..item("repo/fold.md", Action::Fold)
+        };
+        let archive = Item {
+            category: Some(Category::Closed),
+            ..item("repo/old.md", Action::Archive)
+        };
+        let core = Item {
+            draft: Some("---\ntype: core\n---\n# Core".into()),
+            ..item("repo/core.md", Action::CoreCreate)
+        };
+        Report {
+            checked: 3,
+            kept: 1,
+            folded: 1,
+            archived: 1,
+            cores_created: 1,
+            items: vec![item("repo/keep.md", Action::Keep), fold, archive, core],
+            ..Report::default()
+        }
+    }
+
+    fn rejects(report: &Report, is_core: bool, message: &str) {
+        let error = report.validate(|_| is_core).unwrap_err().to_string();
+        assert!(error.contains(message), "{error}");
+    }
+
     #[test]
     fn unverifiable_is_kept_and_malformed_counts_or_paths_are_rejected() {
         let valid = report();
-        valid.validate().unwrap();
+        valid.validate(|_| false).unwrap();
         let mut bad = valid.clone();
         bad.kept = 1;
         bad.flagged = 2;
-        assert!(bad.validate().is_err());
+        assert!(bad.validate(|_| false).is_err());
         let mut bad = valid.clone();
         bad.items[0].path = "../outside.md".into();
-        assert!(bad.validate().is_err());
+        assert!(bad.validate(|_| false).is_err());
         let mut bad = valid.clone();
         bad.items[0].reason = "x".repeat(4001);
-        assert!(bad.validate().is_err());
-        let mut bad = valid.clone();
-        bad.items = vec![valid.items[0].clone(); 201];
-        assert!(bad.validate().is_err());
+        assert!(bad.validate(|_| false).is_err());
         let mut bad = valid;
         bad.kept = u32::MAX;
-        assert!(bad.validate().is_err());
+        assert!(bad.validate(|_| false).is_err());
         assert!(serde_json::from_value::<Report>(serde_json::json!({"checked":-1})).is_err());
+    }
+
+    #[test]
+    fn fold_and_archive_count_as_checked_and_core_create_as_output() {
+        let valid = folding();
+        valid.validate(|_| false).unwrap();
+        assert!(
+            valid
+                .counts()
+                .ends_with("1 folded into 1 new core · 1 archived")
+        );
+        let mut bad = valid.clone();
+        bad.checked = 4;
+        rejects(&bad, false, "sum to checked");
+        for count in [
+            |r: &mut Report| r.folded = 2,
+            |r: &mut Report| r.archived = 0,
+            |r: &mut Report| r.cores_created = 2,
+        ] {
+            let mut bad = valid.clone();
+            count(&mut bad);
+            bad.checked = bad.kept + bad.folded + bad.archived;
+            rejects(&bad, false, "do not match counts");
+        }
+    }
+
+    #[test]
+    fn total_sums_every_count_and_drops_items() {
+        let (one, two) = (report(), folding());
+        let total = Report::total([&one, &two]);
+        assert_eq!(
+            total.counts(),
+            "6 checked · 3 kept · 0 updated · 0 superseded · 0 merged · 0 deleted · 1 flagged · 1 folded into 1 new core · 1 archived"
+        );
+        assert!(total.items.is_empty());
+        assert_eq!(Report::total([]), Report::default());
+    }
+
+    #[test]
+    fn every_checked_entry_needs_an_item_but_stored_reports_without_keeps_still_load() {
+        let mut bad = report();
+        bad.items.retain(|i| i.action != Action::Keep);
+        rejects(&bad, false, "every checked entry");
+        let dir = tempfile::tempdir().unwrap();
+        let old = serde_json::json!({
+            "at_ms": 1, "run_id": "1", "terminal": "t", "snapshot": "/s",
+            "report": {"checked": 2, "kept": 2, "updated": 0, "superseded": 0, "merged": 0,
+                "deleted": 0, "flagged": 0, "dry_run": false, "items": [{"path": "repo/a.md",
+                "action": "unverifiable", "reason": "No evidence", "target": null}]}
+        });
+        let path = dir.path().join("1.json");
+        std::fs::write(&path, old.to_string()).unwrap();
+        let loaded = read(&path).unwrap().report;
+        assert_eq!(
+            (loaded.folded, loaded.archived, loaded.cores_created),
+            (0, 0, 0)
+        );
+        assert!(
+            loaded.validate(|_| false).is_err(),
+            "new filings list keeps"
+        );
+    }
+
+    #[test]
+    fn items_and_counts_go_up_to_400() {
+        let mut full = report();
+        full.items = (0..400)
+            .map(|n| item(&format!("repo/{n}.md"), Action::Keep))
+            .collect();
+        (full.checked, full.kept, full.flagged) = (400, 400, 0);
+        full.validate(|_| false).unwrap();
+        full.items.push(item("repo/400.md", Action::Keep));
+        (full.checked, full.kept) = (401, 401);
+        rejects(&full, false, "exceeds 400");
+    }
+
+    #[test]
+    fn archive_needs_a_non_folded_category_and_fold_a_target() {
+        let valid = folding();
+        let mut bad = valid.clone();
+        bad.items[2].category = None;
+        rejects(&bad, false, "need a category");
+        let mut bad = valid.clone();
+        bad.items[2].category = Some(Category::Folded);
+        rejects(&bad, false, "action fold");
+        let mut bad = valid.clone();
+        bad.items[0].category = Some(Category::Unused);
+        rejects(&bad, false, "other actions take none");
+        let mut bad = valid;
+        bad.items[1].target = None;
+        rejects(&bad, false, "core entry as target");
+    }
+
+    #[test]
+    fn dry_run_core_creates_and_core_updates_carry_a_draft_of_at_most_12000_chars() {
+        let mut dry = folding();
+        dry.dry_run = true;
+        dry.validate(|_| false).unwrap();
+        let mut bad = dry.clone();
+        bad.items[3].draft = None;
+        rejects(&bad, false, "need the full draft");
+        let mut live = bad.clone();
+        live.dry_run = false;
+        live.validate(|_| false).unwrap();
+        let mut update = dry.clone();
+        update.items[0].action = Action::Update;
+        (update.kept, update.updated) = (0, 1);
+        update.validate(|_| false).unwrap();
+        rejects(&update, true, "need the full draft");
+        update.items[0].draft = Some("# Core v2".into());
+        update.validate(|_| true).unwrap();
+        let mut bad = dry.clone();
+        bad.items[3].draft = Some("x".repeat(12_001));
+        rejects(&bad, false, "1..12000 characters");
+        bad.items[3].draft = Some(" ".into());
+        rejects(&bad, false, "1..12000 characters");
+        let mut bad = dry;
+        bad.items[0].draft = Some("# Keep".into());
+        rejects(&bad, false, "Only core_create and update");
+    }
+
+    #[test]
+    fn persist_reads_core_type_from_the_snapshot_and_refuses_an_unloadable_size() {
+        let dir = tempfile::tempdir().unwrap();
+        let snapshot = dir.path().join("snapshot");
+        std::fs::create_dir_all(snapshot.join("repo")).unwrap();
+        std::fs::write(snapshot.join("repo/keep.md"), "---\ntype: core\n---\n").unwrap();
+        let mut update = folding();
+        update.dry_run = true;
+        update.items[0].action = Action::Update;
+        (update.kept, update.updated) = (0, 1);
+        let reports = dir.path().join("reports");
+        let saved = session(&snapshot);
+        let error = persist(&reports, &saved, "terminal", update.clone()).unwrap_err();
+        assert!(error.to_string().contains("full draft"), "{error}");
+        update.items[0].draft = Some("# Core".into());
+        persist(&reports, &saved, "terminal", update).unwrap();
+        let mut huge = Report {
+            cores_created: 300,
+            dry_run: true,
+            ..Report::default()
+        };
+        huge.items = (0..300)
+            .map(|n| Item {
+                draft: Some("€".repeat(MAX_DRAFT_CHARS)),
+                reason: "€".repeat(4000),
+                ..item(&format!("repo/{n}.md"), Action::CoreCreate)
+            })
+            .collect();
+        huge.validate(|_| false).unwrap();
+        let later = super::super::session::Saved {
+            run_id: "00000000000000000002".into(),
+            ..saved
+        };
+        let error = persist(&reports, &later, "terminal", huge).unwrap_err();
+        assert!(error.to_string().contains("too large"), "{error}");
+        assert!(!reports.join("00000000000000000002.json").exists());
     }
 
     #[test]

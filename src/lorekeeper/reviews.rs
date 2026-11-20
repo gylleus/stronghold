@@ -124,13 +124,9 @@ mod tests {
                 dry_run,
                 items: items
                     .iter()
-                    .map(|(path, action)| Item {
-                        path: (*path).into(),
-                        action: *action,
-                        reason: "checked".into(),
-                        target: None,
-                    })
+                    .map(|(path, action)| Item::new(path, *action, "checked"))
                     .collect(),
+                ..Report::default()
             },
         }
     }
