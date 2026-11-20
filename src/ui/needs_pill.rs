@@ -273,7 +273,7 @@ fn popover(ui: &mut Ui, summary: &NeedsSummary, selected: &mut usize) -> Option<
 
 fn row(ui: &mut Ui, item: &NeedsItem, selected: bool, now_ms: i64) -> egui::Response {
     let fill = if selected {
-        ui.visuals().selection.bg_fill.gamma_multiply(0.35)
+        ui.visuals().selection.bg_fill
     } else {
         Color32::TRANSPARENT
     };
