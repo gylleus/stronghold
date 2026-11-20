@@ -1,4 +1,5 @@
 use super::*;
+use crate::attention::needs::NeedsKind;
 use crate::model::RunSummary;
 
 fn node(id: &str, kind: NodeKind, run: Option<&str>) -> Node {
@@ -468,10 +469,16 @@ fn clicking_a_loose_terminal_selects_and_pans_to_it() {
 fn repo_plus_button_asks_for_a_new_session_in_that_repo() {
     let s = snapshot();
     let mut filter = ClanFilter::default();
-    let response = crate::ui::test_util::click_label("+", |ui| sidebar(ui, &s, &mut filter));
-    let repo = response.new_session_repo.expect("a repo");
-    assert_ne!(repo, NO_REPO);
-    assert!(repo_groups(&s).iter().any(|g| g.repo == repo));
+    let repo = repo_groups(&s)
+        .into_iter()
+        .map(|g| g.repo)
+        .find(|r| r != NO_REPO && r != RESTING_AREA)
+        .expect("a repo");
+    // The "+" shows while the pointer is on the repo's row.
+    let plus = crate::ui::icons::PLUS.to_string();
+    let response =
+        crate::ui::test_util::click_labels(&[&repo, &plus], |ui| sidebar(ui, &s, &mut filter));
+    assert_eq!(response.new_session_repo, Some(repo));
     assert_eq!(response.focus_repo, None);
 }
 
@@ -515,4 +522,141 @@ fn a_risen_loose_terminal_carries_its_rising() {
             .filter(|r| r.id != id("loose"))
             .all(|r| r.risen.is_none())
     );
+}
+
+#[test]
+fn the_caret_collapses_a_repo_without_focusing_it() {
+    let s = snapshot();
+    let mut filter = ClanFilter::default();
+    let caret = crate::ui::icons::CARET_DOWN.to_string();
+    let response = crate::ui::test_util::click_label(&caret, |ui| sidebar(ui, &s, &mut filter));
+    assert_eq!(response.focus_repo, None);
+    assert_eq!(response.select, None);
+    let after = crate::ui::test_util::after_clicks(&[&caret], |ui| {
+        sidebar(ui, &s, &mut filter);
+    });
+    assert!(
+        crate::ui::test_util::text_center(&after, &crate::ui::icons::CARET_RIGHT.to_string())
+            .is_some()
+    );
+}
+
+#[test]
+fn the_selected_row_is_tinted() {
+    let s = snapshot();
+    let mut filter = ClanFilter::default();
+    let mut cache = SidebarCache::default();
+    let mut tinted = |selected: Option<&NodeId>| {
+        let ctx = egui::Context::default();
+        let mut active = None;
+        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            active = Some(crate::ui::tokens::of(ui).p.active);
+            sidebar_selected(ui, &s, &mut cache, &mut filter, selected, None, |_| {});
+        });
+        output.textures_delta.clear();
+        let active = active.unwrap();
+        crate::ui::test_util::shapes(&output)
+            .into_iter()
+            .filter(|shape| matches!(shape, egui::Shape::Rect(r) if r.fill == active))
+            .count()
+    };
+    assert_eq!(tinted(None), 0);
+    assert_eq!(tinted(Some(&id("loose"))), 1);
+}
+
+fn needs_item(n: usize, kind: crate::attention::needs::NeedsKind) -> NeedsItem {
+    NeedsItem {
+        key: format!("report:{n}"),
+        group: crate::attention::needs::Group::Dwarf,
+        kind,
+        title: format!("Item {n}"),
+        subtitle: "Dvalin Copperkey".into(),
+        since_ms: Some(0),
+        urgent: false,
+        target: NeedsTarget::Node(id(&format!("n{n}"))),
+    }
+}
+
+fn with_needs(
+    ui: &mut egui::Ui,
+    s: &ClanSnapshot,
+    filter: &mut ClanFilter,
+    needs: &NeedsSummary,
+) -> SidebarResponse {
+    sidebar_selected(
+        ui,
+        s,
+        &mut SidebarCache::default(),
+        filter,
+        None,
+        Some(needs),
+        |_| {},
+    )
+}
+
+#[test]
+fn needs_you_rows_open_their_target_and_all_reports_opens_the_window() {
+    let s = snapshot();
+    let mut filter = ClanFilter::default();
+    let needs = NeedsSummary {
+        items: vec![
+            needs_item(1, NeedsKind::Question),
+            needs_item(2, NeedsKind::Todo),
+        ],
+        urgent: 0,
+    };
+    let output = crate::ui::test_util::after_clicks(&[], |ui| {
+        with_needs(ui, &s, &mut filter, &needs);
+    });
+    let y = |t| crate::ui::test_util::text_center(&output, t).unwrap().y;
+    assert!(y("NEEDS YOU") < y("Item 1") && y("Item 1") < y("Item 2"));
+    assert!(y("Item 2") < y("REPOS"));
+    let picked =
+        crate::ui::test_util::click_label("Item 2", |ui| with_needs(ui, &s, &mut filter, &needs));
+    assert_eq!(picked.needs, Some(NeedsTarget::Node(id("n2"))));
+    assert_eq!(picked.focus_repo, None);
+    let all = crate::ui::test_util::click_label("All reports", |ui| {
+        with_needs(ui, &s, &mut filter, &needs)
+    });
+    assert!(all.open_reports);
+    let empty = crate::ui::test_util::after_clicks(&[], |ui| {
+        with_needs(ui, &s, &mut filter, &NeedsSummary::default());
+    });
+    assert!(crate::ui::test_util::text_center(&empty, "Nothing needs you").is_some());
+}
+
+#[test]
+fn needs_you_folds_long_lists() {
+    let s = snapshot();
+    let mut filter = ClanFilter::default();
+    let needs = NeedsSummary {
+        items: (1..=7).map(|n| needs_item(n, NeedsKind::Blocked)).collect(),
+        urgent: 0,
+    };
+    let folded = crate::ui::test_util::after_clicks(&[], |ui| {
+        with_needs(ui, &s, &mut filter, &needs);
+    });
+    assert!(crate::ui::test_util::text_center(&folded, "Item 5").is_some());
+    assert!(crate::ui::test_util::text_center(&folded, "Item 6").is_none());
+    let open = crate::ui::test_util::after_clicks(&["2 more"], |ui| {
+        with_needs(ui, &s, &mut filter, &needs);
+    });
+    assert!(crate::ui::test_util::text_center(&open, "Item 7").is_some());
+}
+
+/// egui draws ID clashes into debug builds; the sidebar must not have any.
+#[test]
+fn the_sidebar_has_no_id_clashes() {
+    let mut s = snapshot();
+    s.nodes[5].label = "karl's shell".into();
+    let mut filter = ClanFilter::default();
+    let needs = NeedsSummary {
+        items: vec![needs_item(1, NeedsKind::Question)],
+        urgent: 0,
+    };
+    let output = crate::ui::test_util::after_clicks(&["karl's shell"], |ui| {
+        with_needs(ui, &s, &mut filter, &needs);
+    });
+    let texts = crate::ui::test_util::texts(&output);
+    assert!(!texts.iter().any(|t| t.contains("widget ID")), "{texts:?}");
 }

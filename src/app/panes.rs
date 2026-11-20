@@ -317,22 +317,9 @@ impl StrongholdApp {
             ui.weak("Waiting for the first clan poll…");
             return;
         };
-        ui.strong("Reports & attention");
         if let Some(error) = &self.reports_panel.error {
             ui.colored_label(ui.visuals().error_fg_color, error);
         }
-        let report_response = egui::ScrollArea::vertical()
-            .id_salt("agent_reports")
-            .max_height(260.0)
-            .show(ui, |ui| {
-                crate::ui::agent_reports::rows(
-                    ui,
-                    self.attention.ordered_entries(),
-                    self.attention.asks(),
-                    snapshot,
-                )
-            })
-            .inner;
         let mut whip_pick = None;
         let filter = &mut self.filter;
         let (whip_log, whip_status) = (&mut self.whip_log, &self.whip_status);
@@ -341,13 +328,21 @@ impl StrongholdApp {
         let mut open_graveyard = false;
         let response = egui::Frame::side_top_panel(ui.style())
             .show(ui, |ui| {
-                ui::sidebar::sidebar_cached(ui, snapshot, cache, filter, |ui| {
-                    open_graveyard = ui
-                        .link(format!("Graveyard ({dead})"))
-                        .on_hover_text("The dead dwarves and their eulogies")
-                        .clicked();
-                    whip_pick = whip_log.section(ui, whip_status, snapshot, now_ms);
-                })
+                ui::sidebar::sidebar_selected(
+                    ui,
+                    snapshot,
+                    cache,
+                    filter,
+                    self.selected.as_ref(),
+                    Some(&self.needs.summary),
+                    |ui| {
+                        open_graveyard = ui
+                            .link(format!("Graveyard ({dead})"))
+                            .on_hover_text("The dead dwarves and their eulogies")
+                            .clicked();
+                        whip_pick = whip_log.section(ui, whip_status, snapshot, now_ms);
+                    },
+                )
             })
             .inner;
         if open_graveyard {
@@ -376,10 +371,15 @@ impl StrongholdApp {
         if let Some(repo) = &response.new_session_repo {
             self.open_spawn_dialog(Some(repo));
         }
+        if let Some(target) = response.needs {
+            self.open_needs(target);
+        }
+        if response.open_reports {
+            self.reports_panel.open();
+        }
         if let Some(id) = whip_pick {
             self.select_and_focus(id);
         }
-        self.report_actions(ui.ctx(), report_response);
     }
 
     /// The farm with its hidden-selection notice.
