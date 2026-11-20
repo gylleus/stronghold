@@ -151,6 +151,9 @@ pub struct Draft {
     /// Why a pending draft is waiting for the user.
     #[serde(default)]
     pub hold: Option<String>,
+    /// Inbox event id a task proposal came from.
+    #[serde(default)]
+    pub event: Option<String>,
 }
 
 impl Draft {
@@ -212,6 +215,7 @@ impl Draft {
             rule: None,
             internal_route: false,
             hold: None,
+            event: None,
         }
     }
 
@@ -257,6 +261,7 @@ impl Draft {
             rule: None,
             internal_route: false,
             hold: None,
+            event: None,
         }
     }
 
@@ -485,12 +490,16 @@ impl Draft {
     }
 
     pub fn king_request(&self) -> String {
+        let link = self.slack_link.as_deref().unwrap_or("");
+        let source = match super::settings::Source::of_reference(link) {
+            super::settings::Source::Slack => "Slack",
+            super::settings::Source::Gmail => "Email",
+        };
         format!(
-            "{user} approved this task proposed by the Envoy:\n{}\nRepository: {}\nWhy: {}\nSlack: {}",
+            "{user} approved this task proposed by the Envoy:\n{}\nRepository: {}\nWhy: {}\n{source}: {link}",
             self.text,
             self.repo.as_deref().unwrap_or("unspecified"),
             self.rationale,
-            self.slack_link.as_deref().unwrap_or(""),
             user = crate::user::name()
         )
     }

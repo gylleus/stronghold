@@ -937,13 +937,15 @@ impl AppEnvoy {
             }
             "envoy_draft" => self.create_reply(args),
             "envoy_propose_task" => {
+                let (link, event) = self.task_source(args)?;
                 let mut draft = Draft::proposal(
                     required(args, "summary")?.into(),
                     optional(args, "repo")?.map(str::to_owned),
                     required(args, "why")?.into(),
-                    required(args, "slack_link")?.into(),
+                    link,
                     now_ms(),
                 );
+                draft.event = event;
                 draft.question = optional(args, "question")?.map(str::to_owned);
                 let draft = self.queue()?.create(draft)?;
                 Ok(json!({"draft":draft}))
@@ -1473,6 +1475,26 @@ impl AppEnvoy {
         Ok(record)
     }
 
+    fn task_source(&self, args: &Value) -> Result<(String, Option<String>), String> {
+        use crate::envoy::settings::Source;
+        let given = |key| optional(args, key).map(|v| v.filter(|s| !s.trim().is_empty()));
+        match (given("slack_link")?, given("event")?) {
+            (Some(link), None) if Source::of_reference(link) == Source::Gmail => {
+                Err("slack_link must be a Slack link; use event for email".into())
+            }
+            (Some(link), None) => Ok((link.into(), None)),
+            (None, Some(id)) => {
+                let event = self.inbox.get(id).ok_or("Unknown retained event")?;
+                let link = event
+                    .permalink
+                    .clone()
+                    .ok_or("Event has no link; pass slack_link")?;
+                Ok((link, Some(event.id())))
+            }
+            _ => Err("Pass exactly one of slack_link or event".into()),
+        }
+    }
+
     /// The source of draft `id`'s destination when the Envoy can't write there.
     fn read_only_by_id(&self, id: &str) -> Option<crate::envoy::settings::Source> {
         let draft = self.drafts().iter().find(|d| d.id == id)?;
@@ -1494,6 +1516,11 @@ impl AppEnvoy {
             crate::ui::envoy::DraftAction::TurnOffAutoReply => (
                 "auto-reply".into(),
                 Err("Settings action requires the application".into()),
+            ),
+            crate::ui::envoy::DraftAction::ShowFiltered(_)
+            | crate::ui::envoy::DraftAction::AllowSender(_) => (
+                "filtered".into(),
+                Err("Filtered email actions require the application".into()),
             ),
             crate::ui::envoy::DraftAction::StartDwarf(_) => (
                 String::new(),
@@ -1802,6 +1829,15 @@ impl StrongholdApp {
         }
         if let crate::ui::envoy::DraftAction::StartDwarf(kickoff) = action {
             self.spawn.dialog.open_kickoff(kickoff);
+            return;
+        }
+        if let crate::ui::envoy::DraftAction::ShowFiltered(id) = &action {
+            let result = self.envoy_core.show_filtered(id);
+            self.envoy_panel.result("filtered", result);
+            return;
+        }
+        if let crate::ui::envoy::DraftAction::AllowSender(sender) = &action {
+            self.allow_gmail_sender(sender);
             return;
         }
         let pause = matches!(action, crate::ui::envoy::DraftAction::Pause(_));
@@ -2557,6 +2593,8 @@ fn optional<'a>(args: &'a Value, key: &str) -> Result<Option<&'a str>, String> {
     }
 }
 
+#[cfg(test)]
+mod email_tests;
 #[cfg(test)]
 mod gateway_tests;
 
