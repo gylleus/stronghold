@@ -346,19 +346,14 @@ impl StrongholdApp {
         Ok(json!({ "url": url, "resolved": if reviewed { "reviewed" } else { "dismissed" } }))
     }
 
-    pub(super) fn review_badge(&mut self, ui: &mut egui::Ui) {
-        let rows = self.review_rows(now_ms());
-        let ready = rows
-            .iter()
-            .filter(|r| r.section == crate::review::view::ReviewSection::Ready)
-            .count();
-        let needs_look = rows
-            .iter()
-            .filter(|r| r.section == crate::review::view::ReviewSection::NeedsLook)
-            .count();
-        if crate::ui::reviews::review_badge(ui, ready, needs_look) {
-            self.open_review_queue();
-        }
+    /// PRs ready for review and PRs that need a look.
+    pub(super) fn review_counts(&self, now_ms: i64) -> (usize, usize) {
+        let rows = self.review_rows(now_ms);
+        let count = |section| rows.iter().filter(|r| r.section == section).count();
+        (
+            count(crate::review::view::ReviewSection::Ready),
+            count(crate::review::view::ReviewSection::NeedsLook),
+        )
     }
 
     pub(super) fn open_review_queue(&mut self) {

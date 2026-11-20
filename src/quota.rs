@@ -227,7 +227,7 @@ fn window_summary(window: &RateWindow, now_ms: i64) -> String {
 }
 
 /// True when the window's reset time has passed, so its percentage is out of date.
-fn is_stale(window: &RateWindow, now_ms: i64) -> bool {
+pub fn is_stale(window: &RateWindow, now_ms: i64) -> bool {
     window.resets_at_ms.is_some_and(|at| at <= now_ms)
 }
 

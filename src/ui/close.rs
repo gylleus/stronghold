@@ -286,35 +286,27 @@ impl CloseDialog {
         confirmed
     }
 
-    /// `Closed (n)` menu in the top bar listing finished closes, newest first.
+    /// How many closes finished, and whether one failed; `None` before any.
+    pub fn log_summary(&self) -> Option<(usize, bool)> {
+        (!self.log.is_empty()).then(|| (self.log.len(), self.log.iter().any(|e| !e.ok)))
+    }
+
+    /// The status bar's `Closed (n)` menu: finished closes, newest first, and Clear.
     pub fn log_menu(&mut self, ui: &mut egui::Ui, now_ms: i64) {
-        if self.log.is_empty() {
-            return;
+        for entry in self.log.iter().rev() {
+            let age = crate::ui::clan_view::format_age(now_ms - entry.at_ms);
+            let text = format!("{} ({age} ago)", entry.summary);
+            let text = if entry.ok {
+                RichText::new(text)
+            } else {
+                RichText::new(text).color(ui.visuals().error_fg_color)
+            };
+            ui.label(text).on_hover_text(entry.details.join("\n"));
         }
-        let failed = self.log.iter().any(|e| !e.ok);
-        let title = RichText::new(format!("Closed ({})", self.log.len()));
-        let title = if failed {
-            title.color(ui.visuals().warn_fg_color)
-        } else {
-            title
-        };
-        let mut clear = false;
-        ui.menu_button(title, |ui| {
-            for entry in self.log.iter().rev() {
-                let age = crate::ui::clan_view::format_age(now_ms - entry.at_ms);
-                let text = format!("{} ({age} ago)", entry.summary);
-                let text = if entry.ok {
-                    RichText::new(text)
-                } else {
-                    RichText::new(text).color(ui.visuals().error_fg_color)
-                };
-                ui.label(text).on_hover_text(entry.details.join("\n"));
-            }
-            ui.separator();
-            clear = ui.button("Clear").clicked();
-        });
-        if clear {
+        ui.separator();
+        if ui.button("Clear").clicked() {
             self.log.clear();
+            ui.close();
         }
     }
 }

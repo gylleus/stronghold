@@ -1,0 +1,381 @@
+//! The main window's one-row top bar, drawn from plain data so tests and headless captures
+//! draw the real thing without the app.
+
+use std::sync::Arc;
+
+use eframe::egui::{
+    self, Align, Layout, Rect, Response, Sense, Stroke, StrokeKind, Ui, UiBuilder, pos2, vec2,
+};
+
+use crate::quota::{Quotas, Severity};
+use crate::ui::icons;
+use crate::ui::kit::{self, Face, Kind};
+use crate::ui::tokens::{self, Tone, Weight, height, radius, space, ty};
+
+/// What the needs-you slot counts.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct NeedsSlot {
+    pub n: usize,
+    pub urgent: usize,
+}
+
+/// One provider's most constrained plan window, as a compact meter.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Meter {
+    pub name: String,
+    pub percent: f32,
+    pub severity: Severity,
+    pub hover: String,
+}
+
+/// The notifications bell.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Bell {
+    pub unread: usize,
+    /// The loudest unread notification's tone.
+    pub tone: Option<Tone>,
+    pub quiet: bool,
+    /// The notifications panel is in front.
+    pub open: bool,
+}
+
+/// Hover texts that name the current key bindings.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Hints {
+    pub back: String,
+    pub forward: String,
+    pub views: String,
+    pub search: String,
+    pub whip: String,
+    pub settings: String,
+    pub king: String,
+}
+
+/// Everything the bar shows.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct TopBar {
+    pub can_back: bool,
+    pub can_forward: bool,
+    /// The Files view fills the window instead of the panes.
+    pub files: bool,
+    pub needs: NeedsSlot,
+    pub meters: Vec<Meter>,
+    pub bell: Bell,
+    /// The King's chat is shown.
+    pub king_open: bool,
+    pub hints: Hints,
+}
+
+/// What was clicked.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TopBarAction {
+    Back,
+    Forward,
+    Hold,
+    Files,
+    Search,
+    Needs,
+    Broadcast,
+    Whip,
+    Notifications,
+    Settings,
+    King,
+}
+
+const SEARCH_WIDTH: f32 = 360.0;
+/// Narrower than this, the search field becomes an icon button.
+const SEARCH_MIN_WIDTH: f32 = 160.0;
+/// Room kept for the needs-you pill when deciding whether the meters fit.
+const NEEDS_ROOM: f32 = 170.0;
+const SEARCH_PLACEHOLDER: &str = "Search dwarves, files and commands";
+
+/// Draws the bar over the whole of `ui`'s rect.
+pub fn top_bar(ui: &mut Ui, bar: &TopBar) -> Option<TopBarAction> {
+    let t = tokens::of(ui);
+    let rect = ui.max_rect();
+    ui.painter().rect_filled(rect, 0, t.p.panel);
+    ui.painter()
+        .hline(rect.x_range(), rect.bottom() - 0.5, t.hairline());
+    let inner = rect.shrink2(vec2(space::XL, 0.0));
+    let mut action = None;
+
+    let mut left = cluster(ui, inner, Layout::left_to_right(Align::Center));
+    leading(&mut left, bar, &mut action);
+    let mut right = cluster(ui, inner, Layout::right_to_left(Align::Center));
+    trailing(&mut right, bar, left.min_rect().right(), &mut action);
+
+    let gap = Rect::from_x_y_ranges(
+        left.min_rect().right() + space::LG..=right.min_rect().left() - space::LG,
+        inner.y_range(),
+    );
+    if search(ui, gap, &bar.hints.search) {
+        action = Some(TopBarAction::Search);
+    }
+    action
+}
+
+fn cluster(ui: &mut Ui, rect: Rect, layout: Layout) -> Ui {
+    let mut child = ui.new_child(UiBuilder::new().max_rect(rect).layout(layout));
+    child.spacing_mut().item_spacing.x = space::XS;
+    child
+}
+
+/// The app's name, back and forward, and the Hold/Files switch.
+fn leading(ui: &mut Ui, bar: &TopBar, action: &mut Option<TopBarAction>) {
+    let t = tokens::of(ui);
+    ui.spacing_mut().item_spacing.x = space::SM;
+    kit::avatar(ui, Face::Icon(icons::CROWN), Tone::Warning, 26.0);
+    kit::text_line(
+        ui,
+        "Stronghold",
+        ty::LABEL.weight(Weight::Semibold),
+        t.p.text,
+    );
+    ui.add_space(space::MD);
+    ui.spacing_mut().item_spacing.x = space::XXS;
+    for (glyph, enabled, hint, clicked) in [
+        (
+            icons::ARROW_LEFT,
+            bar.can_back,
+            &bar.hints.back,
+            TopBarAction::Back,
+        ),
+        (
+            icons::ARROW_RIGHT,
+            bar.can_forward,
+            &bar.hints.forward,
+            TopBarAction::Forward,
+        ),
+    ] {
+        if ui
+            .add_enabled(enabled, kit::icon_button(glyph).small())
+            .on_hover_text(hint)
+            .on_disabled_hover_text(hint)
+            .clicked()
+        {
+            *action = Some(clicked);
+        }
+    }
+    ui.add_space(space::MD);
+    let views = ui.scope(|ui| kit::segmented(ui, &["Hold", "Files"], usize::from(bar.files)));
+    // `segmented` returns no response; a hover-only one over it carries the hint.
+    ui.interact(views.response.rect, ui.id().with("views"), Sense::hover())
+        .on_hover_text(&bar.hints.views);
+    match views.inner {
+        Some(0) if bar.files => *action = Some(TopBarAction::Hold),
+        Some(1) if !bar.files => *action = Some(TopBarAction::Files),
+        _ => {}
+    }
+}
+
+/// The needs-you slot, quota meters, icon buttons and the King toggle. Laid out right to left
+/// in one pass, so items are added in reverse reading order and each is drawn once a frame.
+/// The meters give way when the bar is too narrow for them beside the search field.
+fn trailing(ui: &mut Ui, bar: &TopBar, left_end: f32, action: &mut Option<TopBarAction>) {
+    let mut set = |clicked: bool, a: TopBarAction| {
+        if clicked {
+            *action = Some(a);
+        }
+    };
+    let king = kit::button(Kind::Secondary, "King")
+        .icon(icons::CROWN)
+        .small()
+        .show(ui)
+        .on_hover_text(&bar.hints.king);
+    set(king.clicked(), TopBarAction::King);
+    ui.add_space(space::XS);
+    let gear = kit::icon_button(icons::GEAR)
+        .show(ui)
+        .on_hover_text(&bar.hints.settings);
+    set(gear.clicked(), TopBarAction::Settings);
+    let bell = bell(ui, &bar.bell);
+    set(bell.clicked(), TopBarAction::Notifications);
+    let whip = kit::icon_button(icons::LIGHTNING)
+        .show(ui)
+        .on_hover_text(&bar.hints.whip);
+    set(whip.clicked(), TopBarAction::Whip);
+    let broadcast = kit::icon_button(icons::MEGAPHONE)
+        .show(ui)
+        .on_hover_text("Broadcast to coordinators");
+    set(broadcast.clicked(), TopBarAction::Broadcast);
+    let meters_w: f32 = bar
+        .meters
+        .iter()
+        .map(|m| meter_width(ui, m) + space::MD + space::XS)
+        .sum();
+    let room = ui.min_rect().left() - left_end - NEEDS_ROOM - SEARCH_MIN_WIDTH;
+    if meters_w <= room {
+        for m in bar.meters.iter().rev() {
+            ui.add_space(space::MD);
+            meter(ui, m);
+        }
+    }
+    ui.add_space(space::LG);
+    set(needs_slot(ui, &bar.needs), TopBarAction::Needs);
+}
+
+/// The needs-you slot: a real allocation in the right cluster, never moving.
+fn needs_slot(ui: &mut Ui, needs: &NeedsSlot) -> bool {
+    kit::needs_pill(ui, needs.n, needs.urgent)
+        .on_hover_text("Reports, to-dos and Envoy drafts waiting on you")
+        .clicked()
+}
+
+fn bell(ui: &mut Ui, bell: &Bell) -> Response {
+    let glyph = if bell.quiet {
+        icons::BELL_SLASH
+    } else {
+        icons::BELL_SIMPLE
+    };
+    let response = kit::icon_button(glyph).show(ui);
+    if bell.unread > 0 {
+        let n = bell.unread.to_string();
+        kit::badge_on(ui, response.rect, bell.tone.unwrap_or(Tone::Info), Some(&n));
+    }
+    response.on_hover_text(match (bell.unread, bell.open) {
+        (0, true) => "Notifications: hide the panel".to_owned(),
+        (0, false) => "Notifications: show the panel".to_owned(),
+        (n, _) => format!("{n} unread notifications"),
+    })
+}
+
+const METER_BAR: f32 = 32.0;
+
+fn meter_galleys(ui: &Ui, m: &Meter) -> (Arc<egui::Galley>, Arc<egui::Galley>, Tone) {
+    let t = tokens::of(ui);
+    let tone = match m.severity {
+        Severity::Normal => Tone::Accent,
+        Severity::Warn => Tone::Warning,
+        Severity::Critical => Tone::Danger,
+    };
+    let name = kit::galley(ui, &m.name, ty::SMALL.weight(Weight::Medium), t.p.text);
+    let percent = kit::galley(
+        ui,
+        &format!("{:.0}%", m.percent.clamp(0.0, 999.0)),
+        ty::SMALL.weight(Weight::Medium),
+        if m.severity == Severity::Normal {
+            t.p.text_tertiary
+        } else {
+            t.tone_text(tone)
+        },
+    );
+    (name, percent, tone)
+}
+
+fn meter_width(ui: &Ui, m: &Meter) -> f32 {
+    let (name, percent, _) = meter_galleys(ui, m);
+    name.size().x + space::SM + METER_BAR + space::SM + percent.size().x
+}
+
+fn meter(ui: &mut Ui, m: &Meter) -> Response {
+    let t = tokens::of(ui);
+    let (name, percent, tone) = meter_galleys(ui, m);
+    let w = name.size().x + space::SM + METER_BAR + space::SM + percent.size().x;
+    let (rect, response) = ui.allocate_exact_size(vec2(w, 20.0), Sense::hover());
+    let painter = ui.painter();
+    let cy = rect.center().y;
+    let track = Rect::from_min_size(
+        pos2(rect.left() + name.size().x + space::SM, cy - 2.0),
+        vec2(METER_BAR, 4.0),
+    );
+    painter.galley(pos2(rect.left(), cy - name.size().y / 2.0), name, t.p.text);
+    painter.rect_filled(track, 2, t.p.active);
+    let filled = track.width() * (m.percent / 100.0).clamp(0.0, 1.0);
+    painter.rect_filled(
+        Rect::from_min_size(track.min, vec2(filled, track.height())),
+        2,
+        t.tone(tone),
+    );
+    painter.galley(
+        pos2(track.right() + space::SM, cy - percent.size().y / 2.0),
+        percent,
+        t.p.text,
+    );
+    response.on_hover_text(&m.hover)
+}
+
+/// The field that opens the command palette, centred on the bar when the gap allows; an icon
+/// button when the gap is too narrow. True when clicked.
+fn search(ui: &mut Ui, gap: Rect, hint: &str) -> bool {
+    let w = SEARCH_WIDTH.min(gap.width());
+    if w < SEARCH_MIN_WIDTH {
+        if gap.width() < height::MD {
+            return false;
+        }
+        let rect = Rect::from_center_size(
+            pos2(gap.right() - height::MD / 2.0, gap.center().y),
+            vec2(height::MD, height::MD),
+        );
+        return ui
+            .put(rect, kit::icon_button(icons::SEARCH))
+            .on_hover_text(hint)
+            .clicked();
+    }
+    let t = tokens::of(ui);
+    let center = ui.max_rect().center().x;
+    let left = (center - w / 2.0).clamp(gap.left(), gap.right() - w);
+    let rect = Rect::from_min_size(pos2(left, gap.center().y - 15.0), vec2(w, 30.0));
+    let hovered = ui.rect_contains_pointer(rect);
+    ui.painter().rect(
+        rect,
+        radius::MD,
+        if t.dark { t.p.raised } else { t.p.sunken },
+        Stroke::new(
+            1.0,
+            if hovered {
+                t.p.border
+            } else {
+                t.p.border_subtle
+            },
+        ),
+        StrokeKind::Inside,
+    );
+    let mut field = ui.new_child(
+        UiBuilder::new()
+            .max_rect(rect.shrink2(vec2(10.0, 0.0)))
+            .layout(Layout::left_to_right(Align::Center)),
+    );
+    field.spacing_mut().item_spacing.x = space::MD;
+    kit::icon_text(&mut field, icons::SEARCH, 15.0, t.p.text_tertiary);
+    let mut kbd = ui.new_child(
+        UiBuilder::new()
+            .max_rect(rect.shrink2(vec2(6.0, 0.0)))
+            .layout(Layout::right_to_left(Align::Center)),
+    );
+    let kbd_w = kit::kbd(&mut kbd, "⌘K").rect.width();
+    field.set_max_width(field.available_width() - kbd_w - space::MD);
+    kit::text_line(&mut field, SEARCH_PLACEHOLDER, ty::UI, t.p.text_tertiary);
+    // Over the placeholder, whose label would otherwise take the click.
+    ui.interact(rect, ui.id().with("search_field"), Sense::click())
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+        .on_hover_text(hint)
+        .clicked()
+}
+
+/// One meter per provider that reported a window, Claude and Codex first.
+pub fn meters(quotas: &Quotas, now_ms: i64) -> Vec<Meter> {
+    quotas
+        .providers
+        .iter()
+        .filter_map(|provider| {
+            let window = provider.most_constrained()?;
+            let chip = provider.chip(now_ms)?;
+            let mut hover = chip.hover;
+            if crate::quota::is_stale(window, now_ms) {
+                hover.push_str("\nAwaiting refresh after the reset");
+            }
+            if let Some(error) = &quotas.error {
+                hover.push_str(&format!("\nLast refresh failed: {error}"));
+            }
+            Some(Meter {
+                name: provider.name(),
+                percent: window.used_percent as f32,
+                severity: chip.severity,
+                hover,
+            })
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests;

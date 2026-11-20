@@ -2,11 +2,12 @@
 
 use eframe::egui;
 use egui_dock::tab_viewer::OnCloseResponse;
-use egui_dock::{DockArea, TabViewer};
+use egui_dock::{DockArea, NodePath, TabViewer};
 
 use super::StrongholdApp;
 use crate::ui;
-use crate::ui::dock::Pane;
+use crate::ui::commands::{self, ActionContext, ActionId};
+use crate::ui::dock::{Pane, TabChrome};
 
 /// Draws the panes for one frame.
 struct Panes<'a> {
@@ -14,6 +15,12 @@ struct Panes<'a> {
     now_ms: i64,
     can_remove: bool,
     pop_request: &'a mut Option<Pane>,
+    /// Each tab group's front pane, whose `···` menu its add button opens.
+    fronts: Vec<(NodePath, Pane)>,
+    /// The palette action picked in a `···` menu.
+    menu_pick: &'a mut Option<ActionId>,
+    chrome: &'a mut TabChrome,
+    cx: ActionContext,
 }
 
 impl TabViewer for Panes<'_> {
@@ -28,10 +35,40 @@ impl TabViewer for Panes<'_> {
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, tab: &mut Pane) {
-        if *tab == Pane::Conversation {
-            self.app.conversation_left = Some(ui.max_rect().left());
-        }
         self.app.pane_contents(ui, *tab, self.now_ms);
+    }
+
+    fn on_tab_button(&mut self, tab: &mut Pane, response: &egui::Response) {
+        let closeable = self.is_closeable(tab);
+        self.chrome.on_tab(*tab, response, closeable);
+    }
+
+    /// The front pane's `···` menu: its palette actions, then the dock's own.
+    fn add_popup(&mut self, ui: &mut egui::Ui, path: NodePath) {
+        let Some(&(_, pane)) = self.fronts.iter().find(|(p, _)| *p == path) else {
+            return;
+        };
+        egui::containers::menu::menu_style(ui.style_mut());
+        ui.set_min_width(220.0);
+        let king_chat = self.app.shows_chat();
+        let actions = pane_actions(pane, king_chat);
+        for &id in actions {
+            self.menu_item(ui, id);
+        }
+        if !actions.is_empty() {
+            ui.separator();
+        }
+        if ui
+            .add_enabled(
+                self.can_remove && pane != Pane::Ledger,
+                egui::Button::new("Pop out to window"),
+            )
+            .clicked()
+        {
+            *self.pop_request = Some(pane);
+            ui.close();
+        }
+        self.menu_item(ui, ActionId::ResetPanes);
     }
 
     fn context_menu(&mut self, ui: &mut egui::Ui, tab: &mut Pane, _path: egui_dock::NodePath) {
@@ -53,7 +90,6 @@ impl TabViewer for Panes<'_> {
                 tab,
                 Pane::Conversation
                     | Pane::Notifications
-                    | Pane::Envoy
                     | Pane::Ledger
                     | Pane::Linear
                     | Pane::Reviews
@@ -78,6 +114,38 @@ impl TabViewer for Panes<'_> {
     /// Each pane scrolls its own content; the clan, chat and terminal fill theirs.
     fn scroll_bars(&self, _tab: &Pane) -> [bool; 2] {
         [false, false]
+    }
+}
+
+impl Panes<'_> {
+    /// One palette action as a menu item, with its shortcut and disabled reason.
+    fn menu_item(&mut self, ui: &mut egui::Ui, id: ActionId) {
+        let mut button = egui::Button::new(commands::title(id, &self.cx));
+        if let Some(shortcut) = commands::shortcut(id, &self.cx) {
+            button = button.shortcut_text(shortcut);
+        }
+        let reason = commands::disabled_reason(id, &self.cx);
+        if ui
+            .add_enabled(reason.is_none(), button)
+            .on_disabled_hover_text(reason.unwrap_or_default())
+            .clicked()
+        {
+            *self.menu_pick = Some(id);
+            ui.close();
+        }
+    }
+}
+
+/// The palette actions a pane's `···` menu offers.
+fn pane_actions(pane: Pane, king_chat: bool) -> &'static [ActionId] {
+    use ActionId::*;
+    match pane {
+        Pane::Farm => &[FitFarm, ToggleRestingArea, Refresh],
+        Pane::Sidebar => &[NewSession, ClearFilters, OpenGraveyard],
+        Pane::Conversation if king_chat => &[StatusReport, Automations, OpenChronicle],
+        Pane::Conversation => &[OpenInOrca, CloseSelected],
+        Pane::Envoy => &[ToggleEnvoy],
+        _ => &[],
     }
 }
 
@@ -112,7 +180,13 @@ impl StrongholdApp {
                 self.conversation_contents(ui, now_ms);
             }
             Pane::Notifications => self.notifications_pane(ui, now_ms),
-            Pane::Envoy => self.envoy_pane(ui),
+            Pane::Envoy => {
+                ui.horizontal(|ui| self.envoy_quick_actions(ui));
+                ui.add_space(ui::tokens::space::SM);
+                ui::kit::hairline(ui);
+                ui.add_space(ui::tokens::space::SM);
+                self.envoy_pane(ui);
+            }
             Pane::Reviews => self.reviews_pane(ui, now_ms),
             Pane::Chronicle => self.chronicle_pane(ui),
             Pane::Files => self.files.show(ui),
@@ -139,18 +213,27 @@ impl StrongholdApp {
         if let Some(pane) = self.bring_forward.take() {
             self.panes.activate(pane);
         }
-        self.conversation_left = None;
         let mut dock = std::mem::take(&mut self.panes);
         let before = dock.clone();
-        let style = egui_dock::Style::from_egui(ui.style());
+        let style = ui::dock::style(ui);
         let can_remove = dock.docked_count() > 1;
         let mut pop_request = None;
+        let mut menu_pick = None;
+        let mut chrome = TabChrome::default();
+        let fronts = dock
+            .dock()
+            .iter_leaves()
+            .filter_map(|(path, leaf)| Some((path, *leaf.tabs.get(leaf.active.0)?)))
+            .collect();
+        let cx = self.palette_context();
         DockArea::new(dock.dock_mut())
             .id(egui::Id::new("panes"))
-            .style(style)
+            .style(style.clone())
             .show_leaf_collapse_buttons(false)
             .show_leaf_close_all_buttons(false)
             .show_close_buttons(true)
+            .show_add_buttons(true)
+            .show_add_popup(true)
             .show_inside(
                 ui,
                 &mut Panes {
@@ -158,8 +241,13 @@ impl StrongholdApp {
                     now_ms,
                     can_remove,
                     pop_request: &mut pop_request,
+                    fronts,
+                    menu_pick: &mut menu_pick,
+                    chrome: &mut chrome,
+                    cx,
                 },
             );
+        chrome.paint(ui, dock.dock(), &style);
         let drop_position = ui.input(|input| {
             input
                 .pointer
@@ -188,6 +276,9 @@ impl StrongholdApp {
         }
         self.panes = dock;
         self.apply_panel_layout();
+        if let Some(id) = menu_pick {
+            self.run_palette_action(ui.ctx(), id);
+        }
     }
 
     /// Restores the default pane arrangement.
