@@ -1,4 +1,4 @@
-use super::{MAX_BYTES, folders, images};
+use super::{MAX_BYTES, folders, html, images};
 use crate::ui::chat::PreparedMarkdown;
 use eframe::egui;
 use std::{io::Read, path::Path};
@@ -11,6 +11,8 @@ pub struct Document {
     pub(super) lines: Vec<std::ops::Range<usize>>,
     pub(super) image: Option<egui::ColorImage>,
     pub(super) directory: Option<folders::Directory>,
+    pub(super) html: bool,
+    pub(super) source_error: Option<String>,
 }
 
 impl Document {
@@ -24,6 +26,8 @@ impl Document {
                 lines: Vec::new(),
                 image: None,
                 directory: Some(folders::Directory::read(path)?),
+                html: false,
+                source_error: None,
             });
         }
         if !metadata.is_file() {
@@ -42,6 +46,12 @@ impl Document {
         let mut file = options.open(path).map_err(|e| e.to_string())?;
         if !file.metadata().map_err(|e| e.to_string())?.is_file() {
             return Err("This is not a regular file.".into());
+        }
+        if html::is_document(path) {
+            let source = html::source(file, metadata.len());
+            let mut document = Self::from_text(path, source.as_ref().cloned().unwrap_or_default());
+            document.source_error = source.err();
+            return Ok(document);
         }
         let mut bytes = Vec::new();
         file.by_ref()
@@ -76,6 +86,8 @@ impl Document {
                 lines: Vec::new(),
                 image: Some(images::decode(&bytes, format)?),
                 directory: None,
+                html: false,
+                source_error: None,
             });
         }
         let text = String::from_utf8(bytes)
@@ -126,6 +138,8 @@ impl Document {
             lines,
             image: None,
             directory: None,
+            html: html::is_document(path),
+            source_error: None,
         }
     }
 }
