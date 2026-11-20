@@ -1,5 +1,4 @@
-//! The King pane's header: avatar, title and model, the session state, then Auto, New chat and
-//! an overflow menu with the rarely used actions.
+//! The King pane's header; rarely used actions sit in its overflow menu.
 
 use eframe::egui::{self, Align, Layout, Rect, Response, Sense, Ui, UiBuilder, pos2, vec2};
 
@@ -52,13 +51,14 @@ pub(super) fn header(ui: &mut Ui, view: &ChatView<'_>, actions: &mut Vec<ChatAct
     left.spacing_mut().item_spacing.x = space::MD + 2.0;
     kit::avatar(&mut left, Face::Icon(icons::CROWN), Tone::Warning, 30.0);
     let (state, tone) = state_look(view.state, view.transcript.running);
-    // Room for the pill: its label, dot and padding, as `kit::pill` sizes it.
-    let pill = kit::galley(&left, &state, ty::SMALL.weight(Weight::Medium), t.p.text)
-        .size()
-        .x
-        + 6.0
-        + space::SM
-        + 16.0;
+    let pill = kit::pill(
+        &mut left.new_child(UiBuilder::new().sizing_pass().invisible()),
+        tone,
+        true,
+        &state,
+    )
+    .rect
+    .width();
     let title_width = (left.available_width() - pill - space::MD - 2.0).max(40.0);
     left.vertical(|ui| {
         ui.set_max_width(title_width);
@@ -91,7 +91,7 @@ pub(super) fn header(ui: &mut Ui, view: &ChatView<'_>, actions: &mut Vec<ChatAct
 }
 
 /// The session state's label and tone.
-pub(super) fn state_look(state: &SessionState, running: bool) -> (String, Tone) {
+fn state_look(state: &SessionState, running: bool) -> (String, Tone) {
     match state {
         SessionState::Ready if running => ("running".into(), Tone::Info),
         SessionState::Ready => ("ready".into(), Tone::Success),
@@ -137,6 +137,7 @@ fn overflow_menu(ui: &mut Ui, view: &ChatView<'_>, actions: &mut Vec<ChatAction>
         .show(|ui| {
             if menu_item(ui, icons::SCROLL, "Compact conversation", can_compact(view))
                 .on_hover_text("Send /compact: the King summarizes the conversation so far")
+                .on_disabled_hover_text("Wait for the King to finish this turn")
                 .clicked()
             {
                 actions.push(ChatAction::Compact);

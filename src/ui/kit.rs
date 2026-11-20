@@ -971,14 +971,13 @@ impl Input<'_> {
         self
     }
 
-    /// No frame, padding or glow: for an input inside a container that draws them, with
-    /// controls beside the text (the chat composer).
+    /// No frame, padding or glow, for an input whose container draws them.
     pub fn bare(mut self) -> Self {
         self.bare = true;
         self
     }
 
-    /// The 14 pt reading font, for messages.
+    /// The reading font, [`ty::BODY`].
     pub fn body(mut self) -> Self {
         self.body = true;
         self
@@ -1607,7 +1606,7 @@ mod tests {
         assert_eq!(four, ten, "scrolls past the maximum");
     }
 
-    /// A bare input draws no frame or glow of its own, even focused; `body` sets 14 pt.
+    /// A bare input draws no frame or glow of its own, even focused.
     #[test]
     fn a_bare_input_leaves_the_frame_to_its_container() {
         let id = egui::Id::new("composer");

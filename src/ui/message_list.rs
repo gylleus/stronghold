@@ -304,7 +304,7 @@ fn jump_button(ui: &mut Ui, rect: Rect, unseen: usize) -> bool {
         egui::pos2(rect.min.x, rect.max.y - 60.0),
         egui::pos2(rect.max.x, rect.max.y - 10.0),
     );
-    // Bottom-centred; the shadow slot is filled once the button's size is known.
+    // The shadow's slot is set once the button's size is known.
     let mut child = ui.new_child(
         UiBuilder::new()
             .max_rect(strip)

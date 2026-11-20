@@ -1,10 +1,10 @@
-//! Tool calls in a conversation: one compact row each (icon, name, mono summary, outcome),
-//! runs of them grouped in a quiet container, details in a sunken block on click.
+//! Tool calls in a conversation: a row each, runs grouped, details on click.
 
 use std::sync::Arc;
 
 use eframe::egui::{
-    self, Color32, Galley, Id, Margin, Rect, Response, RichText, Sense, Ui, pos2, vec2,
+    self, Align, Color32, Galley, Id, Layout, Margin, Rect, Response, RichText, Sense, Ui,
+    UiBuilder, pos2, vec2,
 };
 use egui::collapsing_header::CollapsingState;
 use serde_json::Value;
@@ -15,7 +15,7 @@ use crate::ui::icons;
 use crate::ui::kit;
 use crate::ui::tokens::{self, Font, Tone, Weight, height, radius, space, ty};
 
-/// Longest tool input/result shown in an expanded row.
+/// Longest tool input or result shown in full.
 pub(super) const MAX_DETAIL_CHARS: usize = 4000;
 const ROW_HEIGHT: f32 = 28.0;
 const HEADER_HEIGHT: f32 = 26.0;
@@ -94,15 +94,14 @@ pub(super) fn tool_row(ui: &mut Ui, call: &ToolCall) -> Response {
     response
 }
 
-fn paint_row(ui: &Ui, rect: Rect, call: &ToolCall, hovered: bool) {
+fn paint_row(ui: &mut Ui, rect: Rect, call: &ToolCall, hovered: bool) {
     let t = tokens::of(ui);
-    let painter = ui.painter();
     if hovered {
-        painter.rect_filled(rect, radius::SM, t.p.hover);
+        ui.painter().rect_filled(rect, radius::SM, t.p.hover);
     }
     let cy = rect.center().y;
     kit::paint_icon(
-        painter,
+        ui.painter(),
         pos2(rect.left() + 14.0, cy),
         tool_icon(&call.name),
         15.0,
@@ -114,22 +113,24 @@ fn paint_row(ui: &Ui, rect: Rect, call: &ToolCall, hovered: bool) {
         Some(_) => (icons::CHECK, t.p.success),
     };
     let mut right = rect.right() - 6.0 - 14.0;
-    kit::paint_icon(painter, pos2(right + 7.0, cy), status, 14.0, status_color);
+    kit::paint_icon(
+        ui.painter(),
+        pos2(right + 7.0, cy),
+        status,
+        14.0,
+        status_color,
+    );
     if call.auto {
-        let g = kit::galley(
-            ui,
-            "auto",
-            ty::SMALL.weight(Weight::Medium),
-            t.tone_text(Tone::Accent),
+        let mut pill = ui.new_child(
+            UiBuilder::new()
+                .max_rect(rect.with_max_x(right - space::MD))
+                .layout(Layout::right_to_left(Align::Center)),
         );
-        let pill = Rect::from_min_size(
-            pos2(right - space::MD - g.size().x - 12.0, cy - 9.0),
-            vec2(g.size().x + 12.0, 18.0),
-        );
-        painter.rect_filled(pill, radius::PILL, t.tone_bg(Tone::Accent));
-        painter.galley(pill.center() - g.size() / 2.0, g, t.p.text);
-        right = pill.left();
+        right = kit::pill(&mut pill, Tone::Accent, false, "auto")
+            .rect
+            .left();
     }
+    let painter = ui.painter();
     let title = title(call);
     let x = rect.left() + f32::from(DETAIL_INSET);
     let max = right - space::MD - x;
@@ -184,8 +185,8 @@ fn details(ui: &mut Ui, call: &ToolCall) {
         });
 }
 
-/// A sunken mono block (tool details, a permission's full input) with a copy button on hover.
-pub(super) fn detail_block(ui: &mut Ui, text: &str) {
+/// A sunken mono block with a copy button on hover.
+fn detail_block(ui: &mut Ui, text: &str) {
     let t = tokens::of(ui);
     let frame = egui::Frame::new()
         .fill(t.p.sunken)
@@ -220,8 +221,7 @@ pub(super) fn mono_text(ui: &mut Ui, text: &str) {
     );
 }
 
-/// A small copy icon button at `at`.
-pub(super) fn copy_button(ui: &mut Ui, at: Rect, text: &str) {
+fn copy_button(ui: &mut Ui, at: Rect, text: &str) {
     if ui
         .put(at, kit::icon_button(icons::COPY).small())
         .on_hover_text("Copy")
@@ -269,14 +269,14 @@ fn tool_icon(name: &str) -> char {
 }
 
 /// What a tool row shows: the name and what it ran on (the command, file, …).
-pub(super) struct Title {
-    pub name: String,
-    pub summary: Option<String>,
+struct Title {
+    name: String,
+    summary: Option<String>,
     /// The summary is prose (a report), not code.
-    pub prose: bool,
+    prose: bool,
 }
 
-pub(super) fn title(call: &ToolCall) -> Title {
+fn title(call: &ToolCall) -> Title {
     if let Some((name, summary)) = receipt(call) {
         return Title {
             name,

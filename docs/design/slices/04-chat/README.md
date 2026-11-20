@@ -20,6 +20,7 @@ Every image is the real pane code on the harness's synthetic data
 | Dwarf pane, output | [before](before/terminal-output-dark.png) · [after](terminal-output-dark.png) | [before](before/terminal-output-light.png) · [after](terminal-output-light.png) |
 | Dwarf pane, prompt card | [before](before/terminal-prompt-dark.png) · [after](terminal-prompt-dark.png) | [before](before/terminal-prompt-light.png) · [after](terminal-prompt-light.png) |
 | Report cards (markdown) | [before](before/attention-dark.png) · [after](attention-dark.png) | [before](before/attention-light.png) · [after](attention-light.png) |
+| Reports window (markdown) | [before](before/attention-window-dark.png) · [after](attention-window-dark.png) | [before](before/attention-window-light.png) · [after](attention-window-light.png) |
 | Notifications (markdown) | [before](before/notifications-dark.png) · [after](notifications-dark.png) | [before](before/notifications-light.png) · [after](notifications-light.png) |
 | Graveyard (markdown) | [before](before/graveyard-dark.png) · [after](graveyard-dark.png) | [before](before/graveyard-light.png) · [after](graveyard-light.png) |
 | File viewer (markdown) | [before](before/file-viewer-dark.png) · [after](file-viewer-dark.png) | [before](before/file-viewer-light.png) · [after](file-viewer-light.png) |
@@ -69,7 +70,12 @@ dwarf's label ("Dvalin Copperkey") as an accent link; hover shows the handle, a 
 selects the node. A node with a blank label shows its handle. The King chat gets the names from
 `chat::node_names(snapshot)` in `src/app/chat.rs`.
 
-**Composer.** <!-- composer paragraph: filled in after the kit::text_area decision -->
+**Composer.** One raised field (radius 12, border, accent border and focus ring while typing):
+`kit::text_area` (2 to 8 rows, 14 pt) with, inside at the bottom, the mic and ⌘ icon buttons on
+the left and the hint "⏎ send · ⇧⏎ new line" with the accent send button on the right. While
+the King answers, the send button is a Stop button (it interrupts the turn) and the hint says
+so; before the session is up it says "Waiting for the session…". Enter sends, Shift+Enter adds a
+line, as before.
 Below it, a quiet footer: auto mode (warning dot and note), context in use (with a dot past
 80%, the token counts on hover) and this chat's cost on the left; *Speak replies on/off* on the
 right, which flips the setting. Past 80% context, a callout above the composer offers Compact and
@@ -78,6 +84,10 @@ New chat.
 **Wiring** (`src/app/chat.rs`). Mic starts dictation into the King's draft, ⌘ opens the command
 palette, the footer flips Speak replies: `AppChat::ui` queues them and
 `StrongholdApp::poll_chat` runs them on the next frame, so no `app.rs` change was needed.
+
+**Kit** (`src/ui/kit.rs`, agreed with the coordinator): `Input::bare()` (no frame, padding or
+glow, for an input inside a container that draws them) and `Input::body()` (the 14 pt reading
+font). Existing looks and defaults are unchanged; a test covers both.
 
 ## Deliberate differences from the mockup
 

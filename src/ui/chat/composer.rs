@@ -1,5 +1,4 @@
-//! The King's input: the context offer once the context is nearly full, a raised multi-line
-//! field with the send button inside it, and a quiet footer line.
+//! The King's composer: the context offer, the input box and its footer.
 
 use eframe::egui::{self, Align, Layout, Margin, Stroke, Ui, UiBuilder, vec2};
 
@@ -46,14 +45,13 @@ fn composer(
     // Enter sends; take it before the text box sees it (Shift+Enter still adds a line).
     let enter =
         ready && focused && ui.input_mut(|i| crate::ui::terminal::take_submit_enter(&mut i.events));
-    let frame = egui::Frame::new()
-        .fill(t.p.raised)
+    let frame = kit::card_frame(ui.ctx())
         .stroke(Stroke::new(
             1.0,
             if focused { t.p.accent } else { t.p.border },
         ))
-        .corner_radius(radius::LG)
-        .shadow(t.card_shadow())
+        // The panel clips at its edges; leave the focus ring room.
+        .outer_margin(Margin::symmetric(space::XS as i8, 0))
         .inner_margin(Margin {
             left: 14,
             right: 8,
@@ -176,8 +174,7 @@ fn context_offer(
     });
 }
 
-/// Auto mode, the context in use and what this chat cost on the left; the Speak replies
-/// switch on the right.
+/// [`notes`] on the left, the Speak replies toggle on the right.
 fn footer(ui: &mut Ui, view: &ChatView<'_>, actions: &mut Vec<ChatAction>) {
     let t = tokens::of(ui);
     let speak = kit::job(
@@ -193,7 +190,7 @@ fn footer(ui: &mut Ui, view: &ChatView<'_>, actions: &mut Vec<ChatAction>) {
     );
     let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), 18.0), egui::Sense::hover());
     let row = row.shrink2(vec2(space::XS, 0.0));
-    // The switch first, from the right, so the notes get the width that is left.
+    // The toggle first, from the right, so the notes get the width that is left.
     let mut right = ui.new_child(
         UiBuilder::new()
             .max_rect(row)
@@ -220,7 +217,7 @@ fn footer(ui: &mut Ui, view: &ChatView<'_>, actions: &mut Vec<ChatAction>) {
     notes(&mut left, view);
 }
 
-/// Auto mode, context in use and cost, separated by dots.
+/// Context in use, cost and auto mode, separated by dots; the last is cut first.
 fn notes(ui: &mut Ui, view: &ChatView<'_>) {
     let t = tokens::of(ui);
     let mut first = true;
@@ -229,11 +226,6 @@ fn notes(ui: &mut Ui, view: &ChatView<'_>) {
             kit::text_line(ui, "·", ty::SMALL, t.p.text_tertiary);
         }
     };
-    if view.auto_mode {
-        sep(ui);
-        kit::dot(ui, Tone::Warning);
-        kit::text_line(ui, AUTO_HINT, ty::SMALL, t.p.text_secondary);
-    }
     if let Some(gauge) = view.transcript.context_gauge() {
         sep(ui);
         match gauge.level() {
@@ -261,5 +253,10 @@ fn notes(ui: &mut Ui, view: &ChatView<'_>) {
             ty::SMALL,
             t.p.text_tertiary,
         );
+    }
+    if view.auto_mode {
+        sep(ui);
+        kit::dot(ui, Tone::Warning);
+        kit::text_line(ui, AUTO_HINT, ty::SMALL, t.p.text_secondary);
     }
 }

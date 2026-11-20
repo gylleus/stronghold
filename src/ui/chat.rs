@@ -1,6 +1,4 @@
-//! The King's chat pane: the header with the session state and actions, the conversation (the
-//! user's bubbles, the speaker's turns with markdown replies streaming in, grouped tool rows,
-//! permission cards) and the composer. The conversation also draws every agent's Chat tab.
+//! The King's chat pane, and the conversation view of any session transcript.
 
 use std::path::{Path, PathBuf};
 
@@ -330,7 +328,6 @@ fn conversation(
 ) -> Option<NodeId> {
     let t = tokens::of(ui);
     ui.scope(|ui| {
-        // Reading text: 14 pt in the primary colour, here only.
         let body = ty::BODY.resolve(ui.ctx());
         ui.style_mut().text_styles.insert(TextStyle::Body, body);
         ui.visuals_mut().override_text_color = Some(t.p.text);
@@ -381,17 +378,7 @@ fn conversation(
             let time = row.source().and_then(|s| transcript.timestamp(s));
             let when = time.map(|ts| timestamp_labels(ts, &now));
             let selected = match row.side() {
-                Side::User => {
-                    if let Row::Item(_, ChatItem::User(text) | ChatItem::VoiceUser(text)) = row {
-                        let text = match row {
-                            Row::Item(_, ChatItem::VoiceUser(_)) => voice_bubble_text(text),
-                            _ => text.clone(),
-                        };
-                        user_bubble(ui, &text, when.map(|(_, full)| full));
-                    }
-                    None
-                }
-                Side::Meta => match row {
+                Side::User | Side::Meta => match row {
                     Row::Item(_, item) => item_ui(ui, item, when.as_ref(), cx, actions),
                     _ => None,
                 },
@@ -567,7 +554,6 @@ impl TextMetrics {
     }
 }
 
-/// A guess at a row's height at `width`, before it is first drawn.
 fn estimate_row(row: &Row, width: f32, m: &TextMetrics) -> f32 {
     match row {
         Row::Thinking => m.row,
@@ -618,8 +604,7 @@ fn streaming_text(transcript: &Transcript) -> bool {
     )
 }
 
-/// Draws one item; returns a node whose link was clicked. `when` (short and full time) shows
-/// on notes and agent mail; the speaker line carries the time of a turn.
+/// Draws one item; returns a node whose link was clicked. `when` is `None` inside a turn.
 fn item_ui(
     ui: &mut Ui,
     item: &ChatItem,
@@ -656,11 +641,10 @@ fn item_ui(
                 return selected;
             }
         }
+        // Other tool calls are grouped in their own rows.
         ChatItem::Tool(call) => {
-            if let Some(text) = tool_history::text(call) {
-                return markdown::markdown_with_names(ui, &text, cx.names, cx.base);
-            }
-            tools::tool_row(ui, call);
+            return tool_history::text(call)
+                .and_then(|text| markdown::markdown_with_names(ui, &text, cx.names, cx.base));
         }
         ChatItem::CommandOutput(text) => markdown::code_block(ui, "Output", text),
         ChatItem::Permission(card) => permission::card(ui, card, cx.names, actions),
@@ -676,7 +660,7 @@ fn item_ui(
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = space::SM;
                 kit::icon_text(ui, icons::GEAR, 13.0, t.p.accent_text);
-                full(kit::text(ui, text, ty::SMALL, t.p.accent_text));
+                full(kit::text(ui, text, ty::SMALL, t.p.text_secondary));
             });
         }
         ChatItem::Error(text) => {
@@ -688,8 +672,7 @@ fn item_ui(
     None
 }
 
-/// A message an agent sent the King: who, what kind, the message, and a reminder that it is
-/// not Karl speaking.
+/// A message an agent sent the King, marked as not from the user.
 fn inbox_card(
     ui: &mut Ui,
     message: &crate::king_inbox::InboxMessage,
@@ -712,7 +695,8 @@ fn inbox_card(
                     && ui
                         .link(
                             RichText::new(name)
-                                .font(ty::SMALL.weight(Weight::Medium).resolve(ui.ctx())),
+                                .font(ty::SMALL.weight(Weight::Medium).resolve(ui.ctx()))
+                                .color(ui.visuals().hyperlink_color),
                         )
                         .on_hover_text(format!("{id} · Select this node"))
                         .clicked()
@@ -775,7 +759,7 @@ pub fn can_draw(ui: &Ui, c: &str) -> bool {
     })
 }
 
-/// A voice message's bubble text: the mic icon, then what Karl said.
+/// A voice message's bubble text: the mic icon, then the message.
 pub fn voice_bubble_text(text: &str) -> String {
     format!("{} {text}", icons::MIC)
 }
@@ -1611,8 +1595,7 @@ mod tests {
         output.textures_delta.clear();
     }
 
-    /// A node reference reads as its dwarf's name and still selects the node; one without a
-    /// name in the snapshot stays code.
+    /// A node with no name in the snapshot stays code.
     #[test]
     fn node_references_show_the_dwarf_name_and_select_it() {
         let names =
@@ -1637,7 +1620,7 @@ mod tests {
         assert!(!texts.iter().any(|t| t.contains("term:w-tax")), "{texts:?}");
     }
 
-    /// Tool calls in a row share one row; a reply after them belongs to the same turn.
+    /// Consecutive tool calls share one row; a reply after them stays in their turn.
     #[test]
     fn tool_runs_group_into_one_row_and_a_turn_has_one_speaker_line() {
         let read = ChatItem::Tool(ToolCall {
@@ -1692,7 +1675,6 @@ mod tests {
         assert_eq!(turn_starts(&rows), [false, true, false, false, true, false]);
     }
 
-    /// The group's header folds it.
     #[test]
     fn a_tool_group_folds_from_its_header() {
         let mut t = Transcript::default();
@@ -1754,7 +1736,6 @@ mod tests {
         assert!(crate::ui::test_util::text_center(&folded, "Bash").is_none());
     }
 
-    /// List items sit a line apart, not a control height; inline code is a rounded chip.
     #[test]
     fn list_items_sit_a_line_apart_and_code_is_a_rounded_chip() {
         let ctx = egui::Context::default();
@@ -1783,5 +1764,105 @@ mod tests {
             })
             .expect("chip behind the code");
         assert_eq!(chip.corner_radius, egui::CornerRadius::same(radius::XS));
+    }
+
+    #[test]
+    fn node_names_use_the_label_and_fall_back_to_the_handle() {
+        let mut snapshot = crate::model::ClanSnapshot::default();
+        snapshot.add_king();
+        let king = snapshot.nodes[0].clone();
+        for (handle, label) in [("w-tax", "Dvalin Copperkey"), ("w-blank", " ")] {
+            let mut node = king.clone();
+            node.kind = crate::model::NodeKind::Worker;
+            node.id = NodeId::terminal(handle);
+            node.label = label.into();
+            snapshot.nodes.push(node);
+        }
+        snapshot.add_king();
+        let names = node_names(Some(&snapshot));
+        assert_eq!(
+            names(&NodeId::terminal("w-tax")).as_deref(),
+            Some("Dvalin Copperkey")
+        );
+        assert_eq!(
+            names(&NodeId::terminal("w-blank")),
+            Some(NodeId::terminal("w-blank").0)
+        );
+        assert_eq!(names(&NodeId::terminal("gone")), None);
+        assert_eq!(node_names(None)(&NodeId::terminal("w-tax")), None);
+    }
+
+    /// The composer's, footer's and header's controls ask for their actions.
+    #[test]
+    fn pane_controls_ask_for_their_actions() {
+        // The bottom panel takes its height in the second frame, so settle before clicking.
+        let click = |labels: &[&str], running: bool| {
+            let mut transcript = Transcript::default();
+            transcript.running = running;
+            let ctx = egui::Context::default();
+            let mut state = ChatPanelState::default();
+            let mut time = 0.0;
+            let mut frame = |events: Vec<egui::Event>| {
+                time += 1.0 / 60.0;
+                let input = egui::RawInput {
+                    events,
+                    time: Some(time),
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(700.0, 900.0),
+                    )),
+                    ..Default::default()
+                };
+                let mut actions = Vec::new();
+                let mut output = ctx.run_ui(input, |ui| {
+                    actions = chat_ui(
+                        ui,
+                        &mut state,
+                        ChatView {
+                            transcript: &transcript,
+                            state: &SessionState::Ready,
+                            node_name: &any_name,
+                            auto_mode: false,
+                            speak_replies: false,
+                        },
+                    );
+                });
+                output.textures_delta.clear();
+                (actions, output)
+            };
+            let mut actions = Vec::new();
+            for label in labels {
+                frame(vec![]);
+                let (_, output) = frame(vec![]);
+                let at = crate::ui::test_util::text_center(&output, label)
+                    .unwrap_or_else(|| panic!("{label:?} is not drawn"));
+                let button = |pressed| egui::Event::PointerButton {
+                    pos: at,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: Default::default(),
+                };
+                frame(vec![egui::Event::PointerMoved(at)]);
+                frame(vec![button(true)]);
+                actions = frame(vec![button(false)]).0;
+            }
+            actions
+        };
+        let glyph = |c: char| c.to_string();
+        assert_eq!(click(&[&glyph(icons::MIC)], false), [ChatAction::Dictate]);
+        assert_eq!(
+            click(&[&glyph(icons::COMMAND)], false),
+            [ChatAction::OpenPalette]
+        );
+        assert_eq!(
+            click(&["Speak replies off"], false),
+            [ChatAction::ToggleSpeakReplies]
+        );
+        assert_eq!(click(&["Auto"], false), [ChatAction::SetAutoMode(true)]);
+        assert_eq!(click(&[&glyph(icons::STOP)], true), [ChatAction::Interrupt]);
+        assert_eq!(
+            click(&[&glyph(icons::DOTS), "Compact conversation"], false),
+            [ChatAction::Compact]
+        );
     }
 }

@@ -1,5 +1,4 @@
-//! A tool call waiting for Karl's approval: a card with what it would do and the three answers;
-//! once answered, one quiet line.
+//! A permission card for a tool call; once answered, one line.
 
 use eframe::egui::{self, Id, Margin, Sense, Ui, pos2, vec2};
 use egui::collapsing_header::CollapsingState;

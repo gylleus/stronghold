@@ -689,7 +689,7 @@ fn list(ui: &mut Ui, items: &[(String, Vec<Block>)], body: f32, clicked: &mut Op
     }
 }
 
-/// A fenced code block: a header with its language and a copy button over mono text.
+/// A code block: `label` and a copy button over mono text.
 pub(super) fn code_block(ui: &mut Ui, label: &str, text: &str) {
     let t = tokens::of(ui);
     egui::Frame::new()
@@ -899,13 +899,15 @@ fn span_ui(ui: &mut Ui, span: &Span, text: Text, marks: Marks, clicked: &mut Opt
         ui.add_space(CHIP_PAD);
         ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Wrap);
         let r = response.rect;
-        let bg = Rect::from_center_size(
+        let mut bg = Rect::from_center_size(
             r.center(),
             vec2(
                 r.width() + 2.0 * CHIP_PAD,
                 (font.size + 6.0).min(r.height()),
             ),
         );
+        // A chip that wrapped to a new row starts at the column's edge.
+        bg.min.x = bg.min.x.max(ui.max_rect().left());
         ui.painter().set(
             slot,
             egui::epaint::RectShape::filled(bg, radius::XS, t.p.active),
@@ -916,13 +918,13 @@ fn span_ui(ui: &mut Ui, span: &Span, text: Text, marks: Marks, clicked: &mut Opt
 /// Shared by markdown and literal user messages.
 pub(super) fn link_ui(ui: &mut Ui, text: RichText, url: &str) -> Response {
     // Explicit, or a scope's `override_text_color` would win over the link colour.
-    let text = text.color(ui.visuals().hyperlink_color);
+    let link = text.clone().color(ui.visuals().hyperlink_color);
     match crate::links::resolve(url, None) {
         Some(crate::links::Target::Web(_)) => ui
-            .add(egui::Hyperlink::from_label_and_url(text, url))
+            .add(egui::Hyperlink::from_label_and_url(link, url))
             .on_hover_text(url),
         Some(crate::links::Target::Local(_)) => {
-            let response = ui.link(text).on_hover_text(format!("Open in Files: {url}"));
+            let response = ui.link(link).on_hover_text(format!("Open in Files: {url}"));
             if response.clicked()
                 && let Some(location) = crate::file_paths::Location::resolve(url, None)
             {

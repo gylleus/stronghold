@@ -17,11 +17,11 @@ pub(super) fn user_to_king() -> AgentMessage {
 pub(super) struct AppChat {
     session: ChatSession,
     panel: ChatPanelState,
-    /// What the pane asked of the rest of the app; `poll_chat` runs it on the next frame.
+    /// Carried out on the next poll, which can reach the whole app.
     requests: Vec<Request>,
-    /// The voice setting, for the pane's footer.
+    /// A copy of the app's voice setting, refreshed each poll.
     speak_replies: bool,
-    /// For the palette, which loads its quick commands in the background.
+    /// The poll has no `Ui`; background loads need the context.
     ctx: egui::Context,
 }
 
@@ -160,9 +160,10 @@ impl StrongholdApp {
         for message in self.chat.session.take_ledger_calls() {
             self.traffic.push(message);
         }
-        self.chat.speak_replies = self.speak_replies();
         for request in std::mem::take(&mut self.chat.requests) {
             match request {
+                // A dictation already running keeps its destination.
+                Request::Dictate if self.dictation.machine().is_recording() => {}
                 Request::Dictate => {
                     // Focused, so the text lands at the cursor.
                     self.chat.panel.focus_input = true;
@@ -176,6 +177,7 @@ impl StrongholdApp {
                 Request::ToggleSpeakReplies => self.toggle_speak_replies(),
             }
         }
+        self.chat.speak_replies = self.speak_replies();
     }
 
     /// Cmd+J: hide the conversation pane when it shows the King's chat, else show his chat
