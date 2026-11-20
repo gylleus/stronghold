@@ -5,6 +5,12 @@ Everything here is compiled into the binary (`include_bytes!`); nothing is fetch
 | File | Source | License |
 | --- | --- | --- |
 | `fonts/Phosphor-Bold.ttf` | [Phosphor Icons](https://phosphoricons.com) 2.1, `@phosphor-icons/web@2.1.2`, bold weight, unmodified | MIT |
+| `fonts/Phosphor-Regular.ttf` | [Phosphor Icons](https://phosphoricons.com) 2.1, `@phosphor-icons/web@2.1.1`, regular weight, unmodified | MIT |
+| `fonts/InterVariable.ttf` | [Inter](https://rsms.me/inter/) 4 by Rasmus Andersson, variable font, unmodified | SIL OFL 1.1 (`fonts/Inter-OFL.txt`) |
+| `fonts/JetBrainsMono-Regular.ttf`, `fonts/JetBrainsMono-Medium.ttf` | [JetBrains Mono](https://www.jetbrains.com/lp/mono/), unmodified | SIL OFL 1.1 (`fonts/JetBrainsMono-OFL.txt`) |
+
+Inter, JetBrains Mono and Phosphor Regular are read only by `examples/ui_mockups` (the design
+pass, `docs/design/`) until the app adopts them.
 
 The Phosphor font uses the MIT license; its notice and license text are included below.
 The mine, its scenery and dwarves are drawn in Rust with the cutout and pixel renderers
