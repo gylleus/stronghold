@@ -1,4 +1,4 @@
-use super::{tests::wait_for_read, *};
+use super::{reader_tests::wait_for_read, *};
 use crate::ui::test_util::{after_clicks, click_label, text_center};
 
 #[test]
@@ -9,7 +9,7 @@ fn folder_links_browse_files_subfolders_and_history_inside_the_viewer() {
     let report = folder.join("Report #1:7.md");
     std::fs::write(&report, "# Read me").unwrap();
     let ctx = egui::Context::default();
-    let mut viewer = FileViewer::default();
+    let mut viewer = Reader::default();
     let url = url::Url::from_directory_path(&folder).unwrap();
     viewer.open(&ctx, Location::resolve(url.as_str(), None).unwrap());
     wait_for_read(&mut viewer);
@@ -52,7 +52,7 @@ fn folder_links_browse_files_subfolders_and_history_inside_the_viewer() {
 fn hidden_toggle_filter_and_reload_update_folder_contents() {
     let temp = tempfile::tempdir().unwrap();
     std::fs::write(temp.path().join(".hidden"), "private").unwrap();
-    let mut viewer = FileViewer::default();
+    let mut viewer = Reader::default();
     viewer.open(
         &egui::Context::default(),
         Location {
@@ -68,7 +68,7 @@ fn hidden_toggle_filter_and_reload_update_folder_contents() {
     std::fs::write(temp.path().join("new.md"), "new").unwrap();
     click_label("Reload", |ui| viewer.show(ui));
     wait_for_read(&mut viewer);
-    viewer.folder_filter = "NEW".into();
+    viewer.place.folder.filter = "NEW".into();
     let output = after_clicks(&[], |ui| viewer.show(ui));
     assert!(text_center(&output, "new.md").is_some());
     assert!(text_center(&output, ".hidden").is_none());
@@ -81,7 +81,7 @@ fn a_folder_read_cannot_replace_a_newer_file_navigation() {
     let file = temp.path().join("report.md");
     std::fs::write(&file, "# Latest").unwrap();
     let ctx = egui::Context::default();
-    let mut viewer = FileViewer::default();
+    let mut viewer = Reader::default();
     viewer.open(
         &ctx,
         Location {
@@ -129,7 +129,7 @@ fn folder_columns_stay_aligned_across_different_name_lengths() {
     let temp = tempfile::tempdir().unwrap();
     std::fs::create_dir(temp.path().join("Archive")).unwrap();
     std::fs::write(temp.path().join("a much longer report.md"), "hello").unwrap();
-    let mut viewer = FileViewer::default();
+    let mut viewer = Reader::default();
     viewer.open(
         &egui::Context::default(),
         Location {
