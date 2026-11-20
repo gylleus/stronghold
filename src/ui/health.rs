@@ -18,7 +18,7 @@ pub fn level_color(level: Level, ui: &Ui) -> Color32 {
     }
 }
 
-/// What the user did in the badge's menu.
+/// What the user did in the health menu.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HealthAction {
     /// Run the slow checks again now.

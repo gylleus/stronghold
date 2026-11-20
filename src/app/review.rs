@@ -1,6 +1,6 @@
 //! The app side of the review queue: ingests marks (control API and pending file), applies
 //! GitHub reads, notifies, saves, and draws the Reviews pane,
-//! the top bar and the clan's "PR" badges.
+//! the status bar's review counts and the clan's "PR" badges.
 
 use std::collections::HashSet;
 use std::path::PathBuf;

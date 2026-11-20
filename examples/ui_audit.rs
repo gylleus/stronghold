@@ -1108,7 +1108,6 @@ fn shell(shooter: &Shooter, dark: bool) {
             tone: Some(Tone::Warning),
             ..Bell::default()
         },
-        king_open: true,
         ..TopBar::default()
     };
     let status = StatusBar {
@@ -1122,18 +1121,8 @@ fn shell(shooter: &Shooter, dark: bool) {
         ..StatusBar::default()
     };
     shooter.still("shell", dark, [1728, 1080], 1.2, |ui| {
-        egui::Panel::top("top_bar")
-            .exact_size(ui::tokens::height::TOP_BAR)
-            .resizable(false)
-            .show_separator_line(false)
-            .frame(egui::Frame::NONE)
-            .show(ui, |ui| ui::top_bar::top_bar(ui, &bar, &needs));
-        egui::Panel::bottom("status_bar")
-            .exact_size(ui::status_bar::HEIGHT)
-            .resizable(false)
-            .show_separator_line(false)
-            .frame(egui::Frame::NONE)
-            .show(ui, |ui| ui::status_bar::status_bar(ui, &status));
+        ui::top_bar::panel().show(ui, |ui| ui::top_bar::top_bar(ui, &bar, &needs));
+        ui::status_bar::panel().show(ui, |ui| ui::status_bar::status_bar(ui, &status));
         let style = ui::dock::style(ui);
         let mut viewer = Viewer {
             farm: &mut farm,
@@ -1147,15 +1136,8 @@ fn shell(shooter: &Shooter, dark: bool) {
             chat: &mut chat,
             chrome: TabChrome::default(),
         };
-        egui_dock::DockArea::new(&mut dock)
-            .id(egui::Id::new("panes"))
-            .style(style.clone())
-            .show_leaf_collapse_buttons(false)
-            .show_leaf_close_all_buttons(false)
-            .show_close_buttons(false)
-            .show_add_buttons(true)
-            .show_inside(ui, &mut viewer);
-        viewer.chrome.paint(ui, &dock, &style);
+        ui::dock::area(&mut dock, style.clone()).show_inside(ui, &mut viewer);
+        std::mem::take(&mut viewer.chrome).show(ui, &dock, &style);
     });
 }
 

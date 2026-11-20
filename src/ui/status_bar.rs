@@ -2,15 +2,25 @@
 //! background chores (health, updates, reviews, closes) on the right. Drawn from plain data;
 //! the app opens each item's menu from the response returned here.
 
-use eframe::egui::{self, Align, Color32, Layout, Response, Sense, Ui, UiBuilder, pos2, vec2};
+use eframe::egui::{self, Align, Color32, Layout, Response, Sense, Ui, pos2, vec2};
 
 use crate::stale::Freshness;
 use crate::ui::clan_view::format_age;
 use crate::ui::kit;
 use crate::ui::tokens::{self, Tone, radius, space, ty};
+use crate::ui::top_bar::cluster;
 
 /// The bar's height in points.
 pub const HEIGHT: f32 = 26.0;
+
+/// The bar's panel, below the panes.
+pub fn panel() -> egui::Panel {
+    egui::Panel::bottom("status_bar")
+        .exact_size(HEIGHT)
+        .resizable(false)
+        .show_separator_line(false)
+        .frame(egui::Frame::NONE)
+}
 
 /// The whip's mode as its settings set it.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -89,7 +99,7 @@ pub fn status_bar(ui: &mut Ui, bar: &StatusBar) -> StatusBarResponse {
     let inner = rect.shrink2(vec2(space::LG, 0.0));
     let mut clicked = None;
 
-    let mut left = row(ui, inner, Layout::left_to_right(Align::Center));
+    let mut left = cluster(ui, inner, Layout::left_to_right(Align::Center));
     let counts = left.scope(|ui| {
         ui.spacing_mut().item_spacing.x = space::SM;
         kit::live_dot(ui, Tone::Info);
@@ -116,11 +126,12 @@ pub fn status_bar(ui: &mut Ui, bar: &StatusBar) -> StatusBarResponse {
     .on_hover_text(&bar.counts_hover);
     left.add_space(space::MD);
     if let Some((label, tone)) = &bar.updated {
-        let color = tone_text(&t, *tone);
-        let hover = if *tone == Tone::Neutral {
-            "Refresh now"
-        } else {
-            "Orca hasn't answered lately: the clan shown may be out of date. Refresh now"
+        let (color, hover) = match tone {
+            Tone::Neutral => (t.p.text_tertiary, "Refresh now"),
+            tone => (
+                t.tone_text(*tone),
+                "Orca hasn't answered lately: the clan shown may be out of date. Refresh now",
+            ),
         };
         if item(&mut left, None, label, color, true)
             .on_hover_text(hover)
@@ -157,7 +168,7 @@ pub fn status_bar(ui: &mut Ui, bar: &StatusBar) -> StatusBarResponse {
     }
 
     // Right to left: the far-right item first.
-    let mut right = row(ui, inner, Layout::right_to_left(Align::Center));
+    let mut right = cluster(ui, inner, Layout::right_to_left(Align::Center));
     let update = bar.update.as_ref().map(|label| {
         item(
             &mut right,
@@ -207,19 +218,6 @@ pub fn status_bar(ui: &mut Ui, bar: &StatusBar) -> StatusBarResponse {
         health,
         update,
         closed,
-    }
-}
-
-fn row(ui: &mut Ui, rect: egui::Rect, layout: Layout) -> Ui {
-    let mut child = ui.new_child(UiBuilder::new().max_rect(rect).layout(layout));
-    child.spacing_mut().item_spacing.x = space::XS;
-    child
-}
-
-fn tone_text(t: &tokens::Tokens, tone: Tone) -> Color32 {
-    match tone {
-        Tone::Neutral => t.p.text_tertiary,
-        tone => t.tone_text(tone),
     }
 }
 

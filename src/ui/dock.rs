@@ -182,9 +182,7 @@ impl PaneLayout {
         let mut layout = Self::from_dock(dock);
         layout.windows = windows;
         // Layouts saved before the Envoy had its tab beside the Clan gain it there.
-        if !layout.contains(Pane::Envoy) {
-            layout.add_beside_sidebar(Pane::Envoy);
-        }
+        layout.ensure_beside(Pane::Sidebar, Pane::Envoy);
         Some(layout)
     }
 
@@ -250,20 +248,26 @@ impl PaneLayout {
 
     /// Opens the Envoy's tab beside the Clan, or brings its existing tab forward.
     pub fn open_envoy(&mut self) {
-        if !self.contains(Pane::Envoy) {
-            self.add_beside_sidebar(Pane::Envoy);
-        }
+        self.ensure_beside(Pane::Sidebar, Pane::Envoy);
         self.activate(Pane::Envoy);
     }
 
-    /// Adds `pane` as a background tab of the sidebar's group, or as a right column while the
-    /// sidebar is in its own window.
-    fn add_beside_sidebar(&mut self, pane: Pane) {
-        match self.dock.find_tab(&Pane::Sidebar) {
-            Some(sidebar) => self
+    pub fn open_files(&mut self) {
+        self.ensure_beside(Pane::Details, Pane::Files);
+        self.activate(Pane::Files);
+    }
+
+    /// Adds `pane`, when absent, as a background tab of `anchor`'s group, or as a right
+    /// column while `anchor` is in its own window.
+    fn ensure_beside(&mut self, anchor: Pane, pane: Pane) {
+        if self.contains(pane) {
+            return;
+        }
+        match self.dock.find_tab(&anchor) {
+            Some(path) => self
                 .dock
-                .leaf_mut(sidebar.node_path())
-                .expect("Sidebar leaf")
+                .leaf_mut(path.node_path())
+                .expect("anchor leaf")
                 .tabs
                 .push(pane),
             None => {
@@ -274,35 +278,13 @@ impl PaneLayout {
         }
     }
 
-    pub fn open_files(&mut self) {
-        self.ensure_details_tab(Pane::Files);
-        self.activate(Pane::Files);
-    }
-
-    fn ensure_details_tab(&mut self, pane: Pane) {
-        if self.contains(pane) {
-            return;
-        }
-        if let Some(details) = self.dock.find_tab(&Pane::Details) {
-            self.dock
-                .leaf_mut(details.node_path())
-                .expect("Details leaf")
-                .tabs
-                .push(pane);
-        } else {
-            self.dock
-                .main_surface_mut()
-                .split_right(NodeIndex::root(), 0.65, vec![pane]);
-        }
-    }
-
     pub fn open_chronicle(&mut self) {
-        self.ensure_details_tab(Pane::Chronicle);
+        self.ensure_beside(Pane::Details, Pane::Chronicle);
         self.activate(Pane::Chronicle);
     }
 
     pub fn open_reviews(&mut self) {
-        self.ensure_details_tab(Pane::Reviews);
+        self.ensure_beside(Pane::Details, Pane::Reviews);
         self.activate(Pane::Reviews);
     }
 
@@ -450,15 +432,15 @@ fn valid(dock: &DockState<Pane>, windows: &[PaneWindow]) -> bool {
         && windows.iter().all(|window| window.pane != Pane::Ledger)
 }
 
-/// egui_dock's tab title padding and add-button width (crate-private there).
+/// egui_dock's tab title padding (crate-private there).
 const TAB_TEXT_PAD: f32 = 8.0;
-const TAB_BUTTON: f32 = 24.0;
 /// Between two tabs; a hovered tab's close cross sits in the gap after it.
 const TAB_SPACING: f32 = 10.0;
-const TAB_CLOSE_X: f32 = 9.0;
+/// Kept free at the tab bar's right end for the group's `···` button.
+const MENU_ROOM: f32 = height::SM + space::XS;
 
 /// The dock in the design tokens: underline tabs on the pane surface, one hairline between
-/// panes, no boxed frames. [`TabChrome`] paints the parts egui_dock can't style.
+/// panes, no boxed frames. [`TabChrome`] adds what egui_dock can't style.
 pub fn style(ui: &egui::Ui) -> egui_dock::Style {
     use egui::{Color32, CornerRadius, Margin, Stroke};
     let p = tokens::of(ui).p;
@@ -473,7 +455,7 @@ pub fn style(ui: &egui::Ui) -> egui_dock::Style {
     style.tab_bar.show_scroll_bar_on_overflow = false;
     style.tab_bar.inner_margin = Margin {
         left: space::MD as i8,
-        right: space::XS as i8,
+        right: MENU_ROOM as i8,
         ..Margin::ZERO
     };
     let tab = |text_color| egui_dock::TabInteractionStyle {
@@ -499,72 +481,58 @@ pub fn style(ui: &egui::Ui) -> egui_dock::Style {
     style.separator.color_idle = p.border_subtle;
     style.separator.color_hovered = p.border_strong;
     style.separator.color_dragged = p.accent;
-    // The add button carries the `···` menu; TabChrome paints its glyph.
-    style.buttons.add_tab_align = egui_dock::TabAddAlign::Right;
-    style.buttons.add_tab_color = Color32::TRANSPARENT;
-    style.buttons.add_tab_active_color = Color32::TRANSPARENT;
-    style.buttons.add_tab_bg_fill = p.hover;
-    style.buttons.add_tab_border_color = Color32::TRANSPARENT;
     style
 }
 
-/// What egui_dock's tab bar can't style, drawn around it with its close buttons off: a close
-/// cross after a closeable tab only while it is hovered, the active tab's accent underline,
-/// and each group's `···` menu glyph.
+/// The main dock area. Close buttons stay off: [`TabChrome`] draws its own in the gaps.
+pub fn area(dock: &mut DockState<Pane>, style: egui_dock::Style) -> egui_dock::DockArea<'_, Pane> {
+    egui_dock::DockArea::new(dock)
+        .id(egui::Id::new("panes"))
+        .style(style)
+        .show_leaf_collapse_buttons(false)
+        .show_leaf_close_all_buttons(false)
+        .show_close_buttons(false)
+}
+
+/// What egui_dock's tab bar can't style, added after it is drawn: the active tab's accent
+/// underline, a close cross after a closeable tab while it is hovered, and each group's `···`
+/// button.
 #[derive(Debug, Default)]
 pub struct TabChrome {
-    /// This frame's tabs: pane, rect, visible part.
-    tabs: Vec<(Pane, egui::Rect, egui::Rect)>,
+    tabs: Vec<ChromeTab>,
     close: Option<Pane>,
+}
+
+#[derive(Debug)]
+struct ChromeTab {
+    pane: Pane,
+    rect: egui::Rect,
+    /// The part not clipped by the tab bar.
+    visible: egui::Rect,
+    closeable: bool,
+    hovered: bool,
+}
+
+/// What the chrome's own controls asked for this frame.
+pub struct ChromeResponse {
+    pub close: Option<Pane>,
+    /// Each group's front pane and its `···` button, for the caller's menu.
+    pub menus: Vec<(Pane, egui::Response)>,
 }
 
 impl TabChrome {
     /// From `TabViewer::on_tab_button`.
     pub fn on_tab(&mut self, pane: Pane, response: &egui::Response, closeable: bool) {
-        self.tabs
-            .push((pane, response.rect, response.interact_rect));
-        if !closeable {
-            return;
-        }
-        let ctx = &response.ctx;
-        let cross = egui::Rect::from_center_size(
-            egui::pos2(
-                response.rect.right() + TAB_SPACING / 2.0 - 1.0,
-                response.rect.center().y,
-            ),
-            egui::Vec2::splat(TAB_CLOSE_X + 3.0),
-        );
-        let reach = response
-            .rect
-            .union(cross)
-            .intersect(response.interact_rect.with_max_x(cross.right()));
-        // Only when nothing (a popover, a window) covers the tab bar there.
-        let pointer = ctx
-            .pointer_hover_pos()
-            .filter(|p| ctx.layer_id_at(*p) == Some(response.layer_id));
-        if !pointer.is_some_and(|p| reach.contains(p)) || ctx.dragged_id().is_some() {
-            return;
-        }
-        let on_cross = pointer.is_some_and(|p| cross.contains(p));
-        if on_cross {
-            ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
-        }
-        let t = tokens::of_ctx(ctx);
-        let painter = ctx.layer_painter(response.layer_id);
-        let c = cross.center();
-        let d = TAB_CLOSE_X / 2.0;
-        let color = if on_cross {
-            t.p.text
-        } else {
-            t.p.text_tertiary
-        };
-        let stroke = egui::Stroke::new(1.0, color);
-        painter.line_segment([c + egui::vec2(-d, -d), c + egui::vec2(d, d)], stroke);
-        painter.line_segment([c + egui::vec2(d, -d), c + egui::vec2(-d, d)], stroke);
-        let clicked = on_cross && ctx.input(|i| i.pointer.primary_clicked());
-        if clicked || response.middle_clicked() {
+        if closeable && response.middle_clicked() {
             self.close = Some(pane);
         }
+        self.tabs.push(ChromeTab {
+            pane,
+            rect: response.rect,
+            visible: response.interact_rect,
+            closeable,
+            hovered: response.hovered(),
+        });
     }
 
     /// From the tab's context menu.
@@ -572,45 +540,91 @@ impl TabChrome {
         self.close = Some(pane);
     }
 
-    /// The tab whose close cross, middle click or context menu asked to close it this frame.
-    pub fn take_close(&mut self) -> Option<Pane> {
-        self.close.take()
-    }
-
-    /// After the dock is drawn: underlines and `···` glyphs for the main surface's groups.
-    pub fn paint(&mut self, ui: &egui::Ui, dock: &DockState<Pane>, style: &egui_dock::Style) {
+    /// After the dock is drawn, in the same Ui, for the main surface's groups.
+    pub fn show(
+        self,
+        ui: &mut egui::Ui,
+        dock: &DockState<Pane>,
+        style: &egui_dock::Style,
+    ) -> ChromeResponse {
         let t = tokens::of(ui);
+        let mut close = self.close;
+        let mut menus = Vec::new();
         for (path, leaf) in dock.iter_leaves() {
             if !path.surface.is_main() || leaf.tab_bar_hidden {
                 continue;
             }
-            let active = leaf.tabs.get(leaf.active.0);
-            if let Some((_, rect, visible)) = self.tabs.iter().find(|tab| Some(&tab.0) == active) {
-                let line = egui::Rect::from_x_y_ranges(
-                    rect.left() + TAB_TEXT_PAD..=rect.right() - TAB_TEXT_PAD,
-                    rect.bottom() - 2.0..=rect.bottom(),
-                );
-                ui.painter()
-                    .with_clip_rect(*visible)
-                    .rect_filled(line, 1, t.p.accent);
+            let Some(front) = leaf.tabs.get(leaf.active.0).copied() else {
+                continue;
+            };
+            for tab in self.tabs.iter().filter(|tab| leaf.tabs.contains(&tab.pane)) {
+                if tab.pane == front {
+                    let line = egui::Rect::from_x_y_ranges(
+                        tab.rect.left() + TAB_TEXT_PAD..=tab.rect.right() - TAB_TEXT_PAD,
+                        tab.rect.bottom() - 2.0..=tab.rect.bottom(),
+                    );
+                    ui.painter()
+                        .with_clip_rect(tab.visible)
+                        .rect_filled(line, 1, t.p.accent);
+                }
+                if tab.closeable && close_cross(ui, tab) {
+                    close = Some(tab.pane);
+                }
             }
             let bar = egui::Rect::from_min_size(
                 leaf.rect.min,
                 egui::vec2(leaf.rect.width(), style.tab_bar.height),
-            ) - style.tab_bar.inner_margin;
-            let button = egui::Rect::from_min_max(
-                egui::pos2(bar.right() - TAB_BUTTON, bar.top()),
-                egui::pos2(bar.right(), bar.bottom() - 2.0),
             );
-            let color = if ui.rect_contains_pointer(button) {
-                t.p.text
-            } else {
-                t.p.text_tertiary
-            };
-            kit::paint_icon(ui.painter(), button.center(), icons::DOTS, 16.0, color);
+            // egui_dock's hairline stops where the menu's room begins.
+            let px = 1.0 / ui.ctx().pixels_per_point();
+            ui.painter().hline(
+                bar.right() - MENU_ROOM..=bar.right(),
+                bar.bottom() - px,
+                egui::Stroke::new(px, style.tab_bar.hline_color),
+            );
+            let button = egui::Rect::from_center_size(
+                egui::pos2(bar.right() - MENU_ROOM / 2.0, bar.center().y),
+                egui::Vec2::splat(height::SM),
+            );
+            let response = ui
+                .put(button, kit::icon_button(icons::DOTS).small())
+                .on_hover_text("Pane actions");
+            menus.push((front, response));
         }
-        self.tabs.clear();
+        ChromeResponse { close, menus }
     }
+}
+
+/// The cross in the gap after `tab`, shown while the tab or the cross is hovered; true when
+/// clicked.
+fn close_cross(ui: &mut egui::Ui, tab: &ChromeTab) -> bool {
+    if tab.visible.right() < tab.rect.right() {
+        return false;
+    }
+    let rect = egui::Rect::from_center_size(
+        egui::pos2(
+            tab.rect.right() + TAB_SPACING / 2.0 - 1.0,
+            tab.rect.center().y,
+        ),
+        egui::Vec2::splat(12.0),
+    );
+    let response = ui
+        .interact(
+            rect,
+            ui.id().with(("tab_close", tab.pane)),
+            egui::Sense::click(),
+        )
+        .on_hover_cursor(egui::CursorIcon::PointingHand);
+    if tab.hovered || response.hovered() {
+        let p = tokens::of(ui).p;
+        let color = if response.hovered() {
+            p.text
+        } else {
+            p.text_tertiary
+        };
+        kit::paint_icon(ui.painter(), rect.center(), icons::X, 12.0, color);
+    }
+    response.clicked()
 }
 
 #[cfg(test)]
@@ -928,9 +942,10 @@ mod tests {
     }
 
     /// TabChrome's underline and close cross assume egui_dock's tab layout without close
-    /// buttons: the title with 8 pt padding each side, tabs `TAB_SPACING` apart.
+    /// buttons: the title with 8 pt padding each side, tabs `TAB_SPACING` apart. Clicking the
+    /// cross after a closeable tab asks to close it; each group hands back its `···` button.
     #[test]
-    fn chrome_matches_egui_docks_tab_geometry() {
+    fn chrome_matches_egui_docks_tab_geometry_and_closes() {
         struct Viewer(TabChrome);
         impl egui_dock::TabViewer for Viewer {
             type Tab = Pane;
@@ -952,30 +967,52 @@ mod tests {
         let ctx = egui::Context::default();
         crate::ui::theme::install(&ctx);
         let mut dock = DockState::new(vec![Pane::Sidebar, Pane::Envoy]);
-        let mut viewer = Viewer(TabChrome::default());
-        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
-            egui_dock::DockArea::new(&mut dock)
-                .style(style(ui))
-                .show_close_buttons(false)
-                .show_add_buttons(true)
-                .show_inside(ui, &mut viewer);
-            let [(first, a, _), (_, b, _)] = viewer.0.tabs[..] else {
-                panic!("two tabs: {:?}", viewer.0.tabs);
-            };
-            let text = egui::WidgetText::from(format!("{first:?}"))
-                .into_galley(ui, None, f32::INFINITY, egui::TextStyle::Button)
-                .size()
-                .x;
-            assert!(
-                (a.width() - (text + 2.0 * TAB_TEXT_PAD)).abs() < 0.5,
-                "{a:?}"
+        let mut frame = |events: Vec<egui::Event>| {
+            let mut viewer = Viewer(TabChrome::default());
+            let mut out = None;
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    let style = style(ui);
+                    area(&mut dock, style.clone()).show_inside(ui, &mut viewer);
+                    let rects: Vec<_> = viewer.0.tabs.iter().map(|t| t.rect).collect();
+                    let text = egui::WidgetText::from("Sidebar")
+                        .into_galley(ui, None, f32::INFINITY, egui::TextStyle::Button)
+                        .size()
+                        .x;
+                    let chrome = std::mem::take(&mut viewer.0).show(ui, &dock, &style);
+                    out = Some((rects, text, chrome.close, chrome.menus.len()));
+                },
             );
-            assert!(
-                (b.left() - a.right() - TAB_SPACING).abs() < 0.5,
-                "{a:?} {b:?}"
-            );
-        });
-        output.textures_delta.clear();
+            output.textures_delta.clear();
+            out.unwrap()
+        };
+        let (rects, text, close, menus) = frame(vec![]);
+        let [a, b] = rects[..] else {
+            panic!("two tabs: {rects:?}");
+        };
+        assert!(
+            (a.width() - (text + 2.0 * TAB_TEXT_PAD)).abs() < 0.5,
+            "{a:?}"
+        );
+        assert!(
+            (b.left() - a.right() - TAB_SPACING).abs() < 0.5,
+            "{a:?} {b:?}"
+        );
+        assert_eq!((close, menus), (None, 1));
+        let cross = egui::pos2(b.right() + TAB_SPACING / 2.0 - 1.0, b.center().y);
+        let press = |pressed| egui::Event::PointerButton {
+            pos: cross,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        frame(vec![egui::Event::PointerMoved(cross)]);
+        frame(vec![press(true)]);
+        assert_eq!(frame(vec![press(false)]).2, Some(Pane::Envoy));
     }
 
     /// Gives each leaf the rect DockArea would, as if the layout was drawn `window` wide.

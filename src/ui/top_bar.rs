@@ -8,7 +8,7 @@ use eframe::egui::{
 };
 
 use crate::attention::needs::{NeedsSummary, NeedsTarget};
-use crate::quota::{Quotas, Severity};
+use crate::quota::{Quotas, Severity, format_percent};
 use crate::ui::kit::{self, Face, Kind};
 use crate::ui::tokens::{self, Tone, Weight, height, radius, space, ty};
 use crate::ui::{icons, needs_pill};
@@ -17,7 +17,7 @@ use crate::ui::{icons, needs_pill};
 #[derive(Debug, Clone, PartialEq)]
 pub struct Meter {
     pub name: String,
-    pub percent: f32,
+    pub percent: f64,
     pub severity: Severity,
     pub hover: String,
 }
@@ -39,7 +39,6 @@ pub struct Hints {
     pub back: String,
     pub forward: String,
     pub views: String,
-    pub search: String,
     pub whip: String,
     pub settings: String,
     pub king: String,
@@ -54,8 +53,6 @@ pub struct TopBar {
     pub files: bool,
     pub meters: Vec<Meter>,
     pub bell: Bell,
-    /// The King's chat is shown.
-    pub king_open: bool,
     pub hints: Hints,
 }
 
@@ -79,9 +76,19 @@ pub enum TopBarAction {
 const SEARCH_WIDTH: f32 = 360.0;
 /// Narrower than this, the search field becomes an icon button.
 const SEARCH_MIN_WIDTH: f32 = 160.0;
-/// Room kept for the needs-you pill when deciding whether the meters fit.
+/// The needs-you pill's width before it was first drawn, for whether the meters fit.
 const NEEDS_ROOM: f32 = 170.0;
 const SEARCH_PLACEHOLDER: &str = "Search dwarves, files and commands";
+const SEARCH_HINT: &str = "Search dwarves, files and commands (⌘K or /)";
+
+/// The bar's panel, above everything else in the window.
+pub fn panel() -> egui::Panel {
+    egui::Panel::top("top_bar")
+        .exact_size(height::TOP_BAR)
+        .resizable(false)
+        .show_separator_line(false)
+        .frame(egui::Frame::NONE)
+}
 
 /// Draws the bar over the whole of `ui`'s rect, with the needs-you pill for `needs`.
 pub fn top_bar(ui: &mut Ui, bar: &TopBar, needs: &NeedsSummary) -> Option<TopBarAction> {
@@ -102,13 +109,14 @@ pub fn top_bar(ui: &mut Ui, bar: &TopBar, needs: &NeedsSummary) -> Option<TopBar
         left.min_rect().right() + space::LG..=right.min_rect().left() - space::LG,
         inner.y_range(),
     );
-    if search(ui, gap, &bar.hints.search) {
+    if search(ui, gap) {
         action = Some(TopBarAction::Search);
     }
     action
 }
 
-fn cluster(ui: &mut Ui, rect: Rect, layout: Layout) -> Ui {
+/// A row of the bar's items over `rect`, as both bars lay them out.
+pub(crate) fn cluster(ui: &mut Ui, rect: Rect, layout: Layout) -> Ui {
     let mut child = ui.new_child(UiBuilder::new().max_rect(rect).layout(layout));
     child.spacing_mut().item_spacing.x = space::XS;
     child
@@ -121,7 +129,7 @@ fn leading(ui: &mut Ui, bar: &TopBar, action: &mut Option<TopBarAction>) {
     kit::avatar(ui, Face::Icon(icons::CROWN), Tone::Warning, 26.0);
     kit::text_line(
         ui,
-        "Stronghold",
+        crate::APP_NAME,
         ty::LABEL.weight(Weight::Semibold),
         t.p.text,
     );
@@ -198,16 +206,21 @@ fn trailing(
         .show(ui)
         .on_hover_text("Broadcast to coordinators");
     set(broadcast.clicked(), TopBarAction::Broadcast);
-    let meters_w: f32 = bar
+    let meters: Vec<_> = bar
         .meters
         .iter()
-        .map(|m| meter_width(ui, m) + space::MD + space::XS)
+        .map(|m| (m, MeterText::new(ui, m)))
+        .collect();
+    let meters_w: f32 = meters
+        .iter()
+        .map(|(_, text)| text.width() + space::MD + space::XS)
         .sum();
-    let room = ui.min_rect().left() - left_end - NEEDS_ROOM - SEARCH_MIN_WIDTH;
+    let pill = needs_pill::anchor(ui.ctx()).map_or(NEEDS_ROOM, |r| r.width());
+    let room = ui.min_rect().left() - left_end - space::LG - pill - SEARCH_MIN_WIDTH;
     if meters_w <= room {
-        for m in bar.meters.iter().rev() {
+        for (m, text) in meters.into_iter().rev() {
             ui.add_space(space::MD);
-            meter(ui, m);
+            meter(ui, m, text);
         }
     }
     ui.add_space(space::LG);
@@ -237,54 +250,61 @@ fn bell(ui: &mut Ui, bell: &Bell) -> Response {
 
 const METER_BAR: f32 = 32.0;
 
-fn meter_galleys(ui: &Ui, m: &Meter) -> (Arc<egui::Galley>, Arc<egui::Galley>, Tone) {
-    let t = tokens::of(ui);
-    let tone = match m.severity {
-        Severity::Normal => Tone::Accent,
-        Severity::Warn => Tone::Warning,
-        Severity::Critical => Tone::Danger,
-    };
-    let name = kit::galley(ui, &m.name, ty::SMALL.weight(Weight::Medium), t.p.text);
-    let percent = kit::galley(
-        ui,
-        &format!("{:.0}%", m.percent.clamp(0.0, 999.0)),
-        ty::SMALL.weight(Weight::Medium),
-        if m.severity == Severity::Normal {
+/// A meter's laid-out name and percentage, measured before it is placed.
+struct MeterText {
+    name: Arc<egui::Galley>,
+    percent: Arc<egui::Galley>,
+    tone: Tone,
+}
+
+impl MeterText {
+    fn new(ui: &Ui, m: &Meter) -> Self {
+        let t = tokens::of(ui);
+        let tone = match m.severity {
+            Severity::Normal => Tone::Accent,
+            Severity::Warn => Tone::Warning,
+            Severity::Critical => Tone::Danger,
+        };
+        let font = ty::SMALL.weight(Weight::Medium);
+        let percent_color = if m.severity == Severity::Normal {
             t.p.text_tertiary
         } else {
             t.tone_text(tone)
-        },
-    );
-    (name, percent, tone)
+        };
+        MeterText {
+            name: kit::galley(ui, &m.name, font, t.p.text),
+            percent: kit::galley(ui, &format_percent(m.percent), font, percent_color),
+            tone,
+        }
+    }
+
+    fn width(&self) -> f32 {
+        self.name.size().x + space::SM + METER_BAR + space::SM + self.percent.size().x
+    }
 }
 
-fn meter_width(ui: &Ui, m: &Meter) -> f32 {
-    let (name, percent, _) = meter_galleys(ui, m);
-    name.size().x + space::SM + METER_BAR + space::SM + percent.size().x
-}
-
-fn meter(ui: &mut Ui, m: &Meter) -> Response {
+fn meter(ui: &mut Ui, m: &Meter, text: MeterText) -> Response {
     let t = tokens::of(ui);
-    let (name, percent, tone) = meter_galleys(ui, m);
-    let w = name.size().x + space::SM + METER_BAR + space::SM + percent.size().x;
-    let (rect, response) = ui.allocate_exact_size(vec2(w, 20.0), Sense::hover());
+    let (rect, response) = ui.allocate_exact_size(vec2(text.width(), 20.0), Sense::hover());
     let painter = ui.painter();
     let cy = rect.center().y;
     let track = Rect::from_min_size(
-        pos2(rect.left() + name.size().x + space::SM, cy - 2.0),
+        pos2(rect.left() + text.name.size().x + space::SM, cy - 2.0),
         vec2(METER_BAR, 4.0),
     );
-    painter.galley(pos2(rect.left(), cy - name.size().y / 2.0), name, t.p.text);
+    let name_y = cy - text.name.size().y / 2.0;
+    painter.galley(pos2(rect.left(), name_y), text.name, t.p.text);
     painter.rect_filled(track, 2, t.p.active);
-    let filled = track.width() * (m.percent / 100.0).clamp(0.0, 1.0);
+    let filled = track.width() * (m.percent as f32 / 100.0).clamp(0.0, 1.0);
     painter.rect_filled(
         Rect::from_min_size(track.min, vec2(filled, track.height())),
         2,
-        t.tone(tone),
+        t.tone(text.tone),
     );
+    let percent_y = cy - text.percent.size().y / 2.0;
     painter.galley(
-        pos2(track.right() + space::SM, cy - percent.size().y / 2.0),
-        percent,
+        pos2(track.right() + space::SM, percent_y),
+        text.percent,
         t.p.text,
     );
     response.on_hover_text(&m.hover)
@@ -292,7 +312,7 @@ fn meter(ui: &mut Ui, m: &Meter) -> Response {
 
 /// The field that opens the command palette, centred on the bar when the gap allows; an icon
 /// button when the gap is too narrow. True when clicked.
-fn search(ui: &mut Ui, gap: Rect, hint: &str) -> bool {
+fn search(ui: &mut Ui, gap: Rect) -> bool {
     let w = SEARCH_WIDTH.min(gap.width());
     if w < SEARCH_MIN_WIDTH {
         if gap.width() < height::MD {
@@ -304,7 +324,7 @@ fn search(ui: &mut Ui, gap: Rect, hint: &str) -> bool {
         );
         return ui
             .put(rect, kit::icon_button(icons::SEARCH))
-            .on_hover_text(hint)
+            .on_hover_text(SEARCH_HINT)
             .clicked();
     }
     let t = tokens::of(ui);
@@ -314,7 +334,7 @@ fn search(ui: &mut Ui, gap: Rect, hint: &str) -> bool {
     let response = ui
         .interact(rect, ui.id().with("search_field"), Sense::click())
         .on_hover_cursor(egui::CursorIcon::PointingHand)
-        .on_hover_text(hint);
+        .on_hover_text(SEARCH_HINT);
     let painter = ui.painter();
     painter.rect(
         rect,
@@ -363,8 +383,7 @@ pub fn meters(quotas: &Quotas, now_ms: i64) -> Vec<Meter> {
         .iter()
         .filter_map(|provider| {
             let window = provider.most_constrained()?;
-            let chip = provider.chip(now_ms)?;
-            let mut hover = chip.hover;
+            let mut hover = provider.hover(now_ms);
             if crate::quota::is_stale(window, now_ms) {
                 hover.push_str("\nAwaiting refresh after the reset");
             }
@@ -373,8 +392,8 @@ pub fn meters(quotas: &Quotas, now_ms: i64) -> Vec<Meter> {
             }
             Some(Meter {
                 name: provider.name(),
-                percent: window.used_percent as f32,
-                severity: chip.severity,
+                percent: window.used_percent,
+                severity: Severity::from_percent(window.used_percent),
                 hover,
             })
         })

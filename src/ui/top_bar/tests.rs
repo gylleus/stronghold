@@ -3,7 +3,7 @@ use crate::attention::needs::{Group, NeedsItem, NeedsKind};
 use crate::model::NodeId;
 use crate::orca::{ProviderRateLimit, RateWindow};
 use crate::quota::ProviderQuota;
-use crate::ui::test_util::{click_label, text_center};
+use crate::ui::test_util::{after_clicks, click_label, text_center};
 
 fn fixture() -> TopBar {
     TopBar {
@@ -67,13 +67,10 @@ fn draw(width: f32, bar: &TopBar) -> impl FnMut(&mut Ui) -> Option<TopBarAction>
 }
 
 fn frame(width: f32, bar: &TopBar) -> egui::FullOutput {
-    let ctx = egui::Context::default();
     let mut draw = draw(width, bar);
-    let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+    after_clicks(&[], |ui| {
         draw(ui);
-    });
-    output.textures_delta.clear();
-    output
+    })
 }
 
 #[test]

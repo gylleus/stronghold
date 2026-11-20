@@ -259,14 +259,9 @@ fn summary(f: &Fixtures, snapshot: &ClanSnapshot) -> NeedsSummary {
 
 /// The app's top bar, with the pill in its needs-you slot.
 fn top_bar(ui: &mut egui::Ui, summary: &NeedsSummary) {
-    egui::Panel::top("top_bar")
-        .exact_size(ui::tokens::height::TOP_BAR)
-        .resizable(false)
-        .show_separator_line(false)
-        .frame(egui::Frame::NONE)
-        .show(ui, |ui| {
-            ui::top_bar::top_bar(ui, &ui::top_bar::TopBar::default(), summary);
-        });
+    ui::top_bar::panel().show(ui, |ui| {
+        ui::top_bar::top_bar(ui, &ui::top_bar::TopBar::default(), summary);
+    });
 }
 
 fn shoot(gpu: &headless::Gpu, out: &str, shot: &str, width: u32, dark: bool) {

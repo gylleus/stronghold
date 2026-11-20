@@ -1,5 +1,6 @@
 use super::*;
-use crate::ui::test_util::{click_label, text_center};
+use crate::ui::test_util::{after_clicks, click_label, text_center};
+use eframe::egui::UiBuilder;
 
 fn fixture() -> StatusBar {
     StatusBar {
@@ -51,13 +52,11 @@ fn menu_items_hand_back_their_responses() {
 
 #[test]
 fn left_items_read_left_and_chores_right() {
-    let ctx = egui::Context::default();
     let bar = fixture();
     let mut draw = draw(&bar);
-    let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+    let output = after_clicks(&[], |ui| {
         draw(ui);
     });
-    output.textures_delta.clear();
     let x = |label: &str| text_center(&output, label).expect(label).x;
     assert!(x("6 working") < x("4 idle"));
     assert!(x("4 idle") < x("Updated 5s ago"));

@@ -183,7 +183,7 @@ pub struct StrongholdApp {
     control: control::AppControl,
     /// "Close session" confirmation dialog and the log of closes.
     close: ui::close::CloseDialog,
-    /// Worktree count in the top bar, the cleanup panel and its hammer.
+    /// Worktree count in the status bar, the cleanup panel and its hammer.
     worktrees: ui::worktrees::WorktreePanel,
     wrap_up: wrap_up::WrapUp,
     automations: ui::automations::AutomationsPanel,
@@ -1653,18 +1653,8 @@ impl eframe::App for StrongholdApp {
             self.search_palette(ui.ctx());
             self.keyboard(ui.ctx());
         }
-        let top_bar = egui::Panel::top("top_bar")
-            .exact_size(ui::tokens::height::TOP_BAR)
-            .resizable(false)
-            .show_separator_line(false)
-            .frame(egui::Frame::NONE)
-            .show(ui, |ui| self.top_bar(ui, now_ms));
-        egui::Panel::bottom("status_bar")
-            .exact_size(ui::status_bar::HEIGHT)
-            .resizable(false)
-            .show_separator_line(false)
-            .frame(egui::Frame::NONE)
-            .show(ui, |ui| self.status_bar(ui, now_ms));
+        let top_bar = ui::top_bar::panel().show(ui, |ui| self.top_bar(ui, now_ms));
+        ui::status_bar::panel().show(ui, |ui| self.status_bar(ui, now_ms));
         let toast_top = self
             .notification_permission_banner(ui)
             .unwrap_or(top_bar.response.rect.bottom());

@@ -1,4 +1,4 @@
-//! Orca worktrees in the top bar: how many there are and how much disk they take, and the
+//! Orca worktrees in the status bar: how many there are and how much disk they take, and the
 //! cleanup side panel (evaluate → plan → confirm → clean up). While it runs, a dwarf with a sledge breaks the
 //! removed worktrees' heaps in the farm ([`crate::ui::farm::rubble`]), or works at
 //! the bottom of the window in the other views.
@@ -10,7 +10,7 @@
 mod wrap_up;
 
 use std::collections::{BTreeSet, HashMap};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
@@ -81,7 +81,7 @@ pub struct WorktreePanel {
     stage: Option<Stage>,
     /// Visibility is independent of the background job and the review selection.
     open: bool,
-    /// The last cleanup's summary, for the top-bar menu.
+    /// The last cleanup's summary, for the status bar's menu.
     last_summary: Option<String>,
     /// A cleanup started elsewhere (the MCP tool), from the marker file.
     external: Option<SweepMarker>,
@@ -568,7 +568,7 @@ impl WorktreePanel {
         let total_bytes: Option<u64> = (!self.sizes.by_path.is_empty()).then(|| {
             linked(worktrees)
                 .iter()
-                .filter_map(|w| self.sizes.by_path.get(&PathBuf::from(&w.path)))
+                .filter_map(|w| self.sizes.by_path.get(Path::new(&w.path)))
                 .sum()
         });
         let mut title = format!(
@@ -1100,12 +1100,12 @@ fn draw_chips(painter: &egui::Painter, tip: egui::Pos2, life: f32) {
     }
 }
 
-/// macOS "Reduce motion" (System Settings → Accessibility → Display).
 /// Linked worktrees: Orca's, not main checkouts.
 fn linked(worktrees: &[Worktree]) -> Vec<&Worktree> {
     worktrees.iter().filter(|w| !w.is_main_worktree).collect()
 }
 
+/// macOS "Reduce motion" (System Settings → Accessibility → Display).
 fn system_reduces_motion() -> bool {
     std::process::Command::new("defaults")
         .args(["read", "com.apple.universalaccess", "reduceMotion"])

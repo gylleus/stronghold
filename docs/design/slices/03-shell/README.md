@@ -46,10 +46,11 @@ and King pane contents belong to other slices and appear as they are on `main` t
   - underline tabs on the pane surface, text / text_secondary / text_tertiary;
   - one `border_subtle` hairline under the tab bar and between panes, with no frames or
     rounding around panes and no tab-bar scrollbar.
-  - `ui::dock::TabChrome` paints the parts egui_dock can't style: the 2 pt accent underline
-    under each group's front tab, the close cross (only while a closeable tab is hovered,
-    with egui_dock's own close buttons off), and each group's `···` glyph.
-  - The `···` button is egui_dock's add button. Its popup is the front pane's menu: Hold:
+  - `ui::dock::TabChrome` adds what egui_dock can't style, after the dock is drawn: the 2 pt
+    accent underline under each group's front tab, a close cross in the gap after a hovered
+    closeable tab (egui_dock's own close buttons stay off, so tabs space evenly), and a
+    `···` icon button in room kept at the tab bar's right end.
+  - The `···` button opens the front pane's menu: Hold:
     Fit hold, Toggle resting area, Refresh. Clan: New dwarf…, Clear filters, Open
     Graveyard. King: Status report, Orca automations, Open Chronicle. A dwarf's
     conversation: Open in Orca, Close. Envoy: Start / Stop Envoy. Every pane: Pop out to

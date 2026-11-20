@@ -1,5 +1,4 @@
-//! The status bar's update item is independent of the review counts and exposes no
-//! control/MCP action.
+//! The status bar's update item and its menu; no control/MCP action.
 use crate::update::{self, Event, Snapshot, Worker};
 use eframe::egui;
 
@@ -20,7 +19,7 @@ pub fn label(state: &Snapshot, installing: bool, error: Option<&str>) -> Option<
     }
 }
 
-/// Shared by the popover and the scratch screenshot example.
+/// Shared by the menu and the scratch screenshot example.
 pub fn details(
     ui: &mut egui::Ui,
     state: &Snapshot,

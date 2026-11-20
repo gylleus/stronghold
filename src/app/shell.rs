@@ -34,11 +34,10 @@ impl StrongholdApp {
             TopBarAction::Whip => ActionId::WhipSettings,
             TopBarAction::Notifications => ActionId::ToggleNotifications,
             TopBarAction::Settings => ActionId::Settings,
-            TopBarAction::King if self.shows_chat() => {
+            TopBarAction::King => {
                 self.toggle_chat();
                 return;
             }
-            TopBarAction::King => ActionId::OpenChat,
             TopBarAction::Search => {
                 self.search.open();
                 self.load_quick_commands(&ctx);
@@ -79,7 +78,6 @@ impl StrongholdApp {
                 quiet: self.whip_window.notifications().quiet,
                 open: self.panes.is_visible(Pane::Notifications),
             },
-            king_open: self.shows_chat(),
             hints: Hints {
                 back: format!(
                     "Back to the previous selection — {}",
@@ -91,7 +89,6 @@ impl StrongholdApp {
                     key(KeyCommand::ShowHold),
                     key(KeyCommand::ShowFiles)
                 ),
-                search: "Search dwarves, files and commands (⌘K or /)".into(),
                 whip: format!(
                     "Whip settings (now {})",
                     WhipMode::of(whip.enabled, whip.dry_run).label()
@@ -108,7 +105,7 @@ impl StrongholdApp {
         }
     }
 
-    /// The status bar; its menus are the ones the old top bar opened.
+    /// The status bar, with each item's menu.
     pub(super) fn status_bar(&mut self, ui: &mut egui::Ui, now_ms: i64) {
         let bar = self.status_bar_model(now_ms);
         let out = ui::status_bar::status_bar(ui, &bar);
@@ -131,11 +128,12 @@ impl StrongholdApp {
     }
 
     fn status_bar_model(&self, now_ms: i64) -> StatusBar {
-        let count = |state: NodeState| {
-            self.snapshot
-                .as_ref()
-                .map_or(0, |s| s.agent_nodes().filter(|n| n.state == state).count())
-        };
+        let counts = self
+            .snapshot
+            .as_ref()
+            .map(ui::sidebar::state_counts)
+            .unwrap_or_default();
+        let count = |state: NodeState| counts.get(&state).copied().unwrap_or(0);
         let mut hover: Vec<String> = ui::clan_view::ALL_STATES
             .iter()
             .map(|state| format!("{} {}", count(*state), ui::clan_view::state_label(*state)))
