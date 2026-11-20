@@ -387,6 +387,7 @@ impl Session {
         let auto_reply_facts = settings.auto_reply_facts;
         let ruling = settings.ruling;
         let fact_finders = settings.fact_finders;
+        let slack_write = settings.sources.slack.write;
         let mut settings = settings.clone();
         let mut restricted = false;
         let mut tools = Vec::new();
@@ -413,6 +414,7 @@ impl Session {
         settings.auto_reply_facts &= auto_reply_facts;
         settings.ruling &= ruling;
         settings.fact_finders &= fact_finders;
+        settings.sources.slack.write &= slack_write;
         let mut session = Self {
             load_failed: error.is_some(),
             path,
@@ -474,9 +476,11 @@ impl Session {
         // The recheck is scheduled outside the Envoy session.
         self.settings.ask_recheck = settings.ask_recheck;
         self.settings.ask_recheck_hour = settings.ask_recheck_hour;
+        self.settings.sources = settings.sources.clone();
         if let Err(e) = self.save() {
             self.settings = old;
             self.settings.dry_run |= settings.dry_run;
+            self.settings.sources.slack.write &= settings.sources.slack.write;
             return Err(e);
         }
         Ok(())
@@ -1175,6 +1179,44 @@ mod tests {
         assert!(!Session::load(path, &disabled).settings().auto_agent_facts);
         session.apply_policies(&settings).unwrap();
         assert!(session.settings().auto_agent_facts);
+    }
+
+    #[test]
+    fn slack_write_off_applies_live_and_neither_recovery_nor_a_failed_save_restores_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("session.json");
+        saved(&path);
+        let on = EnvoySettings::default();
+        let off = EnvoySettings {
+            sources: crate::envoy::settings::Sources {
+                slack: crate::envoy::settings::SlackSource { write: false },
+                ..Default::default()
+            },
+            ..on.clone()
+        };
+        let write = |session: &Session| session.settings().sources.slack.write;
+        assert!(
+            !write(&Session::load(path.clone(), &off)),
+            "settings.json wins"
+        );
+        assert!(
+            !write(&Session::load(path.clone(), &on)),
+            "recovery can't turn write back on"
+        );
+        saved(&path);
+        let mut session = Session::load(path.clone(), &on);
+        assert!(write(&session));
+        session.apply_policies(&off).unwrap();
+        assert!(!write(&session));
+        assert!(
+            !write(&Session::load(path.clone(), &on)),
+            "a persisted write-off beats a stale settings.json"
+        );
+        session.apply_policies(&on).unwrap();
+        assert!(write(&session));
+        std::fs::create_dir(path.with_extension("tmp")).unwrap();
+        assert!(session.apply_policies(&off).is_err());
+        assert!(!write(&session), "a failed save still turns write off");
     }
 
     #[test]

@@ -202,6 +202,7 @@ fn fake_request(mut stream: TcpStream, base: &str, state: &Mutex<FakeState>) {
             let form: HashMap<_, _> = url::form_urlencoded::parse(&body).into_owned().collect();
             assert_eq!(form["client_id"], "fake-client");
             assert_eq!(form["resource"], resource);
+            assert!(!form.contains_key("client_secret"));
             if form["grant_type"] == "authorization_code" {
                 assert_eq!(form["redirect_uri"], state.redirect);
                 assert_eq!(form["code"], "fake-code");
@@ -238,6 +239,10 @@ fn fake_request(mut stream: TcpStream, base: &str, state: &Mutex<FakeState>) {
             }
         }
         ("POST", "/revoke") => {
+            let form: HashMap<_, _> = url::form_urlencoded::parse(&body).into_owned().collect();
+            assert_eq!(form["client_id"], "fake-client");
+            assert!(form["token"].starts_with("refresh-"));
+            assert_eq!(form["token_type_hint"], "refresh_token");
             state.revokes += 1;
             serde_json::json!({})
         }
@@ -627,6 +632,7 @@ fn callback_rejects_unsolicited_input_and_bounds_waiting() {
             listener,
             "expected",
             "https://issuer.example/",
+            "/callback",
             Duration::from_secs(2),
         )
     });
@@ -657,6 +663,7 @@ fn callback_rejects_unsolicited_input_and_bounds_waiting() {
             listener,
             "s",
             "https://issuer.example/",
+            "/callback",
             Duration::from_millis(40)
         ),
         Err(Error::Callback)
@@ -827,6 +834,7 @@ fn callback_accepts_large_browser_headers_without_growing_the_request_line() {
             listener,
             "expected",
             "https://issuer.example/",
+            "/callback",
             Duration::from_secs(2),
         )
     });

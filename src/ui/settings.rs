@@ -7,6 +7,7 @@
 pub mod art;
 pub mod envoy;
 pub mod general;
+pub mod gmail;
 pub mod inspector;
 pub mod keyboard;
 pub mod king;
@@ -151,6 +152,7 @@ pub struct SettingsPane {
     bindings: crate::ui::keys::bindings::Bindings,
     notify_draft: NotifySettings,
     envoy_draft: envoy::EnvoyDraft,
+    gmail: gmail::Gmail,
     lorekeeper_draft: lorekeeper::Draft,
     pub run_lorekeeper: bool,
     pub lorekeeper_busy: bool,
@@ -204,6 +206,7 @@ impl SettingsPane {
                 .unwrap_or_default(),
             notify_draft: applied.notifications.clone(),
             envoy_draft: envoy::EnvoyDraft::new(&applied.envoy),
+            gmail: gmail::Gmail::default(),
             lorekeeper_draft: lorekeeper::Draft::new(&applied.lorekeeper),
             run_lorekeeper: false,
             lorekeeper_busy: false,

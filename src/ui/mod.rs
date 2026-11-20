@@ -28,6 +28,7 @@ pub mod history;
 pub mod icons;
 pub mod keys;
 pub mod king;
+pub mod kit;
 pub mod ledger;
 pub mod linear;
 pub mod message_list;

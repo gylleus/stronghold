@@ -1,100 +1,25 @@
-#![allow(dead_code)]
-//! The component set: every pane builds from these instead of styling stock widgets one-off.
-//! Prototype of what `src/ui/kit.rs` would hold.
+//! The component kit: panes build from these instead of styling stock widgets one-off.
+//! Every component reads its colours from [`tokens::of`] and resolves its fonts, so it also
+//! draws on a bare test context.
 
-use super::tokens::{Font, Tokens, Tone, Weight, height, icon_family, mix, radius, space, ty};
+use std::sync::Arc;
+
 use eframe::egui::{
     self, Align2, Color32, CornerRadius, FontId, Margin, Pos2, Rect, Response, Sense, Stroke,
     StrokeKind, Ui, Vec2, pos2, text::LayoutJob, vec2,
 };
-use std::sync::Arc;
 
-pub mod icon {
-    //! Phosphor glyphs used by the mockups.
-    pub const GEAR: char = '\u{e272}';
-    pub const SEARCH: char = '\u{e30c}';
-    pub const BELL: char = '\u{e0d0}';
-    pub const MEGAPHONE: char = '\u{e642}';
-    pub const LIGHTNING: char = '\u{e2de}';
-    pub const CHAT: char = '\u{e16c}';
-    pub const CARET_DOWN: char = '\u{e136}';
-    pub const CARET_RIGHT: char = '\u{e13a}';
-    pub const DOTS: char = '\u{e1fe}';
-    pub const PLUS: char = '\u{e3d4}';
-    pub const CHECK: char = '\u{e182}';
-    pub const X: char = '\u{e4f6}';
-    pub const SIDEBAR: char = '\u{ec24}';
-    pub const TERMINAL: char = '\u{eae8}';
-    pub const CROWN: char = '\u{e614}';
-    pub const FOLDER: char = '\u{e25a}';
-    pub const BRANCH: char = '\u{e278}';
-    pub const PULL_REQUEST: char = '\u{e282}';
-    pub const CLOCK: char = '\u{e19a}';
-    pub const ARROW_UP: char = '\u{e08e}';
-    pub const SEND: char = '\u{e398}';
-    pub const MIC: char = '\u{e326}';
-    pub const COPY: char = '\u{e1ca}';
-    pub const REFRESH: char = '\u{e036}';
-    pub const SPARKLE: char = '\u{e6a2}';
-    pub const WARNING_CIRCLE: char = '\u{e4e2}';
-    pub const WARNING: char = '\u{e4e0}';
-    pub const QUESTION: char = '\u{e3e8}';
-    pub const FUNNEL: char = '\u{e266}';
-    pub const COMMAND: char = '\u{e1c4}';
-    pub const KEYBOARD: char = '\u{e2d8}';
-    pub const MOON: char = '\u{e330}';
-    pub const PALETTE: char = '\u{e6c8}';
-    pub const SPEAKER: char = '\u{e44a}';
-    pub const ROBOT: char = '\u{e762}';
-    pub const HARD_HAT: char = '\u{ed46}';
-    pub const TREE: char = '\u{e67c}';
-    pub const ENVELOPE: char = '\u{e218}';
-    pub const TRAY: char = '\u{e4aa}';
-    pub const ARCHIVE: char = '\u{e00c}';
-    pub const GHOST: char = '\u{e62a}';
-    pub const CHECK_CIRCLE: char = '\u{e184}';
-    pub const X_CIRCLE: char = '\u{e4f8}';
-    pub const INFO: char = '\u{e2ce}';
-    pub const SPINNER: char = '\u{eb44}';
-    pub const HOURGLASS: char = '\u{e2b8}';
-    pub const OPEN_OUT: char = '\u{e5de}';
-    pub const PLAY: char = '\u{e3d0}';
-    pub const STOP: char = '\u{e46c}';
-    pub const ARROW_LEFT: char = '\u{e058}';
-    pub const ARROW_RIGHT: char = '\u{e06c}';
-    pub const GRID: char = '\u{e464}';
-    pub const HAMMER: char = '\u{e80e}';
-    pub const COINS: char = '\u{e78e}';
-    pub const SHIELD: char = '\u{e40c}';
-    pub const KEY: char = '\u{e2d6}';
-    pub const USER: char = '\u{e4c4}';
-    pub const FILES: char = '\u{e710}';
-    pub const FILE_TEXT: char = '\u{e23a}';
-    pub const PENCIL: char = '\u{e3b4}';
-    pub const TRASH: char = '\u{e4a6}';
-    pub const CLIPBOARD: char = '\u{e198}';
-    pub const PIN: char = '\u{e3e2}';
-    pub const SLIDERS: char = '\u{e434}';
-    pub const GAUGE: char = '\u{e628}';
-    pub const PULSE: char = '\u{e000}';
-    pub const FLAG: char = '\u{e244}';
-    pub const RETURN: char = '\u{e018}';
-    pub const LOCK: char = '\u{e308}';
-    pub const BRAIN: char = '\u{e74e}';
-    pub const PLUG: char = '\u{e946}';
-    pub const USERS: char = '\u{e68e}';
-    pub const SCROLL: char = '\u{eb7a}';
-    pub const WAVE: char = '\u{e580}';
-}
+use super::icons;
+use super::tokens::{self, Font, Tone, Weight, height, mix, radius, space, ty};
 
 // ---------------------------------------------------------------------------------------------
 // Text
 
-pub fn job(text: &str, f: Font, color: Color32, wrap: f32) -> LayoutJob {
+pub fn job(ctx: &egui::Context, text: &str, f: Font, color: Color32, wrap: f32) -> LayoutJob {
     let mut job = LayoutJob::single_section(
         text.to_owned(),
         egui::TextFormat {
-            font_id: f.id(),
+            font_id: f.resolve(ctx),
             extra_letter_spacing: f.tracking,
             line_height: f.line_height,
             color,
@@ -106,28 +31,28 @@ pub fn job(text: &str, f: Font, color: Color32, wrap: f32) -> LayoutJob {
 }
 
 pub fn galley(ui: &Ui, text: &str, f: Font, color: Color32) -> Arc<egui::Galley> {
-    ui.painter().layout_job(job(text, f, color, f32::INFINITY))
+    ui.painter()
+        .layout_job(job(ui.ctx(), text, f, color, f32::INFINITY))
 }
 
 /// Wrapping text in the flow.
 pub fn text(ui: &mut Ui, s: &str, f: Font, color: Color32) -> Response {
-    let j = job(s, f, color, ui.available_width());
+    let j = job(ui.ctx(), s, f, color, ui.available_width());
     ui.add(egui::Label::new(j).wrap())
 }
 
-/// Text that never wraps; truncated with … when `max` is set.
+/// One line, truncated with … when it doesn't fit.
 pub fn text_line(ui: &mut Ui, s: &str, f: Font, color: Color32) -> Response {
-    let mut j = job(s, f, color, ui.available_width());
-    j.wrap.max_rows = 1;
-    j.wrap.break_anywhere = true;
+    let j = job(ui.ctx(), s, f, color, ui.available_width());
     ui.add(egui::Label::new(j).truncate())
 }
 
-pub fn caption(ui: &mut Ui, s: &str, t: &Tokens) -> Response {
+pub fn caption(ui: &mut Ui, s: &str) -> Response {
+    let t = tokens::of(ui);
     text_line(ui, &s.to_uppercase(), ty::CAPTION, t.p.text_tertiary)
 }
 
-/// A span of rich text: plain, emphasized, code or link.
+/// A span of rich text: plain, emphasized, dimmed, code or link.
 pub enum Span<'a> {
     T(&'a str),
     B(&'a str),
@@ -136,10 +61,11 @@ pub enum Span<'a> {
     Dim(&'a str),
 }
 
-pub fn rich(ui: &mut Ui, t: &Tokens, f: Font, spans: &[Span]) -> Response {
+pub fn rich(ui: &mut Ui, f: Font, spans: &[Span]) -> Response {
+    let t = tokens::of(ui);
     let mut j = LayoutJob::default();
     let fmt = |font: Font, color: Color32| egui::TextFormat {
-        font_id: font.id(),
+        font_id: font.resolve(ui.ctx()),
         line_height: f.line_height,
         color,
         ..Default::default()
@@ -151,38 +77,25 @@ pub fn rich(ui: &mut Ui, t: &Tokens, f: Font, spans: &[Span]) -> Response {
             Span::Dim(s) => j.append(s, 0.0, fmt(f, t.p.text_secondary)),
             Span::Link(s) => j.append(s, 0.0, fmt(f.weight(Weight::Medium), t.p.accent_text)),
             Span::Code(s) => {
-                let mut format = fmt(
-                    Font {
-                        size: f.size - 1.5,
-                        ..ty::MONO
-                    },
-                    t.p.text,
-                );
-                format.line_height = f.line_height;
+                let mut format = fmt(ty::MONO.size(f.size - 1.5), t.p.text);
                 format.background = t.p.active;
                 format.expand_bg = 2.0;
                 j.append(&format!("\u{2009}{s}\u{2009}"), 0.0, format)
             }
         }
     }
-    j.wrap.max_width = ui.available_width();
     ui.add(egui::Label::new(j).wrap())
 }
 
 pub fn icon_text(ui: &mut Ui, glyph: char, size: f32, color: Color32) -> Response {
     let (rect, response) = ui.allocate_exact_size(Vec2::splat(size), Sense::hover());
-    paint_icon(ui, rect.center(), glyph, size, color);
+    paint_icon(ui.painter(), rect.center(), glyph, size, color);
     response
 }
 
-pub fn paint_icon(ui: &Ui, center: Pos2, glyph: char, size: f32, color: Color32) {
-    ui.painter().text(
-        center,
-        Align2::CENTER_CENTER,
-        glyph,
-        FontId::new(size, icon_family(false)),
-        color,
-    );
+pub fn paint_icon(painter: &egui::Painter, center: Pos2, glyph: char, size: f32, color: Color32) {
+    let font = FontId::new(size, icons::regular_family(painter.ctx()));
+    painter.text(center, Align2::CENTER_CENTER, glyph, font, color);
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -203,13 +116,13 @@ pub enum Size {
     Lg,
 }
 
-/// A forced interaction state, for the component sheet only.
+/// Mockups and the component sheet only: draws a state without the pointer. Panes use
+/// `ui.add_enabled` and real hover and focus, which draw the same look.
 #[derive(Clone, Copy, PartialEq, Eq, Default)]
 pub enum Force {
     #[default]
     None,
     Hover,
-    Pressed,
     Disabled,
     Focus,
 }
@@ -262,6 +175,7 @@ impl<'a> Button<'a> {
         self.kbd = Some(kbd);
         self
     }
+    /// Mockups and the component sheet only, see [`Force`].
     pub fn force(mut self, force: Force) -> Self {
         self.force = force;
         self
@@ -271,7 +185,8 @@ impl<'a> Button<'a> {
         self
     }
 
-    pub fn show(self, ui: &mut Ui, t: &Tokens) -> Response {
+    pub fn show(self, ui: &mut Ui) -> Response {
+        let t = tokens::of(ui);
         let p = t.p;
         let (h, pad, font, icon_size, r) = match self.size {
             Size::Sm => (
@@ -285,18 +200,13 @@ impl<'a> Button<'a> {
             Size::Lg => (height::LG, space::XL - 2.0, ty::LABEL, 16.0, radius::MD),
         };
         let icon_only = self.label.is_empty() && self.icon.is_some();
-        let disabled = self.force == Force::Disabled;
-        let (fg, fg_hover) = match self.kind {
-            Kind::Primary => (p.on_accent, p.on_accent),
-            Kind::Secondary => (p.text, p.text),
-            Kind::Ghost if icon_only => (p.text_secondary, p.text),
-            Kind::Ghost => (p.text_secondary, p.text),
-            Kind::Danger => (t.tone_text(Tone::Danger), t.tone_text(Tone::Danger)),
-        };
-        let label = (!self.label.is_empty()).then(|| galley(ui, self.label, font, fg));
+        let disabled = self.force == Force::Disabled || !ui.is_enabled();
+        // Painted below in the final (hover or disabled) colour.
+        let label =
+            (!self.label.is_empty()).then(|| galley(ui, self.label, font, Color32::PLACEHOLDER));
         let kbd = self
             .kbd
-            .map(|k| galley(ui, k, ty::MONO_SMALL, p.text_tertiary));
+            .map(|k| galley(ui, k, ty::MONO_SMALL, Color32::PLACEHOLDER));
         let mut w = 0.0;
         if self.icon.is_some() {
             w += icon_size;
@@ -324,7 +234,7 @@ impl<'a> Button<'a> {
             Force::None => response.hovered(),
             _ => false,
         };
-        let pressed = self.force == Force::Pressed || response.is_pointer_button_down_on();
+        let pressed = response.is_pointer_button_down_on();
         let hover = ui.ctx().animate_bool_with_time(response.id, hovered, 0.10);
         let (fill, stroke) = match self.kind {
             Kind::Primary => (
@@ -347,7 +257,11 @@ impl<'a> Button<'a> {
                 if pressed {
                     p.active
                 } else {
-                    mix(p.panel, p.hover, hover).gamma_multiply(if hover > 0.0 { 1.0 } else { 0.0 })
+                    if hover > 0.0 {
+                        mix(p.panel, p.hover, hover)
+                    } else {
+                        Color32::TRANSPARENT
+                    }
                 },
                 Stroke::NONE,
             ),
@@ -360,24 +274,25 @@ impl<'a> Button<'a> {
                 Stroke::NONE,
             ),
         };
-        let painter = ui.painter();
-        let (fill, fg) = if disabled {
-            match self.kind {
-                Kind::Primary => (mix(p.panel, p.accent, 0.35), mix(p.panel, p.on_accent, 0.6)),
-                _ => (fill, p.text_disabled),
+        // `add_enabled(false, ..)` fades the Ui's painter; the kit draws its own disabled look
+        // instead. Assumes one level of disabling.
+        let mut painter = ui.painter().clone();
+        if !ui.is_enabled() && ui.is_visible() {
+            painter.set_opacity(painter.opacity() / ui.visuals().disabled_alpha());
+        }
+        let (fill, fg) = match self.kind {
+            Kind::Primary if disabled => {
+                (mix(p.panel, p.accent, 0.35), mix(p.panel, p.on_accent, 0.6))
             }
-        } else {
-            (fill, mix(fg, fg_hover, hover))
+            _ if disabled => (fill, p.text_disabled),
+            Kind::Primary => (fill, p.on_accent),
+            Kind::Secondary => (fill, p.text),
+            Kind::Ghost => (fill, mix(p.text_secondary, p.text, hover)),
+            Kind::Danger => (fill, t.tone_text(Tone::Danger)),
         };
-        painter.rect(
-            rect,
-            CornerRadius::same(r),
-            fill,
-            stroke,
-            StrokeKind::Inside,
-        );
+        painter.rect(rect, r, fill, stroke, StrokeKind::Inside);
         if self.force == Force::Focus || response.has_focus() {
-            focus_ring(ui, t, rect, r);
+            focus_ring(ui, rect, r);
         }
         let mut x = if icon_only {
             rect.center().x - icon_size / 2.0
@@ -386,7 +301,13 @@ impl<'a> Button<'a> {
         };
         let cy = rect.center().y;
         if let Some(glyph) = self.icon {
-            paint_icon(ui, pos2(x + icon_size / 2.0, cy), glyph, icon_size, fg);
+            paint_icon(
+                &painter,
+                pos2(x + icon_size / 2.0, cy),
+                glyph,
+                icon_size,
+                fg,
+            );
             x += icon_size + space::SM;
         }
         if let Some(g) = label {
@@ -397,7 +318,7 @@ impl<'a> Button<'a> {
         if let Some(glyph) = self.trailing {
             x += space::XS;
             paint_icon(
-                ui,
+                &painter,
                 pos2(x + (icon_size - 2.0) / 2.0, cy),
                 glyph,
                 icon_size - 4.0,
@@ -410,27 +331,26 @@ impl<'a> Button<'a> {
             let kr = Rect::from_min_size(pos2(x, cy - 9.0), vec2(k.size().x + 8.0, 18.0));
             if self.kind == Kind::Primary {
                 // On the accent fill: a translucent chip in the label colour.
-                let g = galley(
-                    ui,
-                    self.kbd.unwrap_or_default(),
-                    ty::MONO_SMALL,
-                    p.on_accent.gamma_multiply(0.85),
-                );
-                painter.rect_filled(
-                    kr,
-                    CornerRadius::same(radius::XS),
-                    p.on_accent.gamma_multiply(0.16),
-                );
-                painter.galley(kr.center() - g.size() / 2.0, g, p.on_accent);
+                painter.rect_filled(kr, radius::XS, p.on_accent.gamma_multiply(0.16));
+                let at = kr.center() - k.size() / 2.0;
+                painter.galley(at, k, p.on_accent.gamma_multiply(0.85));
             } else {
-                kbd_box(ui, t, kr, k);
+                kbd_box(&painter, &t, kr, k);
             }
         }
         response
     }
 }
 
-pub fn focus_ring(ui: &Ui, t: &Tokens, rect: Rect, r: u8) {
+impl egui::Widget for Button<'_> {
+    fn ui(self, ui: &mut Ui) -> Response {
+        self.show(ui)
+    }
+}
+
+/// The accent ring and its soft glow around `rect` (corner radius `r`).
+pub fn focus_ring(ui: &Ui, rect: Rect, r: u8) {
+    let t = tokens::of(ui);
     let painter = ui.painter();
     painter.rect_stroke(
         rect.expand(3.0),
@@ -449,35 +369,45 @@ pub fn focus_ring(ui: &Ui, t: &Tokens, rect: Rect, r: u8) {
 // ---------------------------------------------------------------------------------------------
 // Pills, badges, kbd, avatar, dots
 
-pub fn pill(ui: &mut Ui, t: &Tokens, tone: Tone, dot: bool, s: &str) -> Response {
-    let g = galley(ui, s, ty::SMALL.weight(Weight::Medium), t.tone_text(tone));
+pub fn pill(ui: &mut Ui, tone: Tone, dot: bool, s: &str) -> Response {
+    let t = tokens::of(ui);
+    paint_pill(ui, t.tone_bg(tone), t.tone_text(tone), t.tone(tone), dot, s)
+}
+
+/// [`pill`] for a colour that isn't a [`Tone`], e.g. a node state's.
+pub fn tint_pill(ui: &mut Ui, color: Color32, dot: bool, s: &str) -> Response {
+    let t = tokens::of(ui);
+    paint_pill(ui, t.tint_bg(color), t.tint_text(color), color, dot, s)
+}
+
+fn paint_pill(
+    ui: &mut Ui,
+    fill: Color32,
+    fg: Color32,
+    dot_color: Color32,
+    dot: bool,
+    s: &str,
+) -> Response {
+    let g = galley(ui, s, ty::SMALL.weight(Weight::Medium), fg);
     let dot_w = if dot { 6.0 + space::SM } else { 0.0 };
     let size = vec2(g.size().x + dot_w + 16.0, 20.0);
     let (rect, response) = ui.allocate_exact_size(size, Sense::hover());
     let painter = ui.painter();
-    painter.rect_filled(rect, CornerRadius::same(radius::PILL), t.tone_bg(tone));
+    painter.rect_filled(rect, radius::PILL, fill);
     let mut x = rect.left() + 8.0;
     if dot {
-        painter.circle_filled(pos2(x + 3.0, rect.center().y), 3.0, t.tone(tone));
+        painter.circle_filled(pos2(x + 3.0, rect.center().y), 3.0, dot_color);
         x += dot_w;
     }
-    painter.galley(pos2(x, rect.center().y - g.size().y / 2.0), g, t.p.text);
+    painter.galley(pos2(x, rect.center().y - g.size().y / 2.0), g, fg);
     response
 }
 
-/// The always-visible "needs you" indicator (Orrin Beaconhall's Envoy work owns the rule
-/// behind it). Solid tone when something waits, so it never gets lost among other chips;
-/// Danger when anything is urgent; a muted pill in the same slot when nothing waits.
-pub fn needs_pill(ui: &mut Ui, t: &Tokens, n: usize, urgent: usize) -> Response {
-    let (tone, glyph, label) = match (n, urgent) {
-        (0, _) => (Tone::Neutral, icon::CHECK, "Nothing needs you".to_owned()),
-        (n, 0) => (Tone::Warning, icon::WAVE, format!("{n} need you")),
-        (n, u) => (
-            Tone::Danger,
-            icon::WAVE,
-            format!("{n} need you · {u} urgent"),
-        ),
-    };
+/// The always-visible "needs you" indicator: a solid tone while something waits, so it never
+/// gets lost among other chips; Danger when anything is urgent; muted in the same slot at zero.
+pub fn needs_pill(ui: &mut Ui, n: usize, urgent: usize) -> Response {
+    let t = tokens::of(ui);
+    let (tone, glyph, label) = needs_look(n, urgent);
     let (fill, border, fg) = if n == 0 {
         (t.p.hover, t.p.border, t.p.text_tertiary)
     } else {
@@ -492,13 +422,13 @@ pub fn needs_pill(ui: &mut Ui, t: &Tokens, n: usize, urgent: usize) -> Response 
     let painter = ui.painter();
     painter.rect(
         rect,
-        CornerRadius::same(radius::PILL),
+        radius::PILL,
         fill,
         Stroke::new(1.0, border),
         StrokeKind::Inside,
     );
     paint_icon(
-        ui,
+        ui.painter(),
         pos2(rect.left() + 14.0, rect.center().y),
         glyph,
         14.0,
@@ -512,28 +442,40 @@ pub fn needs_pill(ui: &mut Ui, t: &Tokens, n: usize, urgent: usize) -> Response 
     response
 }
 
-pub fn count_badge(ui: &mut Ui, t: &Tokens, tone: Tone, n: &str) -> Response {
+/// [`needs_pill`]'s tone, glyph and label for `n` waiting items, `urgent` of them urgent.
+fn needs_look(n: usize, urgent: usize) -> (Tone, char, String) {
+    let need = if n == 1 { "needs" } else { "need" };
+    match (n, urgent) {
+        (0, _) => (Tone::Neutral, icons::CHECK, "Nothing needs you".to_owned()),
+        (n, 0) => (Tone::Warning, icons::WAVE, format!("{n} {need} you")),
+        (n, u) => (
+            Tone::Danger,
+            icons::WAVE,
+            format!("{n} {need} you · {u} urgent"),
+        ),
+    }
+}
+
+pub fn count_badge(ui: &mut Ui, tone: Tone, n: &str) -> Response {
+    let t = tokens::of(ui);
     let g = galley(
         ui,
         n,
-        Font {
-            size: 11.0,
-            ..ty::SMALL
-        }
-        .weight(Weight::Semibold),
+        ty::SMALL.size(11.0).weight(Weight::Semibold),
         t.tone_text(tone),
     );
     let size = vec2((g.size().x + 10.0).max(18.0), 18.0);
     let (rect, response) = ui.allocate_exact_size(size, Sense::hover());
     ui.painter()
-        .rect_filled(rect, CornerRadius::same(radius::PILL), t.tone_bg(tone));
+        .rect_filled(rect, radius::PILL, t.tone_bg(tone));
     ui.painter()
         .galley(rect.center() - g.size() / 2.0, g, t.p.text);
     response
 }
 
 /// A solid notification dot/count on top of an icon button.
-pub fn badge_on(ui: &Ui, t: &Tokens, anchor: Rect, tone: Tone, n: Option<&str>) {
+pub fn badge_on(ui: &Ui, anchor: Rect, tone: Tone, n: Option<&str>) {
+    let t = tokens::of(ui);
     let painter = ui.painter();
     match n {
         None => {
@@ -545,12 +487,8 @@ pub fn badge_on(ui: &Ui, t: &Tokens, anchor: Rect, tone: Tone, n: Option<&str>) 
             let g = galley(
                 ui,
                 n,
-                Font {
-                    size: 10.0,
-                    ..ty::SMALL
-                }
-                .weight(Weight::Semibold),
-                Color32::WHITE,
+                ty::SMALL.size(10.0).weight(Weight::Semibold),
+                t.on_tone(tone),
             );
             let w = (g.size().x + 8.0).max(16.0);
             let r = Rect::from_center_size(
@@ -559,37 +497,32 @@ pub fn badge_on(ui: &Ui, t: &Tokens, anchor: Rect, tone: Tone, n: Option<&str>) 
             );
             painter.rect(
                 r,
-                CornerRadius::same(radius::PILL),
+                radius::PILL,
                 t.tone(tone),
                 Stroke::new(2.0, t.p.panel),
                 StrokeKind::Outside,
             );
-            let fg = if tone == Tone::Accent {
-                t.p.on_accent
-            } else {
-                Color32::WHITE
-            };
-            painter.galley(r.center() - g.size() / 2.0, g, fg);
+            painter.galley(r.center() - g.size() / 2.0, g, t.on_tone(tone));
         }
     }
 }
 
-fn kbd_box(ui: &Ui, t: &Tokens, rect: Rect, g: Arc<egui::Galley>) {
-    let painter = ui.painter();
+fn kbd_box(painter: &egui::Painter, t: &tokens::Tokens, rect: Rect, g: Arc<egui::Galley>) {
     painter.rect(
         rect,
-        CornerRadius::same(radius::XS),
+        radius::XS,
         if t.dark { t.p.hover } else { t.p.raised },
-        Stroke::new(1.0, t.p.border),
+        t.border(),
         StrokeKind::Inside,
     );
     painter.galley(rect.center() - g.size() / 2.0, g, t.p.text_tertiary);
 }
 
-pub fn kbd(ui: &mut Ui, t: &Tokens, s: &str) -> Response {
+pub fn kbd(ui: &mut Ui, s: &str) -> Response {
+    let t = tokens::of(ui);
     let g = galley(ui, s, ty::MONO_SMALL, t.p.text_tertiary);
     let (rect, response) = ui.allocate_exact_size(vec2(g.size().x + 10.0, 18.0), Sense::hover());
-    kbd_box(ui, t, rect, g);
+    kbd_box(ui.painter(), &t, rect, g);
     response
 }
 
@@ -598,13 +531,14 @@ pub enum Face<'a> {
     Initials(&'a str),
 }
 
-pub fn avatar(ui: &mut Ui, t: &Tokens, face: Face, tone: Tone, d: f32) -> Response {
+pub fn avatar(ui: &mut Ui, face: Face, tone: Tone, d: f32) -> Response {
     let (rect, response) = ui.allocate_exact_size(Vec2::splat(d), Sense::hover());
-    paint_avatar(ui, t, rect, face, tone);
+    paint_avatar(ui, rect, face, tone);
     response
 }
 
-pub fn paint_avatar(ui: &Ui, t: &Tokens, rect: Rect, face: Face, tone: Tone) {
+fn paint_avatar(ui: &Ui, rect: Rect, face: Face, tone: Tone) {
+    let t = tokens::of(ui);
     let painter = ui.painter();
     let d = rect.width();
     painter.circle_filled(rect.center(), d / 2.0, t.tone_bg(tone));
@@ -614,16 +548,12 @@ pub fn paint_avatar(ui: &Ui, t: &Tokens, rect: Rect, face: Face, tone: Tone) {
         Stroke::new(1.0, mix(t.tone_bg(tone), t.tone(tone), 0.25)),
     );
     match face {
-        Face::Icon(g) => paint_icon(ui, rect.center(), g, d * 0.56, t.tone_text(tone)),
+        Face::Icon(g) => paint_icon(ui.painter(), rect.center(), g, d * 0.56, t.tone_text(tone)),
         Face::Initials(s) => {
             let g = galley(
                 ui,
                 s,
-                Font {
-                    size: (d * 0.4).round(),
-                    ..ty::SMALL
-                }
-                .weight(Weight::Semibold),
+                ty::SMALL.size((d * 0.4).round()).weight(Weight::Semibold),
                 t.tone_text(tone),
             );
             painter.galley(rect.center() - g.size() / 2.0, g, t.p.text);
@@ -631,14 +561,16 @@ pub fn paint_avatar(ui: &Ui, t: &Tokens, rect: Rect, face: Face, tone: Tone) {
     }
 }
 
-pub fn dot(ui: &mut Ui, t: &Tokens, tone: Tone) -> Response {
+pub fn dot(ui: &mut Ui, tone: Tone) -> Response {
+    let t = tokens::of(ui);
     let (rect, response) = ui.allocate_exact_size(vec2(8.0, 8.0), Sense::hover());
     ui.painter().circle_filled(rect.center(), 3.5, t.tone(tone));
     response
 }
 
 /// A working dwarf's dot gets a soft halo.
-pub fn live_dot(ui: &mut Ui, t: &Tokens, tone: Tone) -> Response {
+pub fn live_dot(ui: &mut Ui, tone: Tone) -> Response {
+    let t = tokens::of(ui);
     let (rect, response) = ui.allocate_exact_size(vec2(10.0, 10.0), Sense::hover());
     ui.painter()
         .circle_filled(rect.center(), 5.0, t.tone(tone).gamma_multiply(0.22));
@@ -649,51 +581,51 @@ pub fn live_dot(ui: &mut Ui, t: &Tokens, tone: Tone) -> Response {
 // ---------------------------------------------------------------------------------------------
 // Surfaces
 
-pub fn card_frame(t: &Tokens) -> egui::Frame {
+/// A card: raised surface, hairline border, a whisper of shadow in light mode. Takes the
+/// context so windows can build it before they have a Ui.
+pub fn card_frame(ctx: &egui::Context) -> egui::Frame {
+    let t = tokens::of_ctx(ctx);
     egui::Frame::new()
         .fill(t.p.raised)
-        .stroke(Stroke::new(
-            1.0,
-            if t.dark {
-                t.p.border_subtle
-            } else {
-                t.p.border
-            },
-        ))
-        .corner_radius(CornerRadius::same(radius::LG))
+        .stroke(if t.dark { t.hairline() } else { t.border() })
+        .corner_radius(radius::LG)
         .inner_margin(Margin::same(14))
         .shadow(t.card_shadow())
 }
 
-pub fn popover_frame(t: &Tokens) -> egui::Frame {
+/// Popovers and menus: raised, bordered, a soft drop shadow.
+pub fn popover_frame(ctx: &egui::Context) -> egui::Frame {
+    let t = tokens::of_ctx(ctx);
     egui::Frame::new()
         .fill(t.p.raised)
-        .stroke(Stroke::new(1.0, t.p.border))
-        .corner_radius(CornerRadius::same(radius::LG))
+        .stroke(t.border())
+        .corner_radius(radius::LG)
         .inner_margin(Margin::same(6))
         .shadow(t.popover_shadow())
 }
 
-pub fn callout(ui: &mut Ui, t: &Tokens, tone: Tone, glyph: char, body: impl FnOnce(&mut Ui)) {
+pub fn callout(ui: &mut Ui, tone: Tone, glyph: char, body: impl FnOnce(&mut Ui)) {
+    let t = tokens::of(ui);
     egui::Frame::new()
         .fill(t.tone_bg(tone))
-        .corner_radius(CornerRadius::same(radius::MD))
+        .corner_radius(radius::MD)
         .inner_margin(Margin::symmetric(12, 10))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.horizontal_top(|ui| {
                 ui.spacing_mut().item_spacing.x = space::MD + 2.0;
                 icon_text(ui, glyph, 16.0, t.tone(tone));
-                ui.vertical(|ui| body(ui));
+                ui.vertical(body);
             });
         });
 }
 
-pub fn code_block(ui: &mut Ui, t: &Tokens, lang: Option<&str>, code: &str) {
+pub fn code_block(ui: &mut Ui, lang: Option<&str>, code: &str) {
+    let t = tokens::of(ui);
     egui::Frame::new()
         .fill(t.p.sunken)
-        .stroke(Stroke::new(1.0, t.p.border_subtle))
-        .corner_radius(CornerRadius::same(radius::MD))
+        .stroke(t.hairline())
+        .corner_radius(radius::MD)
         .inner_margin(Margin {
             left: 12,
             right: 10,
@@ -706,7 +638,7 @@ pub fn code_block(ui: &mut Ui, t: &Tokens, lang: Option<&str>, code: &str) {
                 ui.horizontal(|ui| {
                     text_line(ui, lang, ty::SMALL, t.p.text_tertiary);
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        icon_text(ui, icon::COPY, 14.0, t.p.text_tertiary);
+                        icon_text(ui, icons::COPY, 14.0, t.p.text_tertiary);
                     });
                 });
                 ui.add_space(2.0);
@@ -715,7 +647,8 @@ pub fn code_block(ui: &mut Ui, t: &Tokens, lang: Option<&str>, code: &str) {
         });
 }
 
-pub fn hairline(ui: &mut Ui, t: &Tokens) {
+pub fn hairline(ui: &mut Ui) {
+    let t = tokens::of(ui);
     let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 1.0), Sense::hover());
     ui.painter()
         .hline(rect.x_range(), rect.center().y, t.hairline());
@@ -723,15 +656,15 @@ pub fn hairline(ui: &mut Ui, t: &Tokens) {
 
 pub fn section_header(
     ui: &mut Ui,
-    t: &Tokens,
     title: &str,
     count: Option<&str>,
     trailing: impl FnOnce(&mut Ui),
 ) {
+    let t = tokens::of(ui);
     ui.horizontal(|ui| {
         ui.set_height(24.0);
         ui.spacing_mut().item_spacing.x = space::SM;
-        caption(ui, title, t);
+        caption(ui, title);
         if let Some(c) = count {
             text_line(ui, c, ty::CAPTION, t.p.text_disabled);
         }
@@ -744,24 +677,25 @@ pub struct Row<'a> {
     pub title: &'a str,
     pub subtitle: Option<&'a str>,
     pub selected: bool,
+    /// Mockups and the component sheet only: the hover fill without the pointer.
     pub hovered: bool,
     pub height: f32,
 }
 
 pub fn row(
     ui: &mut Ui,
-    t: &Tokens,
     spec: Row,
     leading: impl FnOnce(&mut Ui),
     trailing: impl FnOnce(&mut Ui),
 ) -> Response {
+    let t = tokens::of(ui);
     let (rect, response) =
         ui.allocate_exact_size(vec2(ui.available_width(), spec.height), Sense::click());
     let hover = spec.hovered || response.hovered();
     if spec.selected || hover {
         ui.painter().rect_filled(
             rect,
-            CornerRadius::same(radius::SM),
+            radius::SM,
             if spec.selected { t.p.active } else { t.p.hover },
         );
     }
@@ -808,12 +742,8 @@ pub fn row(
 // Navigation and form controls
 
 /// Underline tabs. Returns the clicked index.
-pub fn tabs(
-    ui: &mut Ui,
-    t: &Tokens,
-    items: &[(&str, Option<&str>)],
-    selected: usize,
-) -> Option<usize> {
+pub fn tabs(ui: &mut Ui, items: &[(&str, Option<&str>)], selected: usize) -> Option<usize> {
+    let t = tokens::of(ui);
     let mut clicked = None;
     // Drawn straight into the caller's left-to-right ui, so the underline lands on its bottom.
     ui.scope(|ui| {
@@ -838,7 +768,7 @@ pub fn tabs(
             if on {
                 ui.painter().rect_filled(
                     Rect::from_min_max(pos2(rect.left(), rect.bottom() - 2.0), rect.right_bottom()),
-                    CornerRadius::same(1),
+                    1,
                     t.p.accent,
                 );
             }
@@ -850,7 +780,8 @@ pub fn tabs(
     clicked
 }
 
-pub fn segmented(ui: &mut Ui, t: &Tokens, items: &[&str], selected: usize) -> Option<usize> {
+pub fn segmented(ui: &mut Ui, items: &[&str], selected: usize) -> Option<usize> {
+    let t = tokens::of(ui);
     let gs: Vec<_> = items
         .iter()
         .enumerate()
@@ -873,7 +804,7 @@ pub fn segmented(ui: &mut Ui, t: &Tokens, items: &[&str], selected: usize) -> Op
     let painter = ui.painter();
     painter.rect_filled(
         rect,
-        CornerRadius::same(radius::MD),
+        radius::MD,
         if t.dark { t.p.sunken } else { t.p.active },
     );
     let mut x = rect.left() + 2.0;
@@ -884,19 +815,12 @@ pub fn segmented(ui: &mut Ui, t: &Tokens, items: &[&str], selected: usize) -> Op
             vec2(seg_w[i], rect.height() - 4.0),
         );
         if i == selected {
-            painter.add(t.card_shadow().as_shape(r, CornerRadius::same(radius::SM)));
+            painter.add(t.card_shadow().as_shape(r, radius::SM));
             painter.rect(
                 r,
-                CornerRadius::same(radius::SM),
+                radius::SM,
                 if t.dark { t.p.active } else { t.p.raised },
-                Stroke::new(
-                    1.0,
-                    if t.dark {
-                        t.p.border
-                    } else {
-                        t.p.border_subtle
-                    },
-                ),
+                if t.dark { t.border() } else { t.hairline() },
                 StrokeKind::Inside,
             );
         }
@@ -913,16 +837,13 @@ pub fn segmented(ui: &mut Ui, t: &Tokens, items: &[&str], selected: usize) -> Op
     clicked
 }
 
-pub fn toggle(ui: &mut Ui, t: &Tokens, on: bool) -> Response {
+pub fn toggle(ui: &mut Ui, on: bool) -> Response {
+    let t = tokens::of(ui);
     let (rect, response) = ui.allocate_exact_size(vec2(32.0, 18.0), Sense::click());
-    let k = ui.ctx().animate_bool_with_time(response.id, on, 0.12);
+    let k = ui.ctx().animate_bool(response.id, on);
     let painter = ui.painter();
     let off = t.p.border_strong;
-    painter.rect_filled(
-        rect,
-        CornerRadius::same(radius::PILL),
-        mix(off, t.p.accent, k),
-    );
+    painter.rect_filled(rect, radius::PILL, mix(off, t.p.accent, k));
     let c = pos2(
         egui::lerp(rect.left() + 9.0..=rect.right() - 9.0, k),
         rect.center().y,
@@ -932,24 +853,25 @@ pub fn toggle(ui: &mut Ui, t: &Tokens, on: bool) -> Response {
     response
 }
 
-pub fn checkbox(ui: &mut Ui, t: &Tokens, on: bool, label: &str) -> Response {
+pub fn checkbox(ui: &mut Ui, on: bool, label: &str) -> Response {
+    let t = tokens::of(ui);
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = space::MD;
         let (rect, response) = ui.allocate_exact_size(vec2(16.0, 16.0), Sense::click());
         let painter = ui.painter();
         if on {
-            painter.rect_filled(rect, CornerRadius::same(radius::XS), t.p.accent);
+            painter.rect_filled(rect, radius::XS, t.p.accent);
             painter.text(
                 rect.center(),
                 Align2::CENTER_CENTER,
-                icon::CHECK,
-                FontId::new(11.0, icon_family(true)),
+                icons::CHECK,
+                FontId::new(11.0, icons::family(ui.ctx())),
                 t.p.on_accent,
             );
         } else {
             painter.rect(
                 rect,
-                CornerRadius::same(radius::XS),
+                radius::XS,
                 t.p.raised,
                 Stroke::new(1.0, t.p.border_strong),
                 StrokeKind::Inside,
@@ -961,7 +883,8 @@ pub fn checkbox(ui: &mut Ui, t: &Tokens, on: bool, label: &str) -> Response {
     .inner
 }
 
-pub fn radio(ui: &mut Ui, t: &Tokens, on: bool) -> Response {
+pub fn radio(ui: &mut Ui, on: bool) -> Response {
+    let t = tokens::of(ui);
     let (rect, response) = ui.allocate_exact_size(vec2(16.0, 16.0), Sense::click());
     let painter = ui.painter();
     if on {
@@ -979,19 +902,13 @@ pub fn radio(ui: &mut Ui, t: &Tokens, on: bool) -> Response {
 }
 
 /// A single-line input as drawn (value or placeholder), optionally focused.
-pub fn field(
-    ui: &mut Ui,
-    t: &Tokens,
-    width: f32,
-    value: &str,
-    placeholder: &str,
-    focused: bool,
-) -> Response {
+pub fn field(ui: &mut Ui, width: f32, value: &str, placeholder: &str, focused: bool) -> Response {
+    let t = tokens::of(ui);
     let (rect, response) = ui.allocate_exact_size(vec2(width, height::LG), Sense::click());
     let painter = ui.painter();
     painter.rect(
         rect,
-        CornerRadius::same(radius::MD),
+        radius::MD,
         if t.dark { t.p.sunken } else { t.p.raised },
         Stroke::new(1.0, if focused { t.p.accent } else { t.p.border }),
         StrokeKind::Inside,
@@ -1024,16 +941,11 @@ pub fn field(
     response
 }
 
-pub fn select(ui: &mut Ui, t: &Tokens, width: f32, value: &str) -> Response {
+pub fn select(ui: &mut Ui, width: f32, value: &str) -> Response {
+    let t = tokens::of(ui);
     let (rect, response) = ui.allocate_exact_size(vec2(width, height::MD), Sense::click());
     let painter = ui.painter();
-    painter.rect(
-        rect,
-        CornerRadius::same(radius::MD),
-        t.p.raised,
-        Stroke::new(1.0, t.p.border),
-        StrokeKind::Inside,
-    );
+    painter.rect(rect, radius::MD, t.p.raised, t.border(), StrokeKind::Inside);
     let g = galley(ui, value, ty::UI, t.p.text);
     painter.galley(
         pos2(rect.left() + 10.0, rect.center().y - g.size().y / 2.0),
@@ -1041,25 +953,26 @@ pub fn select(ui: &mut Ui, t: &Tokens, width: f32, value: &str) -> Response {
         t.p.text,
     );
     paint_icon(
-        ui,
+        ui.painter(),
         pos2(rect.right() - 14.0, rect.center().y),
-        icon::CARET_DOWN,
+        icons::CARET_DOWN,
         13.0,
         t.p.text_tertiary,
     );
     response
 }
 
-pub fn slider(ui: &mut Ui, t: &Tokens, width: f32, k: f32, value: &str) -> Response {
+pub fn slider(ui: &mut Ui, width: f32, k: f32, value: &str) -> Response {
+    let t = tokens::of(ui);
     ui.horizontal(|ui| {
         let (rect, response) = ui.allocate_exact_size(vec2(width, 20.0), Sense::click());
         let painter = ui.painter();
         let track = Rect::from_center_size(rect.center(), vec2(rect.width() - 14.0, 4.0));
-        painter.rect_filled(track, CornerRadius::same(2), t.p.active);
+        painter.rect_filled(track, 2, t.p.active);
         let x = egui::lerp(track.left()..=track.right(), k);
         painter.rect_filled(
             Rect::from_min_max(track.left_top(), pos2(x, track.bottom())),
-            CornerRadius::same(2),
+            2,
             t.p.accent,
         );
         painter.circle_filled(
@@ -1067,15 +980,243 @@ pub fn slider(ui: &mut Ui, t: &Tokens, width: f32, k: f32, value: &str) -> Respo
             8.0,
             Color32::from_black_alpha(36),
         );
-        painter.circle(
-            pos2(x, rect.center().y),
-            7.5,
-            Color32::WHITE,
-            Stroke::new(1.0, t.p.border),
-        );
+        painter.circle(pos2(x, rect.center().y), 7.5, Color32::WHITE, t.border());
         ui.add_space(space::XS);
         text_line(ui, value, ty::UI.weight(Weight::Medium), t.p.text_secondary);
         response
     })
     .inner
+}
+
+// ---------------------------------------------------------------------------------------------
+// Layout
+
+/// Lays `f` out left to right, flush with `rect`'s right edge. A right-to-left layout would
+/// reverse the items, so a sizing pass measures them first.
+pub fn align_right(ui: &mut Ui, rect: Rect, mut f: impl FnMut(&mut Ui)) {
+    let ltr = egui::Layout::left_to_right(egui::Align::Center);
+    let mut probe = ui.new_child(
+        egui::UiBuilder::new()
+            .max_rect(rect)
+            .layout(ltr)
+            .sizing_pass()
+            .invisible(),
+    );
+    f(&mut probe);
+    let w = probe.min_rect().width();
+    let placed = Rect::from_min_max(pos2(rect.right() - w, rect.top()), rect.max);
+    f(&mut ui.new_child(egui::UiBuilder::new().max_rect(placed).layout(ltr)));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ui::test_util::shapes;
+    use eframe::egui::epaint::RectShape;
+
+    /// One frame of `draw` on a context with the theme installed.
+    fn frame(dark: bool, draw: impl FnMut(&mut Ui)) -> egui::FullOutput {
+        let ctx = egui::Context::default();
+        crate::ui::theme::install(&ctx);
+        ctx.set_theme(if dark {
+            egui::Theme::Dark
+        } else {
+            egui::Theme::Light
+        });
+        let mut output = ctx.run_ui(egui::RawInput::default(), draw);
+        output.textures_delta.clear();
+        output
+    }
+
+    fn rects(output: &egui::FullOutput) -> Vec<RectShape> {
+        shapes(output)
+            .into_iter()
+            .filter_map(|shape| match shape {
+                egui::Shape::Rect(r) => Some(r.clone()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// The button's own background: the rect shape covering its response.
+    fn button_shape(dark: bool, button: Button<'static>) -> (Rect, RectShape, tokens::Tokens) {
+        let mut button = Some(button);
+        let mut drawn = None;
+        let output = frame(dark, |ui| {
+            let rect = button.take().expect("one frame").show(ui).rect;
+            drawn = Some((rect, tokens::of(ui)));
+        });
+        let (rect, t) = drawn.unwrap();
+        let shape = rects(&output)
+            .into_iter()
+            .find(|r| r.rect == rect)
+            .expect("background");
+        (rect, shape, t)
+    }
+
+    #[test]
+    fn button_sizes() {
+        for (size, h) in [
+            (Size::Sm, height::SM),
+            (Size::Md, height::MD),
+            (Size::Lg, height::LG),
+        ] {
+            let (rect, ..) = button_shape(true, button(Kind::Secondary, "Save").size(size));
+            assert_eq!(rect.height(), h, "{h}");
+        }
+        let (rect, ..) = button_shape(true, icon_button(icons::GEAR));
+        assert_eq!(rect.size(), Vec2::splat(height::MD));
+    }
+
+    #[test]
+    fn button_kinds_take_their_tokens() {
+        for dark in [true, false] {
+            let (_, primary, t) = button_shape(dark, button(Kind::Primary, "Send"));
+            assert_eq!(primary.fill, t.p.accent);
+            let (_, secondary, t) = button_shape(dark, button(Kind::Secondary, "Cancel"));
+            assert_eq!(secondary.fill, t.p.raised);
+            assert_eq!(secondary.stroke, t.border());
+            let (_, danger, _) = button_shape(dark, button(Kind::Danger, "Forget"));
+            assert_eq!(
+                danger.fill,
+                Color32::TRANSPARENT,
+                "danger shows its fill on hover only"
+            );
+        }
+    }
+
+    /// `add_enabled(false, ..)` draws the kit's disabled look once, not faded again by egui.
+    #[test]
+    fn disabled_buttons_draw_their_own_look_once() {
+        let mut drawn = None;
+        let output = frame(true, |ui| {
+            let primary = ui.add_enabled(false, button(Kind::Primary, "Send")).rect;
+            let secondary = ui
+                .add_enabled(false, button(Kind::Secondary, "Cancel"))
+                .rect;
+            drawn = Some((primary, secondary, tokens::of(ui)));
+        });
+        let (primary, _, t) = drawn.unwrap();
+        let fill = rects(&output)
+            .into_iter()
+            .find(|r| r.rect == primary)
+            .unwrap()
+            .fill;
+        assert_eq!(fill, mix(t.p.panel, t.p.accent, 0.35));
+        let label = shapes(&output)
+            .into_iter()
+            .find_map(|shape| match shape {
+                egui::Shape::Text(text) if text.galley.text() == "Cancel" => Some(text),
+                _ => None,
+            })
+            .expect("label");
+        let color = label.galley.job.sections[0].format.color;
+        let drawn = if color == Color32::PLACEHOLDER {
+            label.fallback_color
+        } else {
+            color
+        };
+        assert_eq!(drawn, t.p.text_disabled);
+        assert_eq!(label.opacity_factor, 1.0);
+    }
+
+    #[test]
+    fn pills_and_badges() {
+        let mut drawn = None;
+        let output = frame(true, |ui| {
+            let pill = pill(ui, Tone::Warning, true, "needs input").rect;
+            let badge = count_badge(ui, Tone::Accent, "3").rect;
+            drawn = Some((pill, badge, tokens::of(ui)));
+        });
+        let (pill, badge, t) = drawn.unwrap();
+        assert_eq!(pill.height(), 20.0);
+        assert!(badge.width() >= 18.0 && badge.height() == 18.0);
+        let fill = rects(&output)
+            .into_iter()
+            .find(|r| r.rect == pill)
+            .unwrap()
+            .fill;
+        assert_eq!(fill, t.tone_bg(Tone::Warning));
+    }
+
+    #[test]
+    fn needs_pill_tones() {
+        assert_eq!(needs_look(0, 0).0, Tone::Neutral);
+        assert_eq!(needs_look(3, 0).0, Tone::Warning);
+        assert_eq!(needs_look(3, 1).0, Tone::Danger);
+        assert_eq!(needs_look(3, 1).2, "3 need you · 1 urgent");
+    }
+
+    /// The trailing cluster ends at the rect's right edge with its items in reading order.
+    #[test]
+    fn align_right_keeps_reading_order() {
+        let area = Rect::from_min_size(pos2(0.0, 0.0), vec2(400.0, 28.0));
+        let mut placed = None;
+        frame(true, |ui| {
+            align_right(ui, area, |ui| {
+                let first = text_line(ui, "first", ty::UI, Color32::WHITE).rect;
+                let second = text_line(ui, "second", ty::UI, Color32::WHITE).rect;
+                // The sizing pass runs first; the last call is the placed one.
+                placed = Some((first, second));
+            });
+        });
+        let (first, second) = placed.unwrap();
+        assert!(first.right() <= second.left(), "{first:?} {second:?}");
+        assert!((second.right() - area.right()).abs() < 0.5, "{second:?}");
+    }
+
+    #[test]
+    fn tab_underline_sits_on_the_strip_bottom() {
+        let mut strip = Rect::NOTHING;
+        let mut accent = Color32::PLACEHOLDER;
+        let output = frame(true, |ui| {
+            accent = tokens::of(ui).p.accent;
+            // Taller than the tab bar, bottom-aligned, as pane headers lay it out.
+            let (rect, _) = ui.allocate_exact_size(vec2(300.0, 40.0), Sense::hover());
+            strip = rect;
+            let layout = egui::Layout::left_to_right(egui::Align::Max);
+            let mut row = ui.new_child(egui::UiBuilder::new().max_rect(rect).layout(layout));
+            tabs(&mut row, &[("Chat", None), ("Screen", Some("2"))], 1);
+        });
+        let underline = rects(&output)
+            .into_iter()
+            .find(|r| r.fill == accent)
+            .expect("underline");
+        assert_eq!(underline.rect.bottom(), strip.bottom());
+    }
+
+    /// Panes' headless tests skip the theme; the kit must still draw there.
+    #[test]
+    fn components_draw_on_a_bare_context() {
+        let ctx = egui::Context::default();
+        for _ in 0..2 {
+            let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+                button(Kind::Primary, "Send")
+                    .icon(icons::SEND)
+                    .kbd("⌘↵")
+                    .show(ui);
+                icon_button(icons::GEAR).show(ui);
+                pill(ui, Tone::Info, true, "working");
+                needs_pill(ui, 2, 1);
+                count_badge(ui, Tone::Accent, "3");
+                kbd(ui, "⌘K");
+                avatar(ui, Face::Initials("DC"), Tone::Info, 28.0);
+                caption(ui, "Repos");
+                rich(
+                    ui,
+                    ty::BODY,
+                    &[Span::T("a "), Span::Code("b"), Span::Link("c")],
+                );
+                card_frame(ui.ctx()).show(ui, |ui| code_block(ui, Some("rust"), "let x = 1;"));
+                section_header(ui, "Dwarves", Some("4"), |_| {});
+                tabs(ui, &[("Chat", None)], 0);
+                segmented(ui, &["Forge", "Graphite"], 0);
+                checkbox(ui, true, "Enabled");
+                toggle(ui, true);
+                field(ui, 160.0, "", "Search", true);
+                slider(ui, 120.0, 0.5, "50%");
+            });
+            output.textures_delta.clear();
+        }
+    }
 }

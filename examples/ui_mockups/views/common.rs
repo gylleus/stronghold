@@ -1,10 +1,11 @@
 //! Pieces several views share: pane header, tool rows, message blocks, composer.
 
-use super::super::kit::{self, Face, Kind, Span, icon};
-use super::super::tokens::{Font, Tokens, Tone, Weight, radius, space, ty};
 use eframe::egui::{
     self, Align, CornerRadius, Layout, Margin, Rect, Sense, Stroke, StrokeKind, Ui, pos2, vec2,
 };
+use stronghold::ui::icons;
+use stronghold::ui::kit::{self, Face, Kind, Span};
+use stronghold::ui::tokens::{Font, Tokens, Tone, Weight, radius, space, ty};
 
 /// A child ui over `rect` with a layout.
 pub fn area(ui: &mut Ui, rect: Rect, layout: Layout) -> Ui {
@@ -69,24 +70,6 @@ pub fn title_block(ui: &mut Ui, t: &Tokens, title: &str, subtitle: Option<&str>)
     }
 }
 
-/// Lays `f` out left to right, flush against the right edge of `rect` (a sizing pass first),
-/// so trailing clusters keep their reading order.
-pub fn align_right(ui: &mut Ui, rect: Rect, f: impl Fn(&mut Ui)) {
-    let ltr = Layout::left_to_right(Align::Center);
-    let mut probe = ui.new_child(
-        egui::UiBuilder::new()
-            .max_rect(rect)
-            .layout(ltr)
-            .sizing_pass()
-            .invisible(),
-    );
-    f(&mut probe);
-    let w = probe.min_rect().width();
-    let placed = Rect::from_min_max(pos2(rect.right() - w, rect.top()), rect.max);
-    let mut c = area(ui, placed, ltr);
-    f(&mut c);
-}
-
 pub struct Tool<'a> {
     pub glyph: char,
     pub name: &'a str,
@@ -107,7 +90,7 @@ pub fn tool_group(ui: &mut Ui, t: &Tokens, title: &str, tools: &[Tool]) {
             ui.horizontal(|ui| {
                 ui.set_height(26.0);
                 ui.add_space(6.0);
-                kit::icon_text(ui, icon::CARET_DOWN, 12.0, t.p.text_tertiary);
+                kit::icon_text(ui, icons::CARET_DOWN, 12.0, t.p.text_tertiary);
                 kit::text_line(
                     ui,
                     title,
@@ -131,9 +114,9 @@ pub fn tool_row(ui: &mut Ui, t: &Tokens, tool: &Tool) {
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             ui.add_space(6.0);
             if tool.ok {
-                kit::icon_text(ui, icon::CHECK, 14.0, t.p.success);
+                kit::icon_text(ui, icons::CHECK, 14.0, t.p.success);
             } else {
-                kit::icon_text(ui, icon::X, 14.0, t.p.danger);
+                kit::icon_text(ui, icons::X, 14.0, t.p.danger);
             }
             ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                 kit::text_line(ui, tool.summary, ty::MONO_SMALL, t.p.text_tertiary);
@@ -163,7 +146,7 @@ pub fn tool_row(ui: &mut Ui, t: &Tokens, tool: &Tool) {
 pub fn speaker(ui: &mut Ui, t: &Tokens, face: Face, tone: Tone, name: &str, when: &str) {
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = space::MD;
-        kit::avatar(ui, t, face, tone, 22.0);
+        kit::avatar(ui, face, tone, 22.0);
         kit::text_line(ui, name, ty::LABEL, t.p.text);
         kit::text_line(ui, when, ty::SMALL, t.p.text_tertiary);
     });
@@ -186,7 +169,7 @@ pub fn bullet(ui: &mut Ui, t: &Tokens, spans: &[Span]) {
         let (r, _) = ui.allocate_exact_size(vec2(16.0, 21.0), Sense::hover());
         ui.painter()
             .circle_filled(pos2(r.left() + 5.0, r.center().y), 2.0, t.p.text_tertiary);
-        ui.vertical(|ui| kit::rich(ui, t, ty::BODY, spans));
+        ui.vertical(|ui| kit::rich(ui, ty::BODY, spans));
     });
 }
 
@@ -195,7 +178,7 @@ pub fn user_bubble(ui: &mut Ui, t: &Tokens, s: &str) {
     let max = ui.available_width() * 0.82;
     let g = ui
         .painter()
-        .layout_job(kit::job(s, ty::BODY, t.p.text, max - 28.0));
+        .layout_job(kit::job(ui.ctx(), s, ty::BODY, t.p.text, max - 28.0));
     let size = g.size() + vec2(28.0, 20.0);
     ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
         let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
@@ -261,18 +244,18 @@ pub fn composer(
     );
     let mut l = area(ui, bar, Layout::left_to_right(Align::Center));
     l.spacing_mut().item_spacing.x = 2.0;
-    kit::icon_button(icon::MIC).show(&mut l, t);
-    kit::icon_button(icon::COMMAND).show(&mut l, t);
+    kit::icon_button(icons::MIC).show(&mut l);
+    kit::icon_button(icons::COMMAND).show(&mut l);
     let mut r = area(ui, bar, Layout::right_to_left(Align::Center));
     r.spacing_mut().item_spacing.x = space::MD;
     kit::button(Kind::Primary, "")
-        .icon(icon::ARROW_UP)
+        .icon(icons::ARROW_UP)
         .force(if value.is_empty() {
             kit::Force::Disabled
         } else {
             kit::Force::None
         })
-        .show(&mut r, t);
+        .show(&mut r);
     kit::text_line(
         &mut r,
         "⏎ send  ·  ⇧⏎ new line",

@@ -1,9 +1,10 @@
 //! The component sheet: palette, type scale and every component in its states.
 
-use super::super::kit::{self, Button, Face, Force, Kind, Row, Size, Span, icon};
-use super::super::tokens::{Font, Tokens, Tone, Weight, radius, space, ty};
 use super::State;
 use eframe::egui::{self, Color32, CornerRadius, Margin, Stroke, StrokeKind, Ui, vec2};
+use stronghold::ui::icons;
+use stronghold::ui::kit::{self, Face, Force, Kind, Row, Span};
+use stronghold::ui::tokens::{Font, Tokens, Tone, Weight, radius, space, ty};
 
 pub fn draw(ui: &mut Ui, t: &Tokens, _: &mut State) {
     let rect = super::screen(ui, t.p.canvas);
@@ -13,10 +14,9 @@ pub fn draw(ui: &mut Ui, t: &Tokens, _: &mut State) {
     ui.horizontal(|ui| {
         kit::text_line(ui, "Stronghold design system", ty::DISPLAY, t.p.text);
         ui.add_space(space::MD);
-        kit::pill(ui, t, Tone::Accent, false, t.direction.name());
+        kit::pill(ui, Tone::Accent, false, t.direction.name());
         kit::pill(
             ui,
-            t,
             Tone::Neutral,
             false,
             if t.dark { "Dark" } else { "Light" },
@@ -27,25 +27,25 @@ pub fn draw(ui: &mut Ui, t: &Tokens, _: &mut State) {
         palette(&mut cols[0], t);
         cols[0].add_space(space::XL);
         type_scale(&mut cols[0], t);
-        buttons(&mut cols[1], t);
+        buttons(&mut cols[1]);
         cols[1].add_space(space::XL);
-        badges(&mut cols[1], t);
+        badges(&mut cols[1]);
         cols[1].add_space(space::XL);
-        forms(&mut cols[1], t);
+        forms(&mut cols[1]);
         lists(&mut cols[2], t);
     });
 }
 
-fn block(ui: &mut Ui, t: &Tokens, title: &str, body: impl FnOnce(&mut Ui)) {
-    kit::section_header(ui, t, title, None, |_| {});
-    kit::card_frame(t).show(ui, |ui| {
+fn block(ui: &mut Ui, title: &str, body: impl FnOnce(&mut Ui)) {
+    kit::section_header(ui, title, None, |_| {});
+    kit::card_frame(ui.ctx()).show(ui, |ui| {
         ui.set_width(ui.available_width());
         body(ui)
     });
 }
 
 fn palette(ui: &mut Ui, t: &Tokens) {
-    block(ui, t, "Palette", |ui| {
+    block(ui, "Palette", |ui| {
         let p = t.p;
         let rows: [&[(&str, Color32)]; 4] = [
             &[
@@ -100,7 +100,7 @@ fn palette(ui: &mut Ui, t: &Tokens) {
 }
 
 fn type_scale(ui: &mut Ui, t: &Tokens) {
-    block(ui, t, "Type · Inter + JetBrains Mono", |ui| {
+    block(ui, "Type · Inter + JetBrains Mono", |ui| {
         ui.spacing_mut().item_spacing.y = space::SM;
         for (name, f, s) in [
             ("Display 20/600", ty::DISPLAY, "Clan overview"),
@@ -125,147 +125,140 @@ fn type_scale(ui: &mut Ui, t: &Tokens) {
         }
         ui.horizontal(|ui| {
             ui.add_space(104.0);
-            kit::caption(ui, "Caption 11/600 · section", t);
+            kit::caption(ui, "Caption 11/600 · section");
         });
     });
 }
 
-fn buttons(ui: &mut Ui, t: &Tokens) {
-    block(ui, t, "Buttons", |ui| {
+fn buttons(ui: &mut Ui) {
+    block(ui, "Buttons", |ui| {
         ui.horizontal(|ui| {
-            kit::button(Kind::Primary, "Send answer").show(ui, t);
+            kit::button(Kind::Primary, "Send answer").show(ui);
             kit::button(Kind::Secondary, "Open in Orca")
-                .icon(icon::OPEN_OUT)
-                .show(ui, t);
-            kit::button(Kind::Ghost, "Cancel").show(ui, t);
+                .icon(icons::ARROW_SQUARE_OUT)
+                .show(ui);
+            kit::button(Kind::Ghost, "Cancel").show(ui);
         });
         ui.horizontal(|ui| {
             kit::button(Kind::Primary, "Hover")
                 .force(Force::Hover)
-                .show(ui, t);
+                .show(ui);
             kit::button(Kind::Secondary, "Hover")
                 .force(Force::Hover)
-                .show(ui, t);
+                .show(ui);
             kit::button(Kind::Ghost, "Hover")
                 .force(Force::Hover)
-                .show(ui, t);
+                .show(ui);
             kit::button(Kind::Danger, "Deny")
                 .force(Force::Hover)
-                .show(ui, t);
+                .show(ui);
         });
         ui.horizontal(|ui| {
             kit::button(Kind::Primary, "Disabled")
                 .force(Force::Disabled)
-                .show(ui, t);
+                .show(ui);
             kit::button(Kind::Secondary, "Focused")
                 .force(Force::Focus)
-                .show(ui, t);
+                .show(ui);
             kit::button(Kind::Danger, "Delete")
-                .icon(icon::TRASH)
-                .show(ui, t);
+                .icon(icons::TRASH)
+                .show(ui);
         });
         ui.horizontal(|ui| {
-            kit::button(Kind::Primary, "Done").small().show(ui, t);
-            kit::button(Kind::Secondary, "Snooze 1 h")
-                .small()
-                .show(ui, t);
+            kit::button(Kind::Primary, "Done").small().show(ui);
+            kit::button(Kind::Secondary, "Snooze 1 h").small().show(ui);
             kit::button(Kind::Ghost, "Copy")
-                .icon(icon::COPY)
+                .icon(icons::COPY)
                 .small()
-                .show(ui, t);
+                .show(ui);
             kit::button(Kind::Secondary, "Search")
-                .icon(icon::SEARCH)
+                .icon(icons::SEARCH)
                 .kbd("⌘K")
-                .show(ui, t);
+                .show(ui);
         });
         ui.horizontal(|ui| {
             for g in [
-                icon::BELL,
-                icon::GEAR,
-                icon::MEGAPHONE,
-                icon::DOTS,
-                icon::SIDEBAR,
+                icons::BELL_SIMPLE,
+                icons::GEAR,
+                icons::MEGAPHONE,
+                icons::DOTS,
+                icons::SIDEBAR,
             ] {
-                let r = kit::icon_button(g).show(ui, t);
-                if g == icon::BELL {
-                    kit::badge_on(ui, t, r.rect, Tone::Danger, Some("3"));
+                let r = kit::icon_button(g).show(ui);
+                if g == icons::BELL_SIMPLE {
+                    kit::badge_on(ui, r.rect, Tone::Danger, Some("3"));
                 }
             }
-            kit::icon_button(icon::GEAR).force(Force::Hover).show(ui, t);
-            Button::show(
-                kit::button(Kind::Primary, "")
-                    .icon(icon::ARROW_UP)
-                    .size(Size::Md),
-                ui,
-                t,
-            );
+            kit::icon_button(icons::GEAR).force(Force::Hover).show(ui);
+            kit::button(Kind::Primary, "")
+                .icon(icons::ARROW_UP)
+                .show(ui);
         });
     });
 }
 
-fn badges(ui: &mut Ui, t: &Tokens) {
-    block(ui, t, "Pills, badges, avatars", |ui| {
+fn badges(ui: &mut Ui) {
+    block(ui, "Pills, badges, avatars", |ui| {
         ui.horizontal_wrapped(|ui| {
-            kit::pill(ui, t, Tone::Info, true, "working");
-            kit::pill(ui, t, Tone::Warning, true, "needs input");
-            kit::pill(ui, t, Tone::Danger, true, "stalled");
-            kit::pill(ui, t, Tone::Success, true, "done");
-            kit::pill(ui, t, Tone::Neutral, true, "idle");
+            kit::pill(ui, Tone::Info, true, "working");
+            kit::pill(ui, Tone::Warning, true, "needs input");
+            kit::pill(ui, Tone::Danger, true, "stalled");
+            kit::pill(ui, Tone::Success, true, "done");
+            kit::pill(ui, Tone::Neutral, true, "idle");
         });
         ui.horizontal_wrapped(|ui| {
-            kit::needs_pill(ui, t, 3, 0);
-            kit::needs_pill(ui, t, 4, 1);
-            kit::needs_pill(ui, t, 0, 0);
+            kit::needs_pill(ui, 3, 0);
+            kit::needs_pill(ui, 4, 1);
+            kit::needs_pill(ui, 0, 0);
         });
         ui.horizontal(|ui| {
-            kit::pill(ui, t, Tone::Accent, false, "Coordinator");
-            kit::count_badge(ui, t, Tone::Accent, "12");
-            kit::count_badge(ui, t, Tone::Danger, "3");
-            kit::kbd(ui, t, "⌘K");
-            kit::kbd(ui, t, "⇧⏎");
+            kit::pill(ui, Tone::Accent, false, "Coordinator");
+            kit::count_badge(ui, Tone::Accent, "12");
+            kit::count_badge(ui, Tone::Danger, "3");
+            kit::kbd(ui, "⌘K");
+            kit::kbd(ui, "⇧⏎");
         });
         ui.horizontal(|ui| {
-            kit::avatar(ui, t, Face::Icon(icon::CROWN), Tone::Warning, 28.0);
-            kit::avatar(ui, t, Face::Initials("BN"), Tone::Info, 28.0);
-            kit::avatar(ui, t, Face::Initials("TC"), Tone::Success, 28.0);
-            kit::avatar(ui, t, Face::Icon(icon::ENVELOPE), Tone::Accent, 28.0);
-            kit::avatar(ui, t, Face::Icon(icon::HARD_HAT), Tone::Neutral, 28.0);
+            kit::avatar(ui, Face::Icon(icons::CROWN), Tone::Warning, 28.0);
+            kit::avatar(ui, Face::Initials("BN"), Tone::Info, 28.0);
+            kit::avatar(ui, Face::Initials("TC"), Tone::Success, 28.0);
+            kit::avatar(ui, Face::Icon(icons::ENVELOPE_SIMPLE), Tone::Accent, 28.0);
+            kit::avatar(ui, Face::Icon(icons::HARD_HAT), Tone::Neutral, 28.0);
         });
     });
 }
 
-fn forms(ui: &mut Ui, t: &Tokens) {
-    block(ui, t, "Form controls", |ui| {
+fn forms(ui: &mut Ui) {
+    block(ui, "Form controls", |ui| {
         ui.spacing_mut().item_spacing.y = space::LG;
-        kit::field(ui, t, ui.available_width(), "", "Ask the King…", false);
-        kit::field(ui, t, ui.available_width(), "demo-app", "", true);
+        kit::field(ui, ui.available_width(), "", "Ask the King…", false);
+        kit::field(ui, ui.available_width(), "demo-app", "", true);
         ui.horizontal(|ui| {
-            kit::toggle(ui, t, true);
-            kit::toggle(ui, t, false);
+            kit::toggle(ui, true);
+            kit::toggle(ui, false);
             ui.add_space(space::MD);
-            kit::checkbox(ui, t, true, "Speak replies");
-            kit::radio(ui, t, true);
-            kit::radio(ui, t, false);
+            kit::checkbox(ui, true, "Speak replies");
+            kit::radio(ui, true);
+            kit::radio(ui, false);
         });
         ui.horizontal(|ui| {
-            kit::segmented(ui, t, &["Off", "Dry run", "Live"], 1);
-            kit::select(ui, t, 120.0, "Opus 5.5");
+            kit::segmented(ui, &["Off", "Dry run", "Live"], 1);
+            kit::select(ui, 120.0, "Opus 5.5");
         });
-        kit::slider(ui, t, 200.0, 0.4, "15 min");
+        kit::slider(ui, 200.0, 0.4, "15 min");
     });
 }
 
 fn lists(ui: &mut Ui, t: &Tokens) {
-    block(ui, t, "Tabs, rows, callouts", |ui| {
+    block(ui, "Tabs, rows, callouts", |ui| {
         ui.horizontal(|ui| {
             kit::tabs(
                 ui,
-                t,
                 &[("Chat", None), ("Screen", None), ("Files", Some("3"))],
                 0,
             )
         });
-        kit::hairline(ui, t);
+        kit::hairline(ui);
         ui.add_space(space::XS);
         ui.spacing_mut().item_spacing.y = 2.0;
         for (i, (name, sub, tone, live)) in [
@@ -293,7 +286,6 @@ fn lists(ui: &mut Ui, t: &Tokens) {
         {
             kit::row(
                 ui,
-                t,
                 Row {
                     title: name,
                     subtitle: Some(sub),
@@ -302,11 +294,11 @@ fn lists(ui: &mut Ui, t: &Tokens) {
                     height: 44.0,
                 },
                 |ui| {
-                    kit::avatar(ui, t, Face::Initials(&name[..1]), tone, 28.0);
+                    kit::avatar(ui, Face::Initials(&name[..1]), tone, 28.0);
                 },
                 |ui| {
                     if live {
-                        kit::live_dot(ui, t, tone);
+                        kit::live_dot(ui, tone);
                     } else {
                         kit::text_line(ui, "4m", ty::SMALL, t.p.text_tertiary);
                     }
@@ -315,7 +307,7 @@ fn lists(ui: &mut Ui, t: &Tokens) {
         }
         ui.add_space(space::MD);
         ui.spacing_mut().item_spacing.y = space::MD;
-        kit::callout(ui, t, Tone::Warning, icon::WARNING, |ui| {
+        kit::callout(ui, Tone::Warning, icons::WARNING, |ui| {
             kit::text(
                 ui,
                 "Codex weekly quota is at 85%. New workers start on Claude.",
@@ -323,10 +315,9 @@ fn lists(ui: &mut Ui, t: &Tokens) {
                 t.p.text,
             );
         });
-        kit::callout(ui, t, Tone::Info, icon::INFO, |ui| {
+        kit::callout(ui, Tone::Info, icons::INFO, |ui| {
             kit::rich(
                 ui,
-                t,
                 ty::UI,
                 &[
                     Span::T("Run "),
@@ -337,25 +328,23 @@ fn lists(ui: &mut Ui, t: &Tokens) {
         });
         kit::code_block(
             ui,
-            t,
             Some("bash"),
             "cargo clippy --all-targets\ncargo test -- --test-threads=4",
         );
         ui.add_space(space::XS);
-        kit::popover_frame(t).show(ui, |ui| {
+        kit::popover_frame(ui.ctx()).show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.spacing_mut().item_spacing.y = 0.0;
             for (i, (g, s, k)) in [
-                (icon::CHAT, "New chat", "⌘N"),
-                (icon::MEGAPHONE, "Broadcast…", "⌘B"),
-                (icon::GEAR, "Settings", "⌘,"),
+                (icons::CHAT, "New chat", "⌘N"),
+                (icons::MEGAPHONE, "Broadcast…", "⌘B"),
+                (icons::GEAR, "Settings", "⌘,"),
             ]
             .into_iter()
             .enumerate()
             {
                 kit::row(
                     ui,
-                    t,
                     Row {
                         title: s,
                         subtitle: None,
