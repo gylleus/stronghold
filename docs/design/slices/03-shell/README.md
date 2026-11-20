@@ -104,6 +104,33 @@ the bar. Forcing the bar never to fold turns that test red.
 
 Regenerate with `cargo run --example ui_audit -- docs/design/slices/03-shell/narrow --only top-bar`.
 
+**The status bar (bead myr-u70g.16)** folds the same way: it measures both rows in a sizing
+pass and folds one step at a time into a `···` menu at the end of the left row:
+
+1. Whip mode, then the worktrees, then "Updated …" while the data is fresh.
+2. "Closed (n)" when every close succeeded, then "Healthy", then reviews with nothing
+   needing a look.
+3. The Orca error shortens to "Orca error"; its hover keeps every message.
+4. The counts lose their words ("● 6 ● 4").
+5. Stale data, failed closes and reviews needing a look join the `···`.
+6. The update item shortens to "Update".
+
+Items with menus open them as submenus from the `···`. The clan counts, the Orca error, the
+update and the health issues never fold. The bar now draws every item's menu itself, through
+a callback the app passes in. `status_bar::tests::no_widgets_overlap_at_any_width` checks
+390, 640, 900 and 1440 pt with a typical bar and a crowded one (stale data, a long Orca
+error, a failed close). Forcing the bar never to fold turns it red.
+
+| Width | Dark | Light |
+|---|---|---|
+| 390 | [dark](narrow/status-bar-390-dark.png) | [light](narrow/status-bar-390-light.png) |
+| 390, `···` open | [dark](narrow/status-bar-390-menu-dark.png) | [light](narrow/status-bar-390-menu-light.png) |
+| 640 | [dark](narrow/status-bar-640-dark.png) | [light](narrow/status-bar-640-light.png) |
+| 900 | [dark](narrow/status-bar-900-dark.png) | [light](narrow/status-bar-900-light.png) |
+| 1440 | [dark](narrow/status-bar-1440-dark.png) | [light](narrow/status-bar-1440-light.png) |
+
+Regenerate with `cargo run --example ui_audit -- docs/design/slices/03-shell/narrow --only status-bar`.
+
 ## Every control that left the top bar
 
 | Today | New home |
