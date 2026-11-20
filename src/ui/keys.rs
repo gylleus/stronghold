@@ -40,6 +40,8 @@ pub enum KeyCommand {
     /// Open (or close) the King's chat.
     ToggleChat,
     ToggleReviews,
+    ShowHold,
+    ShowFiles,
     /// Nudge the selected agents now (manual whip).
     Whip,
     /// Open the Settings window (⌘,).
@@ -54,7 +56,7 @@ pub enum KeyCommand {
 
 impl KeyCommand {
     /// Every command, for checks that each one is reachable from the command palette.
-    pub const ALL: [KeyCommand; 30] = [
+    pub const ALL: [KeyCommand; 32] = [
         KeyCommand::NextNode,
         KeyCommand::PrevNode,
         KeyCommand::NextRun,
@@ -71,6 +73,8 @@ impl KeyCommand {
         KeyCommand::CloseSession,
         KeyCommand::ToggleChat,
         KeyCommand::ToggleReviews,
+        KeyCommand::ShowHold,
+        KeyCommand::ShowFiles,
         KeyCommand::Whip,
         KeyCommand::OpenSettings,
         KeyCommand::HistoryBack,
@@ -155,6 +159,27 @@ pub fn take_commands_with_walk(
     walking: bool,
 ) -> Vec<KeyCommand> {
     take_commands_filtered(ctx, bindings, walking, false)
+}
+
+/// Child windows only consume view switches; their other shortcuts remain local.
+pub fn take_view_commands(ctx: &egui::Context, bindings: &bindings::Bindings) -> Vec<KeyCommand> {
+    if ctx.memory(|m| m.top_modal_layer().is_some()) || egui::Popup::is_any_open(ctx) {
+        return Vec::new();
+    }
+    let text_focused = ctx.text_edit_focused();
+    let mut commands = Vec::new();
+    ctx.input_mut(|input| {
+        input.events.retain(
+            |event| match bindings.command_for_event(event, text_focused) {
+                Some(command @ (KeyCommand::ShowHold | KeyCommand::ShowFiles)) => {
+                    commands.push(command);
+                    false
+                }
+                _ => true,
+            },
+        )
+    });
+    commands
 }
 
 /// The search palette allows history navigation while keeping all editing and modal keys.
@@ -568,6 +593,40 @@ mod tests {
 
     fn text(s: &str) -> Event {
         Event::Text(s.to_string())
+    }
+
+    #[test]
+    fn child_window_view_shortcuts_leave_other_input_events_untouched() {
+        let ctx = egui::Context::default();
+        let key = |key, modifiers| Event::Key {
+            key,
+            modifiers,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+        };
+        let copy = key(Key::C, egui::Modifiers::COMMAND);
+        let mut output = ctx.run_ui(
+            egui::RawInput {
+                events: vec![
+                    key(Key::H, egui::Modifiers::COMMAND | egui::Modifiers::SHIFT),
+                    Event::Text("hello".into()),
+                    copy.clone(),
+                ],
+                ..Default::default()
+            },
+            |ui| {
+                assert_eq!(
+                    take_view_commands(ui.ctx(), &bindings::Bindings::default()),
+                    [KeyCommand::ShowHold]
+                );
+                assert_eq!(
+                    ui.input(|i| i.events.clone()),
+                    [Event::Text("hello".into()), copy.clone()]
+                );
+            },
+        );
+        output.textures_delta.clear();
     }
 
     #[test]
