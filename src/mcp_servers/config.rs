@@ -79,7 +79,9 @@ impl Inventory {
                 .iter()
                 .any(|other| other.name == entry.name && c.identity_differs(&other.connection));
             row.endpoints.push(EndpointView {
-                canonical_url: (c.transport == Transport::Http).then(|| sanitize::url(&c.url)),
+                canonical_url: (c.transport == Transport::Http)
+                    .then(|| sanitize::oauth_identity(&c.url))
+                    .flatten(),
                 login: None,
                 source: entry.source,
                 transport: c.transport,
@@ -165,7 +167,7 @@ pub(super) fn read(paths: &ConfigPaths) -> Inventory {
         .iter()
         .flat_map(|e| e.connection.secrets.clone())
         .collect();
-    secrets.sort_by_key(|s| std::cmp::Reverse(s.len()));
+    secrets.sort_by(|a, b| b.len().cmp(&a.len()).then(a.cmp(b)));
     secrets.dedup();
     for entry in &mut inventory.entries {
         entry.connection.secrets = secrets.clone();
@@ -351,20 +353,16 @@ fn parse(v: Value, source: Source) -> Connection {
             secrets.push(token.into());
         }
     }
-    for raw in std::iter::once(&url)
+    for value in std::iter::once(&url)
         .chain(args.iter())
         .chain(env.values())
         .chain(headers.values())
+        .map(String::as_str)
+        .chain(
+            args.iter()
+                .filter_map(|arg| arg.split_once('=').map(|(_, value)| value)),
+        )
     {
-        let value = if raw.starts_with('-') {
-            raw.split_once('=').map_or(raw.as_str(), |(_, v)| v)
-        } else {
-            raw.as_str()
-        };
-        if value != raw {
-            secrets.push(value.into());
-        }
-
         if let Ok(u) = url::Url::parse(value) {
             if !u.username().is_empty() {
                 secrets.push(u.username().into());

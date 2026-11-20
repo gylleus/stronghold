@@ -112,7 +112,9 @@ pub(super) fn run(
     cancel: &Cancellation,
 ) -> EndpointView {
     let mut view = EndpointView {
-        canonical_url: (c.transport == Transport::Http).then(|| sanitize::url(&c.url)),
+        canonical_url: (c.transport == Transport::Http)
+            .then(|| sanitize::oauth_identity(&c.url))
+            .flatten(),
         login: None,
         source,
         transport: c.transport,
@@ -354,9 +356,6 @@ fn nonblocking(pipe: &impl AsRawFd) -> Result<()> {
     }
     Ok(())
 }
-fn login_path() -> std::ffi::OsString {
-    std::env::var_os("PATH").unwrap_or_default()
-}
 
 fn stdio(
     c: &Connection,
@@ -367,7 +366,7 @@ fn stdio(
     let mut command = Command::new(&c.command);
     command
         .args(&c.args)
-        .env("PATH", login_path())
+        .env("PATH", crate::login_path::path())
         .envs(&c.env)
         .process_group(0)
         .stdin(Stdio::piped())

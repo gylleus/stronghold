@@ -163,8 +163,7 @@ impl Runtime {
                     if selected(&scope, &entry.name, &entry.connection)
                         && entry.connection.transport == Transport::Http
                     {
-                        let canonical = super::sanitize::url(&entry.connection.url);
-                        match provider(&entry.name, &canonical) {
+                        match provider(&entry.name, &entry.connection.url) {
                             Ok(headers) => {
                                 entry.connection.secrets.extend(headers.values().cloned());
                                 entry.connection.headers.extend(headers);

@@ -34,6 +34,7 @@ pub fn conversation_tool(name: &str) -> bool {
 /// Stronghold MCP tools that only read state or move the dashboard's view; they run without a
 /// prompt. Everything else, including every tool that sends to agents, asks.
 pub const READ_ONLY_TOOLS: &[&str] = &[
+    "mcp_status",
     "clan_status",
     "attention_queue",
     "list_agents",

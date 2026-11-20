@@ -62,6 +62,7 @@ pub enum LoginState {
     Error,
 }
 
+/// Called only on a worker with the private, unmodified configured URL. Never log either argument.
 pub type AuthHeaders = std::sync::Arc<
     dyn Fn(&str, &str) -> Result<std::collections::BTreeMap<String, String>, AuthUnavailable>
         + Send

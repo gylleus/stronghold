@@ -21,7 +21,7 @@ fn imports_merge_user_scope_only_and_never_serialize_connection_material() {
     let (_dir, paths) = fixtures(
         json!({"mcpServers": {
         "same":{"command":"npx","args":["--token", "zq9Argval"],"env":{"KEY":"zq9Envval"}},
-        "http":{"type":"http","url":"https://user:zq9Passval@example.com/mcp?token=zq9Queryval#zq9Fragval","headers":{"Authorization":"Bearer zq9Headerval"}},
+        "http":{"type":"http","url":"https://user:zq9Passval@example.com/mcp?q=zq9Queryval#zq9Fragval","headers":{"Authorization":"Bearer zq9Headerval"}},
         "drift":{"command":"one"}, "bad":null
     },"projects":{"/ignored":{"mcpServers":{"project-secret":{"command":"never"}}}}}),
         r#"
@@ -55,9 +55,10 @@ url = "https://example.com/mcp"
         .collect::<Vec<_>>()
         .join("\n");
     let diagnostics = sanitize::stderr(
-        "zq9Envval zq9Argval https://user:zq9Passval@example.com/mcp?token=zq9Queryval\nBearer zq9Headerval",
+        "context zq9Envval zq9Argval zq9Passval zq9Queryval zq9Fragval zq9Headerval preserved",
         &inventory.entries[0].connection.secrets,
     );
+    assert!(diagnostics.starts_with("context ") && diagnostics.ends_with(" preserved"));
     for secret in [
         "zq9Envval",
         "zq9Argval",
@@ -224,7 +225,7 @@ fn stdio_handshake_sanitizes_stderr_and_reports_tools() {
     let result = stdio_probe(
         r#"
 read -r init
-printf '%s\n' 'zq9Stdioval connection refused https://user:pass@example.com/mcp?secret=value' >&2
+printf '%s\n' 'zq9Stdioval connection refused https://user:pass@example.com/mcp?q=value' >&2
 printf '%s\n' '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-03-26"}}'
 read -r initialized
 read -r tools
@@ -235,6 +236,7 @@ sleep 10
     );
     assert_eq!(result.status, Status::Connected, "{:?}", result.reason);
     assert_eq!(result.tools_count, Some(1));
+    assert!(result.stderr_tail.contains("connection refused"));
     assert!(!result.stderr_tail.contains("zq9Stdioval"));
     assert!(!result.stderr_tail.contains("user:pass"));
 }
@@ -293,7 +295,7 @@ fn status_import_is_background_only_and_disabled_servers_never_spawn() {
 #[test]
 fn argument_assignments_and_encoded_credentials_are_redacted_in_diagnostics() {
     let (_dir, paths) = fixtures(
-        json!({"mcpServers":{"test":{"command":"npx","args":["--api-key=zq9Assignval","--dsn=postgres://alice:zq9Encoded%76al@example.com/db"],"env":{"DSN":"postgres://user:zq9Dsnval@example.com/db"}}}}),
+        json!({"mcpServers":{"test":{"command":"npx","args":["--api-key=zq9Assignval","DATABASE_URI=postgres://alice:zq9Encoded%76al@example.com/db"],"env":{"DSN":"postgres://user:zq9Dsnval@example.com/db"}}}}),
         "",
     );
     let i = config::read(&paths);
@@ -453,5 +455,50 @@ fn missing_working_directory_is_not_reported_as_missing_command() {
     assert_eq!(
         result.reason.as_deref(),
         Some("working directory is unavailable")
+    );
+}
+
+#[test]
+fn url_scrubbing_and_env_replacement_preserve_diagnostic_context() {
+    assert_eq!(
+        sanitize::stderr(
+            "connected postgres://alice:q7Moss@localhost/db?x=n4Fir",
+            &[]
+        ),
+        "connected postgres://localhost/db"
+    );
+    assert_eq!(
+        sanitize::stderr("before zq9Envval after", &["zq9Envval".into()]),
+        "before [redacted] after"
+    );
+}
+
+#[test]
+fn auth_provider_gets_private_original_url_without_leaking_it_to_views() {
+    let raw = "https://example.com/mcp?q=q9Mapleval";
+    let (_dir, paths) = fixtures(json!({"mcpServers":{"auth":{"type":"http","url":raw}}}), "");
+    let (tx, rx) = crossbeam_channel::unbounded();
+    let mut runtime = Runtime::new(paths);
+    runtime.set_auth_headers(std::sync::Arc::new(move |name, url| {
+        tx.send((name.to_owned(), url.to_owned())).unwrap();
+        Err(AuthUnavailable)
+    }));
+    runtime.refresh();
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while runtime.busy() {
+        runtime.tick();
+        assert!(Instant::now() < deadline);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let (name, url) = rx.try_recv().unwrap();
+    assert_eq!(name, "auth");
+    assert_eq!(url, raw);
+    let view = &runtime.snapshot.servers[0].endpoints[0];
+    assert!(view.canonical_url.is_none());
+    assert_eq!(view.detail, "https://example.com/mcp");
+    assert!(
+        !serde_json::to_string(&runtime.snapshot)
+            .unwrap()
+            .contains("q9Mapleval")
     );
 }

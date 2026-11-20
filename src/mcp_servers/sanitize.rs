@@ -87,3 +87,13 @@ pub(super) fn stderr(raw: &str, secrets: &[String]) -> String {
         .collect::<Vec<_>>()
         .join("\n")
 }
+
+pub(super) fn oauth_identity(raw: &str) -> Option<String> {
+    let url = Url::parse(raw).ok()?;
+    (matches!(url.scheme(), "http" | "https")
+        && url.username().is_empty()
+        && url.password().is_none()
+        && url.query().is_none()
+        && url.fragment().is_none())
+    .then(|| url.to_string())
+}
