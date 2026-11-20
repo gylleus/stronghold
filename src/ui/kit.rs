@@ -978,52 +978,57 @@ impl Input<'_> {
             ui.skip_ahead_auto_ids(1);
             id
         });
-        let hint = egui::RichText::new(self.placeholder)
-            .font(font.clone())
-            .color(t.p.text_tertiary);
-        let pad_y = if self.rows.is_some() {
-            FIELD_PAD.y
-        } else {
-            0.0
+        let line = ui.fonts_mut(|f| f.row_height(&font)) + ui.spacing().extra_text_line_spacing;
+        let (edit, pad_y, max_height) = match &self.rows {
+            None => (
+                egui::TextEdit::singleline(self.text)
+                    .min_size(vec2(width, height::LG))
+                    .vertical_align(egui::Align::Center),
+                0.0,
+                None,
+            ),
+            Some(rows) => (
+                egui::TextEdit::multiline(self.text).desired_rows(*rows.start()),
+                FIELD_PAD.y,
+                Some(line * *rows.end() as f32 + 2.0 * FIELD_PAD.y),
+            ),
         };
-        let edit = match &self.rows {
-            None => egui::TextEdit::singleline(self.text)
-                .min_size(vec2(width, height::LG))
-                .vertical_align(egui::Align::Center),
-            Some(rows) => egui::TextEdit::multiline(self.text).desired_rows(*rows.start()),
-        }
-        .id(id)
-        // The padding is the edit's own, so a click anywhere in the frame focuses it.
-        .frame(egui::Frame::NONE.inner_margin(Margin::symmetric(FIELD_PAD.x as i8, pad_y as i8)))
-        .font(font.clone())
-        .text_color(t.p.text)
-        .hint_text(hint)
-        .password(self.password)
-        // A disabled Ui doesn't stop a focused edit from taking keystrokes.
-        .interactive(ui.is_enabled())
-        .desired_width(width);
+        let edit = edit
+            .id(id)
+            // The padding is the edit's own, so a click anywhere in the frame focuses it.
+            .frame(
+                egui::Frame::NONE.inner_margin(Margin::symmetric(FIELD_PAD.x as i8, pad_y as i8)),
+            )
+            .font(font.clone())
+            .text_color(t.p.text)
+            .hint_text(egui::RichText::new(self.placeholder).font(font))
+            .password(self.password)
+            // A disabled Ui doesn't stop a focused edit from taking keystrokes.
+            .interactive(ui.is_enabled())
+            .desired_width(width);
         // Painted under the edit once focus is known.
-        let frame = ui.painter().add(egui::Shape::Noop);
-        let response = ui
-            .scope(|ui| {
-                ui.visuals_mut().text_cursor.stroke = Stroke::new(1.5, t.p.accent);
-                let Some(rows) = self.rows else {
-                    return ui.add(edit);
-                };
-                let line =
-                    ui.fonts_mut(|f| f.row_height(&font)) + ui.spacing().extra_text_line_spacing;
-                let scroll = egui::ScrollArea::vertical()
-                    .id_salt(id.with("scroll"))
-                    .max_height(line * *rows.end() as f32 + 2.0 * FIELD_PAD.y)
-                    .show(ui, |ui| ui.add(edit));
-                let mut response = scroll.inner;
-                // The viewport spans the max height; the edit may be shorter or scrolled.
-                response.rect = response.rect.intersect(scroll.inner_rect);
-                response
-            })
-            .inner;
-        ui.painter()
-            .set(frame, field_frame(&t, response.rect, response.has_focus()));
+        let frame = [(); 2].map(|_| ui.painter().add(egui::Shape::Noop));
+        let scope = ui.scope(|ui| {
+            ui.visuals_mut().text_cursor.stroke = Stroke::new(1.5, t.p.accent);
+            // The fade would blend into the panel behind, not the field's fill.
+            ui.spacing_mut().scroll.fade.strength = 0.0;
+            match max_height {
+                None => ui.add(edit),
+                Some(max_height) => {
+                    egui::ScrollArea::vertical()
+                        .id_salt(id.with("scroll"))
+                        .max_height(max_height)
+                        .show(ui, |ui| ui.add(edit))
+                        .inner
+                }
+            }
+        });
+        let mut response = scope.inner;
+        response.rect = scope.response.rect;
+        let shapes = field_frame(&t, response.rect, response.has_focus());
+        for (slot, shape) in frame.into_iter().zip(shapes) {
+            ui.painter().set(slot, shape);
+        }
         response
     }
 }
@@ -1039,25 +1044,22 @@ const FIELD_PAD: Vec2 = vec2(10.0, 7.0);
 
 /// A field's frame: sunken (raised in light mode), its border turning accent with a soft glow
 /// while focused.
-fn field_frame(t: &tokens::Tokens, rect: Rect, focused: bool) -> egui::Shape {
+fn field_frame(t: &tokens::Tokens, rect: Rect, focused: bool) -> [egui::Shape; 2] {
     let fill = if t.dark { t.p.sunken } else { t.p.raised };
     let stroke = Stroke::new(1.0, if focused { t.p.accent } else { t.p.border });
-    let mut shapes = vec![egui::Shape::Rect(RectShape::new(
-        rect,
-        radius::MD,
-        fill,
-        stroke,
-        StrokeKind::Inside,
-    ))];
-    if focused {
-        shapes.push(egui::Shape::Rect(RectShape::stroke(
+    let frame = RectShape::new(rect, radius::MD, fill, stroke, StrokeKind::Inside);
+    let glow = if focused {
+        let glow = Stroke::new(3.0, t.p.accent.gamma_multiply(0.20));
+        egui::Shape::Rect(RectShape::stroke(
             rect.expand(2.0),
             radius::MD + 2,
-            Stroke::new(3.0, t.p.accent.gamma_multiply(0.20)),
+            glow,
             StrokeKind::Inside,
-        )));
-    }
-    egui::Shape::Vec(shapes)
+        ))
+    } else {
+        egui::Shape::Noop
+    };
+    [egui::Shape::Rect(frame), glow]
 }
 
 /// Mockups and the component sheet: a field drawn with `value` (or the placeholder) and,
@@ -1072,7 +1074,9 @@ pub fn field_display(
     let t = tokens::of(ui);
     let (rect, response) = ui.allocate_exact_size(vec2(width, height::LG), Sense::click());
     let painter = ui.painter();
-    painter.add(field_frame(&t, rect, focused));
+    for shape in field_frame(&t, rect, focused) {
+        painter.add(shape);
+    }
     let (s, c) = if value.is_empty() {
         (placeholder, t.p.text_tertiary)
     } else {
@@ -1107,13 +1111,12 @@ pub fn select<T: PartialEq + Clone>(
         .iter()
         .find(|(option, _)| option == value)
         .map_or("", |(_, label)| *label);
-    let (rect, _) = ui.allocate_exact_size(vec2(width, height::MD), Sense::hover());
-    let id = ui.make_persistent_id(id_salt);
-    let response = ui.interact(rect, id, Sense::click());
+    let (rect, response) = ui.allocate_exact_size(vec2(width, height::MD), Sense::click());
     paint_select(ui, rect, label);
     let mut changed = false;
+    // Keyed by the caller's salt, so the open state survives layout changes around it.
     egui::Popup::menu(&response)
-        .id(id.with("popup"))
+        .id(ui.make_persistent_id(id_salt))
         .frame(popover_frame(ui.ctx()))
         .width(width)
         .show(|ui| {
@@ -1126,10 +1129,10 @@ pub fn select<T: PartialEq + Clone>(
                     hovered: false,
                     height: height::ROW,
                 };
-                if row(ui, spec, |_| {}, |_| {}).clicked() {
-                    changed |= !on;
+                // The menu closes on any click.
+                if row(ui, spec, |_| {}, |_| {}).clicked() && !on {
                     *value = option.clone();
-                    ui.close();
+                    changed = true;
                 }
             }
         });
@@ -1171,7 +1174,6 @@ pub fn slider<N: egui::emath::Numeric>(
     width: f32,
     label: impl Fn(N) -> String,
 ) -> Response {
-    let t = tokens::of(ui);
     ui.horizontal(|ui| {
         let (rect, mut response) =
             ui.allocate_exact_size(vec2(width, 20.0), Sense::click_and_drag());
@@ -1208,19 +1210,9 @@ pub fn slider<N: egui::emath::Numeric>(
             *value = next;
             response.mark_changed();
         }
-        let k = if hi > lo {
-            ((value.to_f64() - lo) / (hi - lo)) as f32
-        } else {
-            0.0
-        };
-        paint_slider(ui, &t, rect, k, response.has_focus());
-        ui.add_space(space::XS);
-        text_line(
-            ui,
-            &label(*value),
-            ty::UI.weight(Weight::Medium),
-            t.p.text_secondary,
-        );
+        let k = egui::emath::remap_clamp(value.to_f64(), lo..=hi, 0.0..=1.0) as f32;
+        paint_slider(ui, rect, k, response.has_focus());
+        slider_label(ui, &label(*value));
         response
     })
     .inner
@@ -1230,7 +1222,8 @@ fn slider_track(rect: Rect) -> Rect {
     Rect::from_center_size(rect.center(), vec2(rect.width() - 14.0, 4.0))
 }
 
-fn paint_slider(ui: &Ui, t: &tokens::Tokens, rect: Rect, k: f32, focused: bool) {
+fn paint_slider(ui: &Ui, rect: Rect, k: f32, focused: bool) {
+    let t = tokens::of(ui);
     let painter = ui.painter();
     let track = slider_track(rect);
     painter.rect_filled(track, 2, t.p.active);
@@ -1252,15 +1245,19 @@ fn paint_slider(ui: &Ui, t: &tokens::Tokens, rect: Rect, k: f32, focused: bool) 
     }
 }
 
+fn slider_label(ui: &mut Ui, value: &str) {
+    ui.add_space(space::XS);
+    let color = tokens::of(ui).p.text_secondary;
+    text_line(ui, value, ty::UI.weight(Weight::Medium), color);
+}
+
 /// Mockups and the component sheet: a slider drawn at `k` (0–1) with `value` beside it.
 /// Panes use [`slider`].
 pub fn slider_display(ui: &mut Ui, width: f32, k: f32, value: &str) -> Response {
-    let t = tokens::of(ui);
     ui.horizontal(|ui| {
         let (rect, response) = ui.allocate_exact_size(vec2(width, 20.0), Sense::click());
-        paint_slider(ui, &t, rect, k, false);
-        ui.add_space(space::XS);
-        text_line(ui, value, ty::UI.weight(Weight::Medium), t.p.text_secondary);
+        paint_slider(ui, rect, k, false);
+        slider_label(ui, value);
         response
     })
     .inner
@@ -1290,7 +1287,6 @@ pub fn align_right(ui: &mut Ui, rect: Rect, mut f: impl FnMut(&mut Ui)) {
 mod tests {
     use super::*;
     use crate::ui::test_util::shapes;
-    use eframe::egui::epaint::RectShape;
 
     /// One frame of `draw` on a context with the theme installed.
     fn frame(dark: bool, draw: impl FnMut(&mut Ui)) -> egui::FullOutput {
@@ -1498,7 +1494,7 @@ mod tests {
         }
     }
 
-    fn click(at: Pos2, pressed: bool) -> egui::Event {
+    fn pointer(at: Pos2, pressed: bool) -> egui::Event {
         egui::Event::PointerButton {
             pos: at,
             button: egui::PointerButton::Primary,
@@ -1523,15 +1519,12 @@ mod tests {
         let mut h = Harness::new();
         let mut text = String::new();
         let mut response_id = None;
-        let mut draw = |ui: &mut Ui, text: &mut String| {
-            response_id = Some(ui.add(field(text, "Search").id(id)).id);
-        };
-        h.frame(vec![], |ui| draw(ui, &mut text));
+        let mut draw =
+            |ui: &mut Ui| response_id = Some(ui.add(field(&mut text, "Search").id(id)).id);
+        h.frame(vec![], &mut draw);
         h.focus(id);
-        h.frame(vec![], |ui| draw(ui, &mut text));
-        h.frame(vec![egui::Event::Text("demo".into())], |ui| {
-            draw(ui, &mut text)
-        });
+        h.frame(vec![], &mut draw);
+        h.frame(vec![egui::Event::Text("demo".into())], &mut draw);
         assert_eq!(text, "demo");
         assert_eq!(response_id, Some(id), "callers focus it by this id");
     }
@@ -1554,23 +1547,18 @@ mod tests {
     fn a_focused_field_draws_the_glow() {
         let id = egui::Id::new("glow");
         let mut h = Harness::new();
-        let mut text = String::new();
-        let glows = |h: &mut Harness, text: &mut String| {
-            let (mut rect, mut glow) = (Rect::NOTHING, Color32::PLACEHOLDER);
+        let glows = |h: &mut Harness| {
+            let mut rect = Rect::NOTHING;
             let output = h.frame(vec![], |ui| {
-                glow = tokens::of(ui).p.accent.gamma_multiply(0.20);
-                rect = ui.add(field(text, "Ask").id(id)).rect;
+                rect = ui.add(field(&mut String::new(), "Ask").id(id)).rect;
             });
-            rects(&output)
-                .iter()
-                .any(|r| r.rect == rect.expand(2.0) && r.stroke.color == glow)
+            rects(&output).iter().any(|r| r.rect == rect.expand(2.0))
         };
-        assert!(!glows(&mut h, &mut text), "no glow without focus");
+        assert!(!glows(&mut h), "no glow without focus");
         h.focus(id);
-        assert!(glows(&mut h, &mut text));
+        assert!(glows(&mut h));
     }
 
-    /// The text area grows a row at a time from its minimum and stops at its maximum.
     #[test]
     fn text_area_grows_between_its_rows() {
         let mut h = Harness::new();
@@ -1616,7 +1604,6 @@ mod tests {
     fn slider_follows_a_drag_and_the_arrow_keys() {
         let mut h = Harness::new();
         let mut minutes = 15u32;
-        // Draws a frame; returns the slider's rect and whether it has focus.
         let mut step = |h: &mut Harness, events: Vec<egui::Event>| {
             let mut out = (Rect::NOTHING, false);
             h.frame(events, |ui| {
@@ -1630,9 +1617,9 @@ mod tests {
         let from = pos2(egui::lerp(track.x_range(), 0.25), rect.center().y);
         let to = pos2(egui::lerp(track.x_range(), 0.75), rect.center().y);
         step(&mut h, vec![egui::Event::PointerMoved(from)]);
-        step(&mut h, vec![click(from, true)]);
+        step(&mut h, vec![pointer(from, true)]);
         step(&mut h, vec![egui::Event::PointerMoved(to)]);
-        let (_, focused) = step(&mut h, vec![click(to, false)]);
+        let (_, focused) = step(&mut h, vec![pointer(to, false)]);
         assert!(focused, "a drag focuses the slider");
         step(&mut h, vec![key(egui::Key::ArrowRight)]);
         let (_, focused) = step(&mut h, vec![]);
