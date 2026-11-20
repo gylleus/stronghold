@@ -2,11 +2,10 @@
 //! the input focus ring, state pills and section labels. Colours and type come from
 //! [`super::tokens`].
 
-use eframe::egui::{
-    self, Color32, CornerRadius, Response, RichText, Sense, Stroke, StrokeKind, Ui, text::LayoutJob,
-};
+use eframe::egui::{self, Color32, Response, RichText, Ui};
 
-use super::tokens::{self, Weight, radius, ty};
+use super::kit;
+use super::tokens::{self, radius};
 
 /// A primary action button: accent-filled while `enabled`, plain otherwise. Interaction is
 /// still gated by `add_enabled`; this only styles the affordance.
@@ -28,55 +27,20 @@ pub fn app_title(ui: &mut Ui) {
 
 /// Draws the accent ring and its soft glow around a text box while it has focus.
 pub fn focus_ring(ui: &Ui, response: &Response) {
-    if !response.has_focus() {
-        return;
+    if response.has_focus() {
+        kit::focus_ring(ui, response.rect, radius::MD);
     }
-    let t = tokens::of(ui);
-    let rect = response.rect;
-    ui.painter().rect_stroke(
-        rect.expand(3.0),
-        CornerRadius::same(radius::MD + 3),
-        Stroke::new(3.0, t.p.accent.gamma_multiply(0.22)),
-        StrokeKind::Inside,
-    );
-    ui.painter().rect_stroke(
-        rect.expand(1.0),
-        CornerRadius::same(radius::MD + 1),
-        t.focus_ring(),
-        StrokeKind::Inside,
-    );
 }
 
 /// A small rounded badge tinted with `color`, e.g. a node state.
 pub fn state_pill(ui: &mut Ui, color: Color32, text: &str) -> Response {
-    let t = tokens::of(ui);
-    let font = ty::SMALL.weight(Weight::Medium).resolve(ui.ctx());
-    let galley = ui
-        .painter()
-        .layout_no_wrap(text.to_owned(), font, t.tint_text(color));
-    let size = egui::vec2(galley.size().x + 16.0, 20.0);
-    let (rect, response) = ui.allocate_exact_size(size, Sense::hover());
-    let painter = ui.painter();
-    painter.rect_filled(rect, CornerRadius::same(radius::PILL), t.tint_bg(color));
-    let at = egui::pos2(rect.left() + 8.0, rect.center().y - galley.size().y / 2.0);
-    painter.galley(at, galley, t.p.text);
-    response
+    kit::tint_pill(ui, color, false, text)
 }
 
 /// An uppercase section header, for sidebars and panels.
 pub fn section_label(ui: &mut Ui, text: &str) -> Response {
     ui.add_space(2.0);
-    let job = LayoutJob::single_section(
-        text.to_uppercase(),
-        egui::TextFormat {
-            font_id: ty::CAPTION.resolve(ui.ctx()),
-            extra_letter_spacing: ty::CAPTION.tracking,
-            line_height: ty::CAPTION.line_height,
-            color: tokens::of(ui).p.text_tertiary,
-            ..Default::default()
-        },
-    );
-    ui.label(job)
+    kit::caption(ui, text)
 }
 
 /// Teal of the "Open in Orca" button: apart from the accent, the King's gold and the state

@@ -8,8 +8,8 @@ mod sheet;
 mod shell;
 mod terminal;
 
-use super::tokens::Tokens;
 use eframe::egui;
+use stronghold::ui::tokens::Tokens;
 
 pub struct View {
     pub name: &'static str,

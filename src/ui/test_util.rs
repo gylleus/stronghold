@@ -7,26 +7,32 @@ const SCREEN: Rect = Rect::from_min_max(Pos2::ZERO, Pos2::new(1200.0, 900.0));
 /// Screen centre of the text `label` (its first row, so labels placed mid-line by a
 /// wrapping layout land right) in a frame's shapes.
 pub fn text_center(output: &egui::FullOutput, label: &str) -> Option<Pos2> {
-    fn walk(shape: &egui::Shape, label: &str) -> Option<Pos2> {
-        match shape {
-            egui::Shape::Text(t) if t.galley.text() == label => {
-                let row = t.galley.rows.first()?.rect_without_leading_space();
-                Some(t.pos + row.center().to_vec2())
-            }
-            egui::Shape::Vec(shapes) => shapes.iter().find_map(|s| walk(s, label)),
-            _ => None,
+    shapes(output).into_iter().find_map(|shape| match shape {
+        egui::Shape::Text(t) if t.galley.text() == label => {
+            let row = t.galley.rows.first()?.rect_without_leading_space();
+            Some(t.pos + row.center().to_vec2())
         }
-    }
-    output.shapes.iter().find_map(|c| walk(&c.shape, label))
+        _ => None,
+    })
 }
 
 /// Every text drawn in a frame.
 pub fn texts(output: &egui::FullOutput) -> Vec<String> {
-    fn walk(shape: &egui::Shape, out: &mut Vec<String>) {
+    shapes(output)
+        .into_iter()
+        .filter_map(|shape| match shape {
+            egui::Shape::Text(t) => Some(t.galley.text().to_owned()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Every shape drawn in a frame, nested `Shape::Vec`s flattened.
+pub fn shapes(output: &egui::FullOutput) -> Vec<&egui::Shape> {
+    fn walk<'a>(shape: &'a egui::Shape, out: &mut Vec<&'a egui::Shape>) {
         match shape {
-            egui::Shape::Text(t) => out.push(t.galley.text().to_owned()),
             egui::Shape::Vec(shapes) => shapes.iter().for_each(|s| walk(s, out)),
-            _ => {}
+            shape => out.push(shape),
         }
     }
     let mut out = Vec::new();
