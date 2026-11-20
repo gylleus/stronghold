@@ -15,11 +15,11 @@ fn main() {
     std::fs::create_dir_all(&out).unwrap();
     let gpu = headless::Gpu::new();
     let names = [
-        "Bram Namewright",
-        "Tova Cinderhall",
-        "Orrin Stoneledger",
+        "Brokk Freshtally",
+        "Master Nameplate",
+        "Captain Undertow",
         "Sir Flint",
-        "Captain Flake",
+        "Sir Brokk Stonehelm",
     ];
     let mut snapshot = ClanSnapshot::default();
     for (i, name) in names.into_iter().enumerate() {

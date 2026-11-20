@@ -164,7 +164,7 @@ fn parked_dwarf_shows_its_full_name_on_hover_and_remains_clickable() {
 }
 
 #[test]
-fn truncated_name_tag_is_also_a_hover_and_click_target() {
+fn wrapped_long_objective_tag_is_also_a_hover_and_click_target() {
     for parked in [false, true] {
         for zoom in [1.0, 2.0] {
             let mut h = Harness::new(NodeKind::Terminal, parked);
@@ -172,6 +172,65 @@ fn truncated_name_tag_is_also_a_hover_and_click_target() {
             let (output, _) = h.frame(vec![]);
             let tag = text_center(&output, NAME).expect("compact name tag is drawn");
             h.assert_hover_and_click(tag);
+        }
+    }
+}
+
+#[test]
+fn both_rows_of_a_full_dwarf_name_are_hover_and_click_targets() {
+    for parked in [false, true] {
+        for zoom in [1.0, 2.0] {
+            for row in 0..2 {
+                let mut h = Harness::new(NodeKind::Terminal, parked);
+                h.farm.set_reduce_motion(true);
+                h.snapshot
+                    .nodes
+                    .iter_mut()
+                    .find(|n| n.id.as_str() == "subject")
+                    .unwrap()
+                    .label = "Master Nameplate".into();
+                h.clan.sync(&h.snapshot);
+                h.farm.camera.zoom_at(SCREEN, h.body(), zoom);
+                let (output, _) = h.frame(vec![]);
+                fn find(shape: &egui::Shape) -> Option<&egui::epaint::TextShape> {
+                    match shape {
+                        egui::Shape::Text(t)
+                            if t.galley.text().replace('\n', " ") == "Master Nameplate" =>
+                        {
+                            Some(t)
+                        }
+                        egui::Shape::Vec(shapes) => shapes.iter().find_map(find),
+                        _ => None,
+                    }
+                }
+                let text = output
+                    .shapes
+                    .iter()
+                    .find_map(|s| find(&s.shape))
+                    .expect("full name tag");
+                assert!(!text.galley.elided);
+                if zoom == 1.0 {
+                    assert_eq!(text.galley.rows.len(), 2);
+                }
+                let at = text.pos
+                    + text.galley.rows[row.min(text.galley.rows.len() - 1)]
+                        .rect()
+                        .center()
+                        .to_vec2();
+                let id = NodeId("subject".into());
+                assert_eq!(
+                    h.frame(vec![Event::PointerMoved(at)]).1.hovered,
+                    Some(id.clone())
+                );
+                let button = |pressed| Event::PointerButton {
+                    pos: at,
+                    button: PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                };
+                h.frame(vec![button(true)]);
+                assert_eq!(h.frame(vec![button(false)]).1.clicked, Some(id));
+            }
         }
     }
 }
@@ -245,7 +304,7 @@ fn compact_hold_keeps_report_summaries_in_hover_and_only_paints_badges() {
 }
 
 #[test]
-fn compact_hold_name_tags_use_one_truncated_line() {
+fn long_objective_tags_wrap_then_ellipsize() {
     let mut h = Harness::new(NodeKind::Terminal, false);
     let (output, _) = h.frame(vec![]);
     fn check(shape: &egui::Shape) -> bool {
@@ -254,8 +313,8 @@ fn compact_hold_name_tags_use_one_truncated_line() {
                 assert!(text.galley.elided);
                 assert_eq!(
                     text.galley.rows.len(),
-                    1,
-                    "name tags must not stack captions"
+                    2,
+                    "long objectives must stay within two rows"
                 );
                 true
             }
@@ -349,8 +408,8 @@ fn all_tagged_dwarf_kinds_reveal_their_name_with_zoom_including_parked_dwarves()
                 h.farm.camera.zoom_at(SCREEN, anchor, zoom);
                 let output = h.frame(vec![]).0;
                 let galley = name_galley(&output, name);
-                assert_eq!(galley.rows.len(), 1);
-                let visible = galley.rows[0].glyphs.len();
+                assert!(galley.rows.len() <= 2);
+                let visible: usize = galley.rows.iter().map(|row| row.glyphs.len()).sum();
                 assert!(
                     visible >= previous,
                     "{kind:?}, parked {parked}, zoom {zoom}"
