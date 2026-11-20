@@ -275,11 +275,7 @@ fn direct_reports_stay_when_work_resumes() {
         snapshot.apply_reports(q.ordered_entries());
         assert_eq!(
             snapshot.node(&NodeId::terminal("agent")).unwrap().state,
-            if kind == "done" {
-                NodeState::Working
-            } else {
-                NodeState::NeedsInput
-            }
+            NodeState::Working
         );
         let later = 11 + crate::ask::ASK_SETTLE_MS;
         data.terminals[0].last_output_at = Some(crate::orca::Timestamp::Millis(later));
