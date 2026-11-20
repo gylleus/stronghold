@@ -1,5 +1,8 @@
 //! Public-client PKCE flow with a one-shot loopback callback and bounded token requests.
-use super::{Credentials, Error, Identity, Metadata, Result, discovery, now, random, valid_token};
+use super::{
+    ClientSecret, Credentials, Error, Identity, Metadata, Result, StaticProvider, discovery, now,
+    random, valid_token,
+};
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
@@ -23,6 +26,8 @@ struct Token {
     token_type: String,
     refresh_token: Option<String>,
     expires_in: Option<u64>,
+    // Lenient: a DCR server may send a non-string `scope`, which must still parse.
+    scope: Option<serde_json::Value>,
 }
 fn token(
     identity: &Identity,
@@ -57,6 +62,7 @@ fn token(
     Ok(credentials)
 }
 fn exchange(endpoint: &str, params: Vec<(&str, String)>, timeout: Duration) -> Result<Token> {
+    loopback_in_tests(endpoint);
     let mut response = discovery::agent(timeout)
         .post(endpoint)
         .send_form(params)
@@ -84,19 +90,22 @@ pub(super) fn refresh(
     timeout: Duration,
 ) -> Result<Credentials> {
     let endpoint = identity.endpoint(&metadata.token_endpoint)?;
-    let response = exchange(
-        endpoint.as_str(),
-        vec![
-            ("grant_type", "refresh_token".into()),
-            (
-                "refresh_token",
-                old.refresh_token.clone().ok_or(Error::NeedsLogin)?,
-            ),
-            ("client_id", old.client_id.clone()),
-            ("resource", identity.url.to_string()),
-        ],
-        timeout,
-    )?;
+    let mut params = vec![
+        ("grant_type", "refresh_token".into()),
+        (
+            "refresh_token",
+            old.refresh_token.clone().ok_or(Error::NeedsLogin)?,
+        ),
+        ("client_id", old.client_id.clone()),
+    ];
+    if metadata.static_client {
+        if let Some(secret) = &old.client_secret {
+            params.push(("client_secret", secret.clone()));
+        }
+    } else {
+        params.push(("resource", identity.url.to_string()));
+    }
+    let response = exchange(endpoint.as_str(), params, timeout)?;
     token(
         identity,
         metadata,
@@ -109,11 +118,16 @@ pub(super) fn refresh(
 pub(super) fn revoke(identity: &Identity, metadata: &Metadata, value: &Credentials) -> Result<()> {
     if let Some(endpoint) = &metadata.revocation_endpoint {
         let endpoint = identity.endpoint(endpoint)?;
+        loopback_in_tests(endpoint.as_str());
         let refresh = value.refresh_token.as_ref();
-        let response = discovery::agent(Duration::from_secs(3))
-            .post(endpoint.as_str())
-            .send_form([
-                ("token", refresh.unwrap_or(&value.access_token).as_str()),
+        let token = refresh.unwrap_or(&value.access_token).as_str();
+        let request = discovery::agent(Duration::from_secs(3)).post(endpoint.as_str());
+        let response = if metadata.static_client {
+            // Google's documented revoke form takes the token alone.
+            request.send_form([("token", token)])
+        } else {
+            request.send_form([
+                ("token", token),
                 (
                     "token_type_hint",
                     if refresh.is_some() {
@@ -124,7 +138,8 @@ pub(super) fn revoke(identity: &Identity, metadata: &Metadata, value: &Credentia
                 ),
                 ("client_id", value.client_id.as_str()),
             ])
-            .map_err(|_| Error::Network)?;
+        }
+        .map_err(|_| Error::Network)?;
         if !response.status().is_success() {
             return Err(Error::Network);
         }
@@ -138,12 +153,7 @@ pub(super) fn login(
 ) -> Result<(Metadata, Credentials)> {
     progress("Discovering authorization server…");
     let found = discovery::discover(identity)?;
-    let listener =
-        TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).map_err(|_| Error::Callback)?;
-    let redirect = format!(
-        "http://127.0.0.1:{}/callback",
-        listener.local_addr().map_err(|_| Error::Callback)?.port()
-    );
+    let (listener, redirect) = loopback("/callback")?;
     progress("Registering Stronghold…");
     let registration = serde_json::json!({
         "client_name": "Stronghold",
@@ -179,19 +189,12 @@ pub(super) fn login(
     {
         return Err(Error::Unsupported);
     }
-    let state = random()?;
-    let verifier = random()?;
-    let challenge = URL_SAFE_NO_PAD.encode(Sha256::digest(verifier.as_bytes()));
+    let pkce = Pkce::new()?;
     let mut authorization = found.authorization;
-    authorization.query_pairs_mut().extend_pairs([
-        ("response_type", "code"),
-        ("client_id", &registered.client_id),
-        ("redirect_uri", &redirect),
-        ("state", &state),
-        ("code_challenge", &challenge),
-        ("code_challenge_method", "S256"),
-        ("resource", identity.url.as_str()),
-    ]);
+    pkce.request(&mut authorization, &registered.client_id, &redirect);
+    authorization
+        .query_pairs_mut()
+        .append_pair("resource", identity.url.as_str());
     if !found.metadata.scopes.is_empty() {
         authorization
             .query_pairs_mut()
@@ -201,8 +204,9 @@ pub(super) fn login(
     opener(&authorization)?;
     let code = callback(
         listener,
-        &state,
+        &pkce.state,
         &found.metadata.issuer,
+        "/callback",
         Duration::from_secs(300),
     )?;
     progress("Saving login…");
@@ -213,7 +217,7 @@ pub(super) fn login(
             ("code", code),
             ("redirect_uri", redirect),
             ("client_id", registered.client_id.clone()),
-            ("code_verifier", verifier),
+            ("code_verifier", pkce.verifier),
             ("resource", identity.url.to_string()),
         ],
         Duration::from_secs(10),
@@ -228,10 +232,121 @@ pub(super) fn login(
     )?;
     Ok((found.metadata, credentials))
 }
+/// PKCE login for a pre-registered client; the metadata it returns pins the provider's endpoints.
+pub(super) fn login_static(
+    provider: &StaticProvider,
+    client: &ClientSecret,
+    opener: impl FnOnce(&Url) -> Result<()>,
+    progress: impl Fn(&str),
+) -> Result<(Metadata, Credentials)> {
+    let identity = &provider.identity;
+    let mut authorization = identity.endpoint(&provider.authorization)?;
+    let token_endpoint = identity.endpoint(&provider.token)?;
+    loopback_in_tests(authorization.as_str());
+    // Google's documented loopback redirect is the bare root.
+    let (listener, redirect) = loopback("")?;
+    let pkce = Pkce::new()?;
+    pkce.request(&mut authorization, &client.id, &redirect);
+    authorization.query_pairs_mut().extend_pairs([
+        ("scope", provider.scope),
+        // Google issues a refresh token only for offline access on a consent prompt.
+        ("access_type", "offline"),
+        ("prompt", "consent"),
+    ]);
+    progress("Waiting for browser login…");
+    opener(&authorization)?;
+    let code = callback(
+        listener,
+        &pkce.state,
+        &provider.issuer,
+        "/",
+        Duration::from_secs(300),
+    )?;
+    progress("Saving login…");
+    let response = exchange(
+        token_endpoint.as_str(),
+        vec![
+            ("grant_type", "authorization_code".into()),
+            ("code", code),
+            ("redirect_uri", redirect),
+            ("client_id", client.id.clone()),
+            ("client_secret", client.secret.clone()),
+            ("code_verifier", pkce.verifier),
+        ],
+        Duration::from_secs(10),
+    )?;
+    // A broader or partial grant is refused, not stored.
+    let granted: Vec<_> = response
+        .scope
+        .as_ref()
+        .and_then(|s| s.as_str())
+        .unwrap_or_default()
+        .split_whitespace()
+        .collect();
+    if granted != [provider.scope] || response.refresh_token.is_none() {
+        return Err(Error::Response);
+    }
+    let metadata = Metadata {
+        url: identity.url.to_string(),
+        issuer: provider.issuer.clone(),
+        token_endpoint: provider.token.clone(),
+        revocation_endpoint: Some(provider.revocation.clone()),
+        scopes: vec![provider.scope.into()],
+        needs_login: false,
+        static_client: true,
+        login_id: Some(random()?),
+    };
+    let credentials = token(
+        identity,
+        &metadata,
+        client.id.clone(),
+        Some(client.secret.clone()),
+        None,
+        response,
+    )?;
+    Ok((metadata, credentials))
+}
+fn loopback_in_tests(_endpoint: &str) {
+    #[cfg(test)]
+    assert!(
+        _endpoint.starts_with("http://127.0.0.1:"),
+        "tests must stay on loopback"
+    );
+}
+fn loopback(suffix: &str) -> Result<(TcpListener, String)> {
+    let listener =
+        TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).map_err(|_| Error::Callback)?;
+    let port = listener.local_addr().map_err(|_| Error::Callback)?.port();
+    Ok((listener, format!("http://127.0.0.1:{port}{suffix}")))
+}
+struct Pkce {
+    state: String,
+    verifier: String,
+}
+impl Pkce {
+    fn new() -> Result<Self> {
+        Ok(Self {
+            state: random()?,
+            verifier: random()?,
+        })
+    }
+    fn request(&self, url: &mut Url, client_id: &str, redirect: &str) {
+        let challenge = URL_SAFE_NO_PAD.encode(Sha256::digest(self.verifier.as_bytes()));
+        url.query_pairs_mut().extend_pairs([
+            ("response_type", "code"),
+            ("client_id", client_id),
+            ("redirect_uri", redirect),
+            ("state", &self.state),
+            ("code_challenge", &challenge),
+            ("code_challenge_method", "S256"),
+        ]);
+    }
+}
 pub(super) fn callback(
     listener: TcpListener,
     state: &str,
     issuer: &str,
+    path: &str,
     timeout: Duration,
 ) -> Result<String> {
     listener
@@ -241,7 +356,7 @@ pub(super) fn callback(
     while Instant::now() < deadline {
         match listener.accept() {
             Ok((mut stream, _)) => {
-                let outcome = callback_request(&mut stream, state, issuer, deadline);
+                let outcome = callback_request(&mut stream, state, issuer, path, deadline);
                 let (status, body) = if outcome.is_some() {
                     ("200 OK", "You can close this tab and return to Stronghold.")
                 } else {
@@ -269,6 +384,7 @@ fn callback_request(
     stream: &mut TcpStream,
     state: &str,
     issuer: &str,
+    path: &str,
     deadline: Instant,
 ) -> Option<Result<String>> {
     let deadline = deadline.min(Instant::now() + Duration::from_secs(1));
@@ -298,11 +414,9 @@ fn callback_request(
         return None;
     }
     let target = words.next()?;
-    if !target.starts_with("/callback?") {
-        return None;
-    }
+    target.strip_prefix(path)?.strip_prefix('?')?;
     let url = Url::parse(&format!("http://127.0.0.1{target}")).ok()?;
-    if url.path() != "/callback" || url.fragment().is_some() {
+    if url.path() != path || url.fragment().is_some() {
         return None;
     }
     let mut params = std::collections::BTreeMap::new();
@@ -346,6 +460,26 @@ fn drain_headers(stream: &mut TcpStream, deadline: Instant) {
             if matched == 4 {
                 return;
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn token_scope_of_any_json_shape_still_parses() {
+        for scope in [
+            serde_json::json!("read"),
+            serde_json::json!(["read"]),
+            serde_json::json!(1),
+        ] {
+            let token: Token = serde_json::from_value(serde_json::json!({
+                "access_token": "fake-access", "token_type": "Bearer", "scope": scope
+            }))
+            .unwrap();
+            assert_eq!(token.access_token, "fake-access");
         }
     }
 }
