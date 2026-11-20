@@ -349,7 +349,7 @@ impl Draft {
     }
     /// Pending and on its way to an automatic send: scheduled, automatic, or a reply verifying
     /// or verified.
-    fn automatic_pending(&self) -> bool {
+    pub(crate) fn automatic_pending(&self) -> bool {
         self.status == DraftStatus::Pending
             && (self.automatic
                 || self.auto_at_ms.is_some()
@@ -456,6 +456,13 @@ impl Draft {
             }
     }
 
+    /// Whose name signs the post: the requesting dwarf's, else the Envoy's.
+    pub(crate) fn signer(&self) -> &str {
+        self.request
+            .as_ref()
+            .map_or("Envoy", |r| r.requester.as_str())
+    }
+
     pub fn outbound(&self) -> Result<OutboundMessage, String> {
         self.validate()?;
         if self.kind == DraftKind::LedgerProposal {
@@ -469,11 +476,7 @@ impl Draft {
         } else {
             super::message::Attribution::Unapproved
         };
-        let name = self
-            .request
-            .as_ref()
-            .map_or("Envoy", |r| r.requester.as_str());
-        let text = super::message::render(self.sent_body(), attribution, name);
+        let text = super::message::render(self.sent_body(), attribution, self.signer());
         Ok(OutboundMessage {
             conversation: conversation.into(),
             thread_ts: self.thread_ts.clone(),

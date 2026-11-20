@@ -16,6 +16,7 @@ fn event(text: &str) -> InboundEvent {
         text: text.into(),
         kind: EventKind::ThreadReply,
         permalink: None,
+        email: None,
     }
 }
 
