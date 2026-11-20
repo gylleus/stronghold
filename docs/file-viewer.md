@@ -11,6 +11,34 @@ These shortcuts work while typing and from popped-out panes; they raise the rele
 window when needed. Both appear in keyboard help and the command palette and can be
 changed in Settings → Keyboard.
 
+**Tabs** keep different reports, images, and folders open together. Links from agent
+messages open a tab or focus an existing one for that path. Folder clicks navigate
+inside the current tab; Command-click, middle-click, or **Open in new tab** in the
+filename menu opens a separate tab. Use **+ Tab** or Command–T for a blank tab, **×**
+or Command–W to close it, and Control–Tab / Control–Shift–Tab to switch tabs. The last
+tab closes to an empty reader, never the app window. Tabs are kept for this launch;
+recent paths remain saved between launches. At most twelve tabs can be open.
+
+Each tab remembers its navigation history, document scroll position, image zoom,
+and folder filter, selected file, hidden-file setting, and scroll position. Back
+and Forward restore that context. In the main Files view or its pop-out,
+Command–[ / Command–] navigate history and Command–Up opens the parent folder.
+Arrow keys select folder entries and Enter opens the selection; text inputs keep
+their editing keys. The **?** menu lists these shortcuts. Existing configurable
+Hold/Files switching shortcuts retain priority.
+
+Breadcrumbs jump to parent folders; **…** reveals earlier ancestors in long paths.
+The optional **Folder sidebar** previews siblings without repeatedly navigating
+Back. It is resizable and appears when the content area is at least 640 points wide;
+narrow windows retain the full-width preview. Images support **− / +** zoom from
+10% to 800%, plus drag-to-pan and scrolling.
+
+The active tab watches its file or folder and refreshes automatically, including
+files saved through atomic replacement. Reloads keep the current reading position
+and keep the old content visible until the new read finishes. Watch failures show
+a message and leave manual Reload available. Inactive tabs retain their places
+and histories, release decoded content and watches, and reread when selected.
+
 This full-width reading view avoids adding another narrow column to the Hold. It
 reuses the chat CommonMark renderer and the native pane-window lifecycle rather than
 introducing a browser or a second Markdown implementation.
@@ -67,6 +95,9 @@ cargo run --example file_viewer -- docs/assets/tests/file-viewer
 The example uses `examples/support/headless.rs`: an offscreen wgpu target with no
 window or browser. It renders the real reader with fixtures under `tests/fixtures/files`.
 
+- [Tabs and folder sidebar, desktop](assets/tests/file-viewer/tabs-desktop.png)
+- [Tabs, narrow window](assets/tests/file-viewer/tabs-narrow.png)
+- [Image zoom](assets/tests/file-viewer/image-zoom.png)
 - [Folder explorer, desktop](assets/tests/file-viewer/folder-desktop.png)
 - [Folder explorer, narrow window](assets/tests/file-viewer/folder-narrow.png)
 - [Rendered report, desktop](assets/tests/file-viewer/report-desktop.png)
