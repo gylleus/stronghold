@@ -5,6 +5,7 @@ use super::*;
 use crate::agent_reports::envoy::asks::{canonical_thread, is_open_ask, no_roots};
 use crate::agent_reports::{ExpiryReason, Report, Store};
 use crate::attention::{AttentionQueue, Entry};
+use crate::envoy::settings::Source;
 use crate::envoy::worker::ThreadRead;
 
 /// An open ask's thread is read at most this often without new activity in it.
@@ -179,7 +180,12 @@ impl AppEnvoy {
                 _ => {
                     let meta = store.asks.meta(report);
                     let since = report.at_ms.max(meta.restored_ms.unwrap_or(i64::MIN));
-                    if replied(since, self.user_id(), &thread, self.drafts()) {
+                    let user = if Source::of_conversation(conversation) == Source::Gmail {
+                        &self.inbox.gmail.address
+                    } else {
+                        self.user_id()
+                    };
+                    if replied(since, user, &thread, self.drafts()) {
                         expired.push(read.item);
                     }
                 }

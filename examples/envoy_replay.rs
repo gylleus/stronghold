@@ -75,6 +75,7 @@ fn event(
         user_name: who.1.into(),
         text: text.into(),
         kind,
+        email: None,
     }
 }
 

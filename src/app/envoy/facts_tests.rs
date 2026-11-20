@@ -26,6 +26,7 @@ fn event(conversation: &str, text: &str, age_s: i64) -> InboundEvent {
         text: text.into(),
         kind: EventKind::Mention,
         permalink: Some("https://example.slack.com/archives/C0ALERTS1/p1".into()),
+        email: None,
     }
 }
 

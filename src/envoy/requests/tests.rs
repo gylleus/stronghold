@@ -275,6 +275,7 @@ fn relayed_reply_is_bounded_but_status_retains_full_unicode_text() {
         text: "🦀".repeat(2100),
         kind: super::super::channel::EventKind::ThreadReply,
         permalink: Some("https://example.slack.com/archives/D123/p2000001".into()),
+        email: None,
     };
     store.reply(&id, &event).unwrap();
     let delivery = &store.get(&id).unwrap().deliveries[0];

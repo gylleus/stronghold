@@ -9,7 +9,7 @@ use crate::{
 };
 
 const FILE: &str = "failure-episodes.json";
-const NODE_PREFIX: &str = "run-failures:";
+pub(super) const NODE_PREFIX: &str = "run-failures:";
 
 pub(super) fn refresh(
     store: &mut Store,
