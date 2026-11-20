@@ -281,6 +281,10 @@ impl SettingsPane {
         &self.applied.art
     }
 
+    pub fn interface_palette(&self) -> crate::ui::tokens::Direction {
+        self.applied.interface_palette
+    }
+
     pub fn path(&self) -> Option<&std::path::Path> {
         self.path.as_deref()
     }
@@ -376,7 +380,9 @@ impl SettingsPane {
             .show(ctx, |ui| {
                 ui.horizontal_top(|ui| {
                     ui.vertical(|ui| {
-                        ui.set_width(110.0);
+                        // Grows to the longest title rather than breaking one mid-word.
+                        ui.set_min_width(110.0);
+                        ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
                         for section in Section::ALL {
                             let text = RichText::new(section.title()).size(15.0);
                             ui.selectable_value(&mut self.section, section, text);
@@ -454,6 +460,13 @@ impl SettingsPane {
             Section::Keyboard => keyboard::section(self, ui),
             Section::Worktrees => worktrees::section(self, ui, &cx.cleanup, out),
             Section::General => {
+                if let Some(palette) =
+                    general::interface_colours(ui, self.applied.interface_palette)
+                {
+                    let mut next = self.applied.clone();
+                    next.interface_palette = palette;
+                    self.commit(next);
+                }
                 let mut show = !self.applied.hide_plain_terminals;
                 if ui.checkbox(&mut show, "Show plain terminals").on_hover_text(
                     "Show known shell processes as small lanterns in the hold. They are not dwarves."

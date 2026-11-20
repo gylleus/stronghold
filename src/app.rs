@@ -1400,6 +1400,8 @@ impl eframe::App for StrongholdApp {
     }
 
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        // The saved palette, at startup and as soon as Settings changes it.
+        ui::theme::set_direction(ctx, self.whip_window.interface_palette());
         if let Some(spend) = self.spend.latest() {
             self.farm.spend = spend;
         }
