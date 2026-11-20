@@ -37,7 +37,7 @@ use stronghold::{
     status_summary::mission::Mission,
     ui::{
         self,
-        chat::{ChatPanelState, ChatView, TranscriptView, chat_ui, tool_label},
+        chat::{ChatPanelState, ChatView, TranscriptView, chat_ui, node_names},
         clan_view::ClanView,
         farm::FarmView,
         graveyard::{ActEnv, GraveyardModal},
@@ -397,37 +397,33 @@ fn hold(shooter: &Shooter, dark: bool) {
 /// permission card and the input box.
 fn king_chat(shooter: &Shooter, dark: bool) {
     let transcript = king_transcript();
-    let expand = transcript
-        .items
-        .iter()
-        .filter_map(|item| match item {
-            ChatItem::Tool(call) => Some(call),
-            _ => None,
-        })
-        .nth(1)
-        .map(|call| format!("{}{}", ui::icons::CHECK, tool_label(call)))
-        .unwrap();
-    let mut state = ChatPanelState::default();
-    let ctx = context(dark);
-    let mut capture = shooter.capture(&ctx, [560, 820]);
-    let mut draw = |ui: &mut egui::Ui| {
-        egui::CentralPanel::default().show(ui, |ui| {
-            chat_ui(
-                ui,
-                &mut state,
-                ChatView {
-                    transcript: &transcript,
-                    state: &SessionState::Ready,
-                    is_node: &|id: &NodeId| id.as_str() == "term:w-tax",
-                    auto_mode: false,
-                },
-            );
-        });
-    };
-    capture.idle(0.5, &mut draw);
-    capture.click(&expand, &mut draw);
-    capture.idle(1.0, &mut draw);
-    shooter.save(&mut capture, "king-chat", dark);
+    let snapshot = clan();
+    let names = node_names(Some(&snapshot));
+    // The pane, and the whole conversation from its first message.
+    for (name, size) in [("king-chat", [560, 820]), ("king-chat-full", [560, 1400])] {
+        let mut state = ChatPanelState::default();
+        let ctx = context(dark);
+        let mut capture = shooter.capture(&ctx, size);
+        let mut draw = |ui: &mut egui::Ui| {
+            egui::CentralPanel::default().show(ui, |ui| {
+                chat_ui(
+                    ui,
+                    &mut state,
+                    ChatView {
+                        transcript: &transcript,
+                        state: &SessionState::Ready,
+                        node_name: &names,
+                        auto_mode: false,
+                        speak_replies: false,
+                    },
+                );
+            });
+        };
+        capture.idle(0.5, &mut draw);
+        capture.click("get_agent", &mut draw);
+        capture.idle(1.0, &mut draw);
+        shooter.save(&mut capture, name, dark);
+    }
 }
 
 fn king_transcript() -> Transcript {
@@ -489,6 +485,9 @@ fn king_transcript() -> Transcript {
         &mut t,
         &[r#"{"type":"result","subtype":"success","is_error":false}"#.into()],
     );
+    t.context_tokens = Some(84_000);
+    t.context_window = Some(200_000);
+    t.cost_usd = 3.18;
     t
 }
 
@@ -1285,8 +1284,11 @@ fn shell(shooter: &Shooter, dark: bool) {
                         ChatView {
                             transcript: self.transcript,
                             state: &SessionState::Ready,
-                            is_node: &|id: &NodeId| id.as_str() == "term:w-tax",
+                            node_name: &|id: &NodeId| {
+                                (id.as_str() == "term:w-tax").then(|| "Dvalin Copperkey".into())
+                            },
                             auto_mode: false,
+                            speak_replies: false,
                         },
                     );
                 }
