@@ -40,11 +40,9 @@ fn main() {
     capture.idle(0.3, &mut draw);
     capture.shot(&path.replace(".png", "-write-off.png"));
     capture.click("Enabled", &mut draw);
-    // egui hides tooltips after a click, so leave and come back to "Enabled" (fixed layout).
-    for (time, pos) in [(5.0, egui::pos2(5.0, 5.0)), (5.1, egui::pos2(172.0, 115.0))] {
-        let input = headless::input([width, 240], time, vec![egui::Event::PointerMoved(pos)]);
-        capture.frame(input, &mut draw);
-    }
+    // egui hides tooltips after a click until the pointer moves on and back.
+    capture.hover("Gmail", &mut draw);
+    capture.hover("Enabled", &mut draw);
     capture.idle(1.5, &mut draw);
     capture.shot(&path.replace(".png", "-gmail-hover.png"));
     assert!(!settings.sources.slack.write, "the Slack box toggles write");

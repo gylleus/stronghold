@@ -169,6 +169,14 @@ impl<'a> Capture<'a> {
         self.frame(self.next(vec![button(false)]), &mut draw);
     }
 
+    /// Rests the pointer on the text `label`; `idle` afterwards lets its tooltip appear.
+    pub fn hover(&mut self, label: &str, mut draw: impl FnMut(&mut egui::Ui)) {
+        let at = self
+            .frame_finding(self.next(vec![]), &mut draw, Some(label))
+            .unwrap_or_else(|| panic!("no {label}"));
+        self.frame(self.next(vec![egui::Event::PointerMoved(at)]), &mut draw);
+    }
+
     /// Draws `seconds` of frames, pausing between them so background threads can answer.
     pub fn idle(&mut self, seconds: f64, mut draw: impl FnMut(&mut egui::Ui)) {
         for _ in 0..(seconds / 0.1) as usize {
