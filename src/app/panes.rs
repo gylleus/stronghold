@@ -235,7 +235,6 @@ impl StrongholdApp {
             ui.weak("Waiting for the first clan poll…");
             return;
         };
-        ui.strong("Reports & attention");
         if let Some(error) = &self.reports_panel.error {
             ui.colored_label(ui.visuals().error_fg_color, error);
         }
@@ -259,13 +258,20 @@ impl StrongholdApp {
         let mut open_graveyard = false;
         let response = egui::Frame::side_top_panel(ui.style())
             .show(ui, |ui| {
-                ui::sidebar::sidebar_cached(ui, snapshot, cache, filter, |ui| {
-                    open_graveyard = ui
-                        .link(format!("Graveyard ({dead})"))
-                        .on_hover_text("The dead dwarves and their eulogies")
-                        .clicked();
-                    whip_pick = whip_log.section(ui, whip_status, snapshot, now_ms);
-                })
+                ui::sidebar::sidebar_selected(
+                    ui,
+                    snapshot,
+                    cache,
+                    filter,
+                    self.selected.as_ref(),
+                    |ui| {
+                        open_graveyard = ui
+                            .link(format!("Graveyard ({dead})"))
+                            .on_hover_text("The dead dwarves and their eulogies")
+                            .clicked();
+                        whip_pick = whip_log.section(ui, whip_status, snapshot, now_ms);
+                    },
+                )
             })
             .inner;
         if open_graveyard {

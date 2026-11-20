@@ -468,10 +468,16 @@ fn clicking_a_loose_terminal_selects_and_pans_to_it() {
 fn repo_plus_button_asks_for_a_new_session_in_that_repo() {
     let s = snapshot();
     let mut filter = ClanFilter::default();
-    let response = crate::ui::test_util::click_label("+", |ui| sidebar(ui, &s, &mut filter));
-    let repo = response.new_session_repo.expect("a repo");
-    assert_ne!(repo, NO_REPO);
-    assert!(repo_groups(&s).iter().any(|g| g.repo == repo));
+    let repo = repo_groups(&s)
+        .into_iter()
+        .map(|g| g.repo)
+        .find(|r| r != NO_REPO && r != RESTING_AREA)
+        .expect("a repo");
+    // The "+" shows while the pointer is on the repo's row.
+    let plus = crate::ui::icons::PLUS.to_string();
+    let response =
+        crate::ui::test_util::click_labels(&[&repo, &plus], |ui| sidebar(ui, &s, &mut filter));
+    assert_eq!(response.new_session_repo, Some(repo));
     assert_eq!(response.focus_repo, None);
 }
 
@@ -515,4 +521,44 @@ fn a_risen_loose_terminal_carries_its_rising() {
             .filter(|r| r.id != id("loose"))
             .all(|r| r.risen.is_none())
     );
+}
+
+#[test]
+fn the_caret_collapses_a_repo_without_focusing_it() {
+    let s = snapshot();
+    let mut filter = ClanFilter::default();
+    let caret = crate::ui::icons::CARET_DOWN.to_string();
+    let response = crate::ui::test_util::click_label(&caret, |ui| sidebar(ui, &s, &mut filter));
+    assert_eq!(response.focus_repo, None);
+    assert_eq!(response.select, None);
+    let after = crate::ui::test_util::after_clicks(&[&caret], |ui| {
+        sidebar(ui, &s, &mut filter);
+    });
+    assert!(
+        crate::ui::test_util::text_center(&after, &crate::ui::icons::CARET_RIGHT.to_string())
+            .is_some()
+    );
+}
+
+#[test]
+fn the_selected_row_is_tinted() {
+    let s = snapshot();
+    let mut filter = ClanFilter::default();
+    let mut cache = SidebarCache::default();
+    let mut tinted = |selected: Option<&NodeId>| {
+        let ctx = egui::Context::default();
+        let mut active = None;
+        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            active = Some(crate::ui::tokens::of(ui).p.active);
+            sidebar_selected(ui, &s, &mut cache, &mut filter, selected, |_| {});
+        });
+        output.textures_delta.clear();
+        let active = active.unwrap();
+        crate::ui::test_util::shapes(&output)
+            .into_iter()
+            .filter(|shape| matches!(shape, egui::Shape::Rect(r) if r.fill == active))
+            .count()
+    };
+    assert_eq!(tinted(None), 0);
+    assert_eq!(tinted(Some(&id("loose"))), 1);
 }

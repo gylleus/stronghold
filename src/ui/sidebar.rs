@@ -2,12 +2,16 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use eframe::egui::{self, RichText, Sense, Ui};
+use eframe::egui::{self, Rect, Sense, Ui, collapsing_header::CollapsingState, vec2};
 
 use crate::model::{ClanSnapshot, Node, NodeId, NodeKind, NodeState, RepoIndex, TaskCounts};
 use crate::park::RESTING_AREA;
 use crate::risen::RisenAgent;
-use crate::ui::clan_view::{kind_label, state_color, state_label};
+use crate::ui::clan_view::{kind_label, state_label};
+use crate::ui::{
+    icons, kit,
+    tokens::{self, Tone, space, ty},
+};
 
 pub use crate::model::{NO_REPO, node_repo, repo_of};
 
@@ -29,7 +33,6 @@ const ALL_KINDS: [NodeKind; 8] = [
     NodeKind::Terminal,
     NodeKind::Subagent,
 ];
-const DOT_RADIUS: f32 = 5.0;
 
 /// Which nodes the farm shows. Empty sets mean "all".
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -433,13 +436,13 @@ impl SidebarCache {
     }
 }
 
-/// Draws the run list and filter controls; edits `filter` in place.
+/// Draws the repo tree and filter controls; edits `filter` in place.
 pub fn sidebar(ui: &mut Ui, snapshot: &ClanSnapshot, filter: &mut ClanFilter) -> SidebarResponse {
     sidebar_with(ui, snapshot, filter, |_| {})
 }
 
-/// Like [`sidebar`], with `extra` sections (e.g. the whip log) drawn between the runs and the
-/// filters, inside the sidebar's scroll area.
+/// Like [`sidebar`], with `extra` sections (e.g. the whip log) drawn after the repos, inside
+/// the sidebar's scroll area.
 pub fn sidebar_with(
     ui: &mut Ui,
     snapshot: &ClanSnapshot,
@@ -458,36 +461,60 @@ pub fn sidebar_cached(
     filter: &mut ClanFilter,
     extra: impl FnOnce(&mut Ui),
 ) -> SidebarResponse {
+    sidebar_selected(ui, snapshot, cache, filter, None, extra)
+}
+
+/// Like [`sidebar_cached`], tinting the row of the `selected` node.
+pub fn sidebar_selected(
+    ui: &mut Ui,
+    snapshot: &ClanSnapshot,
+    cache: &mut SidebarCache,
+    filter: &mut ClanFilter,
+    selected: Option<&NodeId>,
+    extra: impl FnOnce(&mut Ui),
+) -> SidebarResponse {
     let before = filter.clone();
     let mut response = SidebarResponse::default();
     egui::ScrollArea::vertical()
         .auto_shrink([false, false])
         .show(ui, |ui| {
-            let groups = &cache.derived(snapshot).groups;
-            let title = format!(
-                "Repos ({}) · {} run{}",
-                groups.len(),
-                snapshot.runs.len(),
-                if snapshot.runs.len() == 1 { "" } else { "s" }
+            ui.spacing_mut().item_spacing.y = 1.0;
+            let filters_id = ui.make_persistent_id("sidebar_filters");
+            let mut filters_open = ui
+                .ctx()
+                .data_mut(|d| *d.get_persisted_mut_or(filters_id, false));
+            let runs = snapshot.runs.len();
+            let count = format!(
+                "{} · {runs} run{}",
+                cache.derived(snapshot).groups.len(),
+                if runs == 1 { "" } else { "s" }
             );
-            egui::CollapsingHeader::new(title)
-                .id_salt("repos_section")
-                .default_open(true)
-                .show(ui, |ui| {
-                    repos_section(ui, snapshot, groups, &mut response);
-                });
+            kit::section_header(ui, "Repos", Some(&count), |ui| {
+                let button = kit::icon_button(icons::FUNNEL)
+                    .small()
+                    .show(ui)
+                    .on_hover_text(if filters_open {
+                        "Hide filters"
+                    } else {
+                        "Filters"
+                    });
+                if filter.is_active() {
+                    kit::badge_on(ui, button.rect, Tone::Accent, None);
+                }
+                if button.clicked() {
+                    filters_open = !filters_open;
+                    ui.ctx()
+                        .data_mut(|d| d.insert_persisted(filters_id, filters_open));
+                }
+            });
+            if filters_open {
+                response.close_shown = filters_section(ui, snapshot, cache, filter);
+                ui.add_space(space::LG);
+            }
+            let groups = &cache.derived(snapshot).groups;
+            repos_section(ui, snapshot, groups, selected, &mut response);
+            ui.add_space(space::XL);
             extra(ui);
-            egui::CollapsingHeader::new("Filters")
-                .default_open(true)
-                .show(ui, |ui| {
-                    filters_section(ui, snapshot, cache, filter);
-                    response.close_shown = ui
-                        .button("Close shown…")
-                        .on_hover_text(
-                            "Kill the loose terminals and workers the filter shows (asks first)",
-                        )
-                        .clicked();
-                });
         });
     response.filter_changed = *filter != before;
     response
@@ -497,6 +524,7 @@ fn repos_section(
     ui: &mut Ui,
     snapshot: &ClanSnapshot,
     groups: &[RepoView],
+    selected: Option<&NodeId>,
     response: &mut SidebarResponse,
 ) {
     if groups.is_empty() {
@@ -511,170 +539,273 @@ fn repos_section(
     }
     for group in groups {
         let id = ui.make_persistent_id(("repo_group", &group.repo));
-        egui::collapsing_header::CollapsingState::load_with_default_open(ui.ctx(), id, true)
-            .show_header(ui, |ui| repo_header(ui, group, response))
-            .body(|ui| {
-                runs_section(ui, snapshot, &group.runs, response);
-                loose_section(ui, &group.loose, response);
+        let mut state = CollapsingState::load_with_default_open(ui.ctx(), id, true);
+        if repo_row(ui, group, state.is_open(), response) {
+            state.toggle(ui);
+        }
+        state.store(ui.ctx());
+        if state.is_open() {
+            ui.horizontal_top(|ui| {
+                ui.add_space(22.0 - ui.spacing().item_spacing.x);
+                ui.vertical(|ui| {
+                    ui.spacing_mut().item_spacing.y = 1.0;
+                    runs_section(ui, snapshot, &group.runs, selected, response);
+                    loose_section(ui, &group.loose, selected, response);
+                });
             });
+        }
     }
 }
 
-/// The repo header's "+": opens "New dwarf…" with the repo picked.
-fn new_session_button(ui: &mut Ui, group: &RepoView, response: &mut SidebarResponse) {
-    if group.repo == NO_REPO || group.repo == RESTING_AREA {
-        return;
+/// A repo's row: caret, folder, name and how many dwarves it holds; a "+" on hover. Returns
+/// whether the caret was clicked.
+fn repo_row(ui: &mut Ui, group: &RepoView, open: bool, response: &mut SidebarResponse) -> bool {
+    let t = tokens::of(ui);
+    let h = 30.0;
+    let ahead = Rect::from_min_size(ui.cursor().min, vec2(ui.available_width(), h));
+    let hovered = ui.rect_contains_pointer(ahead);
+    let can_add = group.repo != NO_REPO && group.repo != RESTING_AREA;
+    let count = group.states.values().sum::<usize>().max(group.loose.len());
+    let mut toggle = false;
+    let mut add = false;
+    let row = ui
+        .scope(|ui| {
+            plain_labels(ui);
+            kit::row(
+                ui,
+                kit::Row {
+                    title: &group.repo,
+                    subtitle: None,
+                    selected: false,
+                    hovered: false,
+                    height: h,
+                },
+                |ui| {
+                    ui.spacing_mut().item_spacing.x = space::SM;
+                    let caret = kit::icon_text(
+                        ui,
+                        if open {
+                            icons::CARET_DOWN
+                        } else {
+                            icons::CARET_RIGHT
+                        },
+                        12.0,
+                        t.p.text_tertiary,
+                    );
+                    // Registered over the row, so it takes the click.
+                    toggle = ui
+                        .interact(
+                            caret.rect.expand(4.0),
+                            ui.id().with("caret"),
+                            Sense::click(),
+                        )
+                        .on_hover_text(if open { "Collapse" } else { "Expand" })
+                        .clicked();
+                    kit::icon_text(ui, icons::FOLDER, 16.0, t.p.text_secondary);
+                },
+                |ui| {
+                    kit::text_line(ui, &count.to_string(), ty::SMALL, t.p.text_tertiary);
+                    if hovered && can_add {
+                        add = kit::icon_button(icons::PLUS)
+                            .small()
+                            .show(ui)
+                            .on_hover_text(format!("New dwarf in {}…", group.repo))
+                            .clicked();
+                    }
+                },
+            )
+        })
+        .inner;
+    if row
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+        .on_hover_text(repo_hover(group))
+        .clicked()
+    {
+        response.focus_repo = Some(group.repo.clone());
     }
-    let button = ui
-        .small_button("+")
-        .on_hover_text(format!("New dwarf in {}…", group.repo));
-    if button.clicked() {
+    if add {
         response.new_session_repo = Some(group.repo.clone());
     }
+    toggle
 }
 
-/// A repo's header: its name (click to focus its region) and node counts per state.
-fn repo_header(ui: &mut Ui, group: &RepoView, response: &mut SidebarResponse) {
+fn repo_hover(group: &RepoView) -> String {
     let runs = group.runs.len();
-    let hover = format!(
-        "{}: {runs} run{} · {} loose terminal{}\n\nClick to focus its region",
+    let states: Vec<String> = ALL_STATES
+        .iter()
+        .filter_map(|s| {
+            group
+                .states
+                .get(s)
+                .map(|n| format!("{n} {}", state_label(*s)))
+        })
+        .collect();
+    format!(
+        "{}: {runs} run{} · {} loose terminal{}{}\n\nClick to focus its region",
         group.repo,
         if runs == 1 { "" } else { "s" },
         group.loose.len(),
         if group.loose.len() == 1 { "" } else { "s" },
-    );
-    let name = ui
-        .add(
-            egui::Label::new(RichText::new(&group.repo).strong())
-                .sense(Sense::click())
-                .truncate(),
-        )
-        .on_hover_cursor(egui::CursorIcon::PointingHand)
-        .on_hover_text(hover);
-    if name.clicked() {
-        response.focus_repo = Some(group.repo.clone());
+        if states.is_empty() {
+            String::new()
+        } else {
+            format!("\n{}", states.join(" · "))
+        },
+    )
+}
+
+/// Labels inside a clickable row must not take its clicks for text selection.
+fn plain_labels(ui: &mut Ui) {
+    ui.style_mut().interaction.selectable_labels = false;
+}
+
+/// How a node state reads in the sidebar's dots.
+fn state_tone(state: NodeState) -> Tone {
+    match state {
+        NodeState::Working => Tone::Info,
+        NodeState::NeedsInput => Tone::Warning,
+        NodeState::Stalled | NodeState::Failed => Tone::Danger,
+        NodeState::Done => Tone::Success,
+        NodeState::Idle => Tone::Neutral,
     }
-    new_session_button(ui, group, response);
-    let dark = ui.visuals().dark_mode;
-    for state in ALL_STATES {
-        let Some(&n) = group.states.get(&state) else {
-            continue;
-        };
-        ui.spacing_mut().item_spacing.x = 2.0;
-        dot(
-            ui,
-            state_color(state, dark),
-            format!("{n} {}", state_label(state)),
-        );
-        ui.label(RichText::new(n.to_string()).small());
-        ui.spacing_mut().item_spacing.x = 6.0;
+}
+
+/// A state dot in a fixed 10 pt slot; working dots get the soft halo.
+fn state_dot(ui: &mut Ui, state: Option<NodeState>) {
+    let t = tokens::of(ui);
+    let (rect, _) = ui.allocate_exact_size(vec2(10.0, 10.0), Sense::hover());
+    let color = t.tone(state.map_or(Tone::Neutral, state_tone));
+    if state == Some(NodeState::Working) {
+        ui.painter()
+            .circle_filled(rect.center(), 5.0, color.gamma_multiply(0.22));
     }
+    ui.painter().circle_filled(rect.center(), 3.5, color);
 }
 
 /// A repo's loose terminals; clicking one selects it and pans onto it.
-fn loose_section(ui: &mut Ui, loose: &[LooseRow], response: &mut SidebarResponse) {
+fn loose_section(
+    ui: &mut Ui,
+    loose: &[LooseRow],
+    selected: Option<&NodeId>,
+    response: &mut SidebarResponse,
+) {
+    let t = tokens::of(ui);
     for row in loose {
-        ui.horizontal(|ui| {
-            let color = state_color(row.state, ui.visuals().dark_mode);
-            dot(ui, color, format!("terminal {}", state_label(row.state)));
-            if row.risen.is_some() {
-                crate::ui::icons::headstone(ui);
-            }
-            let clicked = ui
-                .add(
-                    egui::Label::new(&row.label)
-                        .sense(Sense::click())
-                        .truncate(),
+        let clicked = ui
+            .scope(|ui| {
+                plain_labels(ui);
+                kit::row(
+                    ui,
+                    kit::Row {
+                        title: &row.label,
+                        subtitle: row.risen.as_deref(),
+                        selected: selected == Some(&row.id),
+                        hovered: false,
+                        height: if row.risen.is_some() { 42.0 } else { 30.0 },
+                    },
+                    |ui| {
+                        state_dot(ui, Some(row.state));
+                        if row.risen.is_some() {
+                            crate::ui::icons::headstone(ui);
+                        }
+                    },
+                    |ui| {
+                        kit::text_line(ui, state_label(row.state), ty::SMALL, t.p.text_tertiary);
+                    },
                 )
-                .on_hover_cursor(egui::CursorIcon::PointingHand)
-                .on_hover_text("Select this terminal")
-                .clicked();
-            if clicked {
-                response.select = Some(row.id.clone());
-                response.focus_node = Some(row.id.clone());
-            }
-            if let Some(caption) = &row.risen {
-                ui.add(egui::Label::new(RichText::new(caption).small().weak()).truncate());
-            }
-        });
+            })
+            .inner
+            .on_hover_cursor(egui::CursorIcon::PointingHand)
+            .on_hover_text("Select this terminal")
+            .clicked();
+        if clicked {
+            response.select = Some(row.id.clone());
+            response.focus_node = Some(row.id.clone());
+        }
     }
-}
-
-fn dot(ui: &mut Ui, color: egui::Color32, hover: String) {
-    let (rect, dot) = ui.allocate_exact_size(
-        egui::vec2(DOT_RADIUS * 2.0, DOT_RADIUS * 2.0),
-        Sense::hover(),
-    );
-    ui.painter().circle_filled(rect.center(), DOT_RADIUS, color);
-    dot.on_hover_text(hover);
 }
 
 fn runs_section(
     ui: &mut Ui,
     snapshot: &ClanSnapshot,
     runs: &[RunView],
+    selected: Option<&NodeId>,
     response: &mut SidebarResponse,
 ) {
+    let t = tokens::of(ui);
     for RunView {
         row,
         title,
         summary,
     } in runs
     {
-        let clicked = egui::Frame::group(ui.style())
-            .show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                let heading = ui.vertical(|ui| {
-                    ui.horizontal(|ui| {
-                        state_dot(ui, row.coordinator_state);
-                        ui.add(egui::Label::new(RichText::new(title).strong()).truncate())
-                            .on_hover_ui(|ui| {
-                                ui.label(format!("{title}\n\nrun {}", row.id));
-                            });
-                    });
-                    ui.add(egui::Label::new(RichText::new(summary).small()).wrap());
-                });
-                let clicked = heading
-                    .response
-                    .interact(Sense::click())
-                    .on_hover_cursor(egui::CursorIcon::PointingHand)
-                    .on_hover_text("Focus this run")
-                    .clicked();
-                if let Some(failures) = snapshot.run_failures.get(&row.id).filter(|f| !f.is_empty())
-                {
-                    failures_line(ui, &row.id, failures);
-                }
-                clicked
+        let lead = snapshot
+            .run(&row.id)
+            .and_then(|r| r.coordinator.clone())
+            .or_else(|| snapshot.attendant(&row.id).cloned());
+        let state = row.coordinator_state.map_or("not live", state_label);
+        let clicked = ui
+            .scope(|ui| {
+                plain_labels(ui);
+                kit::row(
+                    ui,
+                    kit::Row {
+                        title,
+                        subtitle: Some(summary),
+                        selected: selected.is_some() && selected == lead.as_ref(),
+                        hovered: false,
+                        height: 42.0,
+                    },
+                    |ui| state_dot(ui, row.coordinator_state),
+                    |ui| {
+                        kit::text_line(ui, state, ty::SMALL, t.p.text_tertiary);
+                    },
+                )
             })
-            .inner;
+            .inner
+            .on_hover_cursor(egui::CursorIcon::PointingHand)
+            .on_hover_text(format!(
+                "{title}\n\nrun {} · coordinator {state}\nClick to focus this run",
+                row.id
+            ))
+            .clicked();
+        if let Some(failures) = snapshot.run_failures.get(&row.id).filter(|f| !f.is_empty()) {
+            failures_line(ui, &row.id, failures);
+        }
         if clicked {
             response.focus_run = Some(row.id.clone());
-            response.select = snapshot
-                .run(&row.id)
-                .and_then(|r| r.coordinator.clone())
-                .or_else(|| snapshot.attendant(&row.id).cloned());
+            response.select = lead;
         }
     }
 }
 
 /// Run-level failure details, kept separate from worker attempt history.
 fn failures_line(ui: &mut Ui, run: &str, failures: &[crate::whip::rules::failures::Failure]) {
+    let t = tokens::of(ui);
     let id = egui::Id::new(("run-failures", run));
     let mut open = ui
         .ctx()
         .data_mut(|d| d.get_temp::<bool>(id).unwrap_or(false));
     ui.horizontal_wrapped(|ui| {
-        ui.colored_label(
-            state_color(NodeState::Failed, ui.visuals().dark_mode),
-            format!("{} unresolved failures", failures.len()),
+        ui.add_space(space::MD);
+        ui.spacing_mut().item_spacing.x = space::SM;
+        kit::pill(
+            ui,
+            Tone::Danger,
+            true,
+            &format!("{} unresolved failures", failures.len()),
         );
-        if ui
-            .small_button(if open {
+        if kit::button(
+            kit::Kind::Ghost,
+            if open {
                 "Hide failures"
             } else {
                 "Show failures"
-            })
-            .clicked()
+            },
+        )
+        .small()
+        .show(ui)
+        .clicked()
         {
             open = !open;
             ui.ctx().data_mut(|d| d.insert_temp(id, open));
@@ -685,57 +816,69 @@ fn failures_line(ui: &mut Ui, run: &str, failures: &[crate::whip::rules::failure
             .id_salt(id)
             .max_height(280.0)
             .show(ui, |ui| {
+                ui.spacing_mut().item_spacing.y = space::XS;
                 for failure in failures {
-                    ui.separator();
-                    ui.label(RichText::new(&failure.label).strong())
-                        .on_hover_text(&failure.task_id);
-                    ui.add(egui::Label::new(&failure.reason).wrap());
-                    ui.weak("Last output");
-                    ui.add(
-                        egui::Label::new(
-                            RichText::new(
-                                failure
-                                    .last_output
-                                    .as_deref()
-                                    .unwrap_or("No output available for this attempt"),
-                            )
-                            .monospace()
-                            .small(),
-                        )
-                        .wrap(),
+                    kit::hairline(ui);
+                    kit::text_line(
+                        ui,
+                        &failure.label,
+                        ty::LABEL.weight(tokens::Weight::Semibold),
+                        t.p.text,
+                    )
+                    .on_hover_text(&failure.task_id);
+                    kit::text(ui, &failure.reason, ty::UI, t.p.text_secondary);
+                    kit::caption(ui, "Last output");
+                    kit::text(
+                        ui,
+                        failure
+                            .last_output
+                            .as_deref()
+                            .unwrap_or("No output available for this attempt"),
+                        ty::MONO_SMALL,
+                        t.p.text_secondary,
                     );
                 }
             });
     }
 }
 
-fn state_dot(ui: &mut Ui, state: Option<NodeState>) {
-    let (rect, response) = ui.allocate_exact_size(
-        egui::vec2(DOT_RADIUS * 2.0, DOT_RADIUS * 2.0),
-        Sense::hover(),
-    );
-    let color = match state {
-        Some(s) => state_color(s, ui.visuals().dark_mode),
-        None => ui.visuals().weak_text_color(),
-    };
-    ui.painter().circle_filled(rect.center(), DOT_RADIUS, color);
-    response.on_hover_text(match state {
-        Some(s) => format!("coordinator {}", state_label(s)),
-        None => "coordinator not live".to_string(),
-    });
+/// A checkbox whose label also toggles it. Returns whether it was clicked.
+fn check(ui: &mut Ui, on: bool, label: &str) -> bool {
+    let drawn = ui.scope(|ui| kit::checkbox(ui, on, label)).response;
+    // Registered over the box and label, so it takes the click.
+    ui.interact(drawn.rect, drawn.id.with("check"), Sense::click())
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+        .clicked()
 }
 
+/// A filter chip: bordered when picked.
+fn chip(ui: &mut Ui, picked: bool, glyph: char, label: &str) -> bool {
+    let kind = if picked {
+        kit::Kind::Secondary
+    } else {
+        kit::Kind::Ghost
+    };
+    kit::button(kind, label)
+        .icon(glyph)
+        .small()
+        .show(ui)
+        .clicked()
+}
+
+/// The filter block; returns whether "Close shown…" was clicked.
 fn filters_section(
     ui: &mut Ui,
     snapshot: &ClanSnapshot,
     cache: &mut SidebarCache,
     filter: &mut ClanFilter,
-) {
+) -> bool {
+    let t = tokens::of(ui);
+    ui.spacing_mut().item_spacing.y = space::SM;
     // Right-to-left so the text box gets exactly the width the button leaves: a guessed width
     // that overflows makes the resizable panel grow a little every frame.
     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
         if ui
-            .add_enabled(!filter.text.is_empty(), egui::Button::new("✕").small())
+            .add_enabled(!filter.text.is_empty(), kit::icon_button(icons::X).small())
             .on_hover_text("Clear search")
             .clicked()
         {
@@ -747,11 +890,15 @@ fn filters_section(
                 .desired_width(ui.available_width()),
         );
     });
-    ui.checkbox(&mut filter.show_loose, "Loose terminals");
-    ui.checkbox(&mut filter.show_released, "Recently released");
+    if check(ui, filter.show_loose, "Loose terminals") {
+        filter.show_loose = !filter.show_loose;
+    }
+    if check(ui, filter.show_released, "Recently released") {
+        filter.show_released = !filter.show_released;
+    }
 
-    ui.add_space(4.0);
-    crate::ui::widgets::section_label(ui, "Repo");
+    ui.add_space(space::XS);
+    kit::caption(ui, "Repo");
     let derived = cache.derived(snapshot);
     let repos = &derived.repos;
     let mut universe: Vec<String> = repos.keys().cloned().collect();
@@ -765,73 +912,80 @@ fn filters_section(
     universe.sort();
     for repo in &universe {
         let count = repos.get(repo).copied().unwrap_or(0);
-        let mut on = is_on(&filter.repos, repo);
-        if ui.checkbox(&mut on, format!("{repo} ({count})")).changed() {
+        if check(ui, is_on(&filter.repos, repo), &format!("{repo} ({count})")) {
             toggle_member(&mut filter.repos, &universe, repo);
         }
     }
 
-    ui.add_space(4.0);
-    crate::ui::widgets::section_label(ui, "State")
+    ui.add_space(space::XS);
+    kit::caption(ui, "State")
         .on_hover_text("Pick states to show only those; none picked shows all");
     let states = &derived.states;
     ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing = vec2(space::XS, space::XS);
         for state in ALL_STATES {
             let count = states.get(&state).copied().unwrap_or(0);
-            let text = crate::ui::icons::with_icon(
+            let label = format!("{} {count}", state_label(state));
+            if chip(
                 ui,
+                filter.states.contains(&state),
                 crate::ui::icons::state_icon(state),
-                &format!("{} {count}", state_label(state)),
-                egui::TextStyle::Button,
-                Some(state_color(state, ui.visuals().dark_mode)),
-            );
-            if ui
-                .selectable_label(filter.states.contains(&state), text)
-                .clicked()
-            {
+                &label,
+            ) {
                 toggle_chip(&mut filter.states, state);
             }
         }
     });
 
-    ui.add_space(4.0);
-    crate::ui::widgets::section_label(ui, "Kind")
-        .on_hover_text("Pick kinds to show only those; none picked shows all");
+    ui.add_space(space::XS);
+    kit::caption(ui, "Kind").on_hover_text("Pick kinds to show only those; none picked shows all");
     let kinds = &derived.kinds;
     ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing = vec2(space::XS, space::XS);
         for kind in ALL_KINDS {
             let count = kinds.get(&kind).copied().unwrap_or(0);
             if count == 0 && !filter.kinds.contains(&kind) {
                 continue;
             }
-            let text = crate::ui::icons::with_icon(
+            let label = format!("{} {count}", kind_label(kind));
+            if chip(
                 ui,
+                filter.kinds.contains(&kind),
                 crate::ui::icons::kind_icon(kind),
-                &format!("{} {count}", kind_label(kind)),
-                egui::TextStyle::Button,
-                None,
-            );
-            if ui
-                .selectable_label(filter.kinds.contains(&kind), text)
-                .clicked()
-            {
+                &label,
+            ) {
                 toggle_chip(&mut filter.kinds, kind);
             }
         }
     });
 
-    ui.add_space(4.0);
+    ui.add_space(space::XS);
     let hidden = cache.hidden_count(snapshot, filter);
     let total = snapshot.agent_nodes().count();
     ui.horizontal(|ui| {
-        ui.weak(format!("{} of {total} shown", total.saturating_sub(hidden)));
+        ui.spacing_mut().item_spacing.x = space::SM;
+        kit::text_line(
+            ui,
+            &format!("{} of {total} shown", total.saturating_sub(hidden)),
+            ty::SMALL,
+            t.p.text_tertiary,
+        );
         if ui
-            .add_enabled(filter.is_active(), egui::Button::new("Reset"))
+            .add_enabled(
+                filter.is_active(),
+                kit::button(kit::Kind::Ghost, "Reset").small(),
+            )
             .clicked()
         {
             *filter = ClanFilter::default();
         }
-    });
+        kit::button(kit::Kind::Ghost, "Close shown…")
+            .small()
+            .show(ui)
+            .on_hover_text("Kill the loose terminals and workers the filter shows (asks first)")
+            .clicked()
+    })
+    .inner
 }
 
 #[cfg(test)]
