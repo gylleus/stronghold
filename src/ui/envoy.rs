@@ -640,7 +640,7 @@ impl DraftsPanel {
             )
             .collect();
         entries.sort_by_key(|(at, _)| std::cmp::Reverse(*at));
-        if view.counts[Tab::History as usize] == 0 {
+        if view.counts[Tab::History as usize] == 0 && view.inbox.gmail.filtered.is_empty() {
             ui.weak("No history yet.");
         }
         let mut action = None;
@@ -2994,6 +2994,42 @@ mod tests {
         assert_eq!(h.panel.tab, Tab::NeedsYou);
         assert!(h.panel.editing.contains("envoy-draft-1"));
         assert!(h.visible("Selected draft"));
+    }
+
+    #[test]
+    fn tab_changes_arm_the_cooldown() {
+        let mut h = Harness::new(vec![reply()]);
+        h.click("Waiting");
+        h.click("Needs you");
+        assert!(h.quick_click("Send").is_none(), "the tab bar arms it");
+        let mut decided = reply();
+        decided.status = DraftStatus::Sent;
+        let mut h = Harness::new(vec![decided]);
+        h.click("1 handled");
+        assert!(h.quick_click("Delete").is_none(), "the Hidden links arm it");
+        assert_eq!(
+            h.click("Delete"),
+            Some(DraftAction::DeleteDraft("envoy-draft-1".into()))
+        );
+    }
+
+    #[test]
+    fn expand_all_on_history_opens_filtered_email() {
+        let mut h = Harness::new(vec![]);
+        h.inbox.gmail.filtered = vec![crate::envoy::gmail::FilteredMail {
+            message_id: "m1".into(),
+            thread_id: "t1".into(),
+            from: "news@example.org".into(),
+            from_name: "Example News".into(),
+            subject: "Digest".into(),
+            reason: "mailing list".into(),
+            at_ms: 1,
+        }];
+        h.click("History");
+        assert!(!h.visible("No history yet."));
+        assert!(!h.visible("Digest"));
+        h.menu("Expand all");
+        assert!(h.visible("Digest"));
     }
 
     #[test]
