@@ -13,6 +13,7 @@ mod dictation;
 pub mod envoy;
 mod envoy_session;
 mod envoy_visuals;
+mod files;
 mod gates;
 mod graveyard;
 mod health;
@@ -833,6 +834,9 @@ impl StrongholdApp {
 
     fn run_key_command(&mut self, ctx: &egui::Context, command: ui::keys::KeyCommand) {
         use ui::keys::KeyCommand;
+        if self.switch_file_view(ctx, command) {
+            return;
+        }
         if command == KeyCommand::ToggleReviews {
             self.panes.toggle_reviews();
             return;
@@ -933,7 +937,9 @@ impl StrongholdApp {
                 self.help_open = !self.help_open;
                 None
             }
-            KeyCommand::ToggleReviews
+            KeyCommand::ShowHold
+            | KeyCommand::ShowFiles
+            | KeyCommand::ToggleReviews
             | KeyCommand::ToggleChat
             | KeyCommand::OpenSettings
             | KeyCommand::HistoryBack
@@ -1096,13 +1102,25 @@ impl StrongholdApp {
 
     fn top_bar_controls(&mut self, ui: &mut egui::Ui, now_ms: i64) {
         ui::widgets::app_title(ui);
-        if ui.selectable_label(self.files.focused, "Files").clicked() {
-            if self.panes.is_popped(ui::dock::Pane::Files) {
-                self.panes.activate(ui::dock::Pane::Files);
+        if ui
+            .selectable_label(self.files.focused, "Files")
+            .on_hover_text(format!(
+                "{}: Files · {}: Hold",
+                self.whip_window
+                    .bindings()
+                    .label(ui::keys::KeyCommand::ShowFiles),
+                self.whip_window
+                    .bindings()
+                    .label(ui::keys::KeyCommand::ShowHold)
+            ))
+            .clicked()
+        {
+            let command = if self.files.focused {
+                ui::keys::KeyCommand::ShowHold
             } else {
-                self.files.focused = !self.files.focused;
-                self.farm.three_d.release_mouse();
-            }
+                ui::keys::KeyCommand::ShowFiles
+            };
+            self.switch_file_view(ui.ctx(), command);
         }
         ui.separator();
         let can_back = self.history.can_back(self.selected.as_ref());

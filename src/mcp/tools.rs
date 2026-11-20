@@ -548,6 +548,16 @@ pub fn definitions() -> Vec<Value> {
             READ,
         ),
     ];
+    tools.push(tool(
+        "mcp_status",
+        "MCP server status",
+        "Read the running app's MCP server inventory and last probe results from Claude and Codex \
+         user configs. Returns loading on first import; never starts servers or reads OAuth stores. \
+         Open Settings → MCP servers to test connections. Results include presence, per-source \
+         transport/status/reason/tools count/last checked; connection details and stderr are omitted.",
+        object(json!({}), &[]),
+        READ,
+    ));
     tools.extend(crate::lorekeeper::mcp::definitions());
     tools.push(tool(
         "run_lorekeeper",
@@ -585,6 +595,10 @@ pub fn call(
                 result,
             ))
         })(),
+        "mcp_status" => control
+            .call("mcp_status", json!({}))
+            .map(|result| ToolOutput::ok(serde_json::to_string_pretty(&result).unwrap(), result))
+            .map_err(Into::into),
         "clan_status" => clan_status(control),
         "attention_queue" => attention_queue(control, &p),
         "list_agents" => list_agents(control, &p),

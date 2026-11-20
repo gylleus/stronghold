@@ -6,6 +6,8 @@ control the Stronghold dashboard. It proxies each clan tool call to the running 
 [control API](control-api.md). It also serves the clan [playbook](#playbook) straight from
 disk, which works without the app.
 
+For outbound HTTP server authentication, see [Stronghold MCP logins](mcp-logins.md).
+
 ## Register it
 
 ```bash
@@ -990,3 +992,34 @@ matching automatic-wake records block recovery. A saved record explicitly restri
 opening an existing old tab permits recovery with an item warning: do not open that tab
 after raising, because Orca would resume the same session twice. These checks run again
 before launch. Never close another terminal to resolve a duplicate.
+
+### `mcp_status`
+
+Read-only, app-backed inventory of user-configured MCP servers in Claude and Codex.
+Call with `{}`. The first call starts a background config read and returns `loading: true`;
+call again for the imported inventory. The call never starts stdio processes. Open
+**Settings → MCP servers**, Refresh, or Test to probe connections. HTTP servers are also
+rechecked every ten minutes after the inventory has loaded. Stdio runs only on open,
+Refresh or Test. Each probe is limited to 30 seconds and uses initialize and tools/list,
+never tools/call.
+
+Returns `{loading, errors, servers}`. Each server has `name`, `presence` (`claude`, `codex`),
+`differs` (transport, command, arguments or URL differ), and `endpoints` with a separate
+result for each CLI: `source`, `transport`, `status`, `reason`, `tools_count`,
+`last_checked_ms` and `resource_metadata_hint` (boolean). Status values are `unchecked`,
+`checking`, `connected`, `oauth_required`, `failed`, and `disabled`. A disabled Codex
+entry does not disable its Claude counterpart. A matching endpoint can still have a
+different result because credentials or enabled settings differ.
+
+No definitions are persisted in Stronghold settings. Command, URL, arguments, env,
+headers, stderr and credentials are absent from tool output. The panel shows sanitized
+details only. Configured static headers and named environment credentials are used
+privately; Claude/Codex OAuth stores are not read and their header-helper commands are not executed.
+Stronghold-owned logins supply Authorization (replacing it case-insensitively); expired or
+refused logins show Needs login, and unavailable Keychain access shows Keychain unavailable. Foreign helpers,
+legacy SSE and remote executor definitions are shown with explicit unsupported reasons.
+`OAuth required` means the endpoint returned 401 or the owned Stronghold login needs
+renewal; it does not inspect CLI login state.
+Missing configs are empty sources; unreadable or malformed configs produce safe source
+errors. Project/local configs and plugin-provided definitions are outside this inventory.
+Requires the running Stronghold app; there is no headless fallback.

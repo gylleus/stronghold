@@ -424,6 +424,13 @@ impl StrongholdApp {
                 .and_then(|s| notify::click_target(s, &clicked.targets));
             match select {
                 Some(id) => self.select_and_focus(id),
+                None if clicked
+                    .targets
+                    .iter()
+                    .any(|t| t.starts_with(crate::mcp_auth::ui::TARGET)) =>
+                {
+                    self.open_mcp_settings()
+                }
                 None if self.is_review_alert(&clicked.targets) => self.open_review_queue(),
                 None if clicked
                     .targets
@@ -460,6 +467,9 @@ impl StrongholdApp {
             self.open_agent_link(node.as_ref(), url);
         }
         match node {
+            None if target.is_some_and(|t| t.starts_with(crate::mcp_auth::ui::TARGET)) => {
+                self.open_mcp_settings()
+            }
             None if target.is_some_and(|t| t.starts_with(super::lorekeeper::TARGET)) => {
                 self.ledger_panel.open_requested = true;
             }

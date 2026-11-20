@@ -9,6 +9,8 @@ use crate::ui::keys::KeyCommand;
 /// A palette action.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ActionId {
+    ShowHold,
+    ShowFiles,
     OpenChat,
     OpenLedger,
     OpenGraveyard,
@@ -86,6 +88,20 @@ const fn action(
 
 /// Every action, in the order `>` lists them.
 pub const ACTIONS: &[Action] = &[
+    action(
+        ActionId::ShowHold,
+        "show_hold",
+        "Switch to Hold",
+        "main screen farm view return",
+        Some("⌘⇧H"),
+    ),
+    action(
+        ActionId::ShowFiles,
+        "show_files",
+        "Switch to Files",
+        "reader image markdown report view",
+        Some("⌘⇧F"),
+    ),
     action(
         ActionId::OpenLedger,
         "open_ledger",
@@ -600,6 +616,8 @@ pub enum Dispatch {
 pub fn dispatch(id: ActionId) -> Dispatch {
     use ActionId as A;
     match id {
+        A::ShowHold => Dispatch::Key(KeyCommand::ShowHold),
+        A::ShowFiles => Dispatch::Key(KeyCommand::ShowFiles),
         A::OpenChat => Dispatch::OpenChat,
         A::OpenLedger => Dispatch::OpenLedger,
         A::OpenGraveyard => Dispatch::OpenGraveyard,
@@ -767,6 +785,8 @@ mod tests {
     fn dispatch_mapping() {
         use ActionId as A;
         let cases = [
+            (A::ShowHold, Dispatch::Key(KeyCommand::ShowHold)),
+            (A::ShowFiles, Dispatch::Key(KeyCommand::ShowFiles)),
             (A::OpenChat, Dispatch::OpenChat),
             (A::OpenLedger, Dispatch::OpenLedger),
             (A::OpenGraveyard, Dispatch::OpenGraveyard),

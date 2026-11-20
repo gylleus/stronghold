@@ -74,9 +74,92 @@ fn main() {
         }
     }
     hover(&gpu, &format!("{out}/surface-hover.png"));
+    art_variants(&gpu, &out);
     ghost(&gpu, &out);
     rising(&gpu, &out);
     summon(&gpu, &out);
+}
+
+/// Empty and full plots under the same art controls as the dwarves; verify a real click too.
+fn art_variants(gpu: &headless::Gpu, out: &str) {
+    use stronghold::ui::dwarf::cutout::Outline;
+    use stronghold::ui::farm::art::ArtSettings;
+    let size = [900, 560];
+    for (name, count, outline, palette) in [
+        ("empty", 0, Outline::Fine, ""),
+        ("regular", 3, Outline::Regular, ""),
+        ("bold-palette", 12, Outline::Bold, "endesga-32"),
+    ] {
+        let mut dead = plot();
+        dead.graves.truncate(count);
+        let expected = dead.graves.get(1).map(|g| g.entry.ghost_id.clone());
+        let snapshot = clan();
+        let rect = plot_rect(&snapshot, size);
+        let px = rect.height() / 30.0;
+        let at = pos2(
+            rect.left() + (5.0 + 1.5 * 10.75) * px,
+            rect.bottom() - 7.0 * px,
+        );
+        let mut farm = FarmView::new();
+        farm.set_reduce_motion(true);
+        farm.set_art(&ArtSettings {
+            outline,
+            palette: palette.into(),
+            ..Default::default()
+        });
+        farm.set_graveyard(Arc::new(dead));
+        let mut clan = ClanView::new();
+        clan.sync(&snapshot);
+        let ctx = context(true);
+        let mut capture = headless::Capture::new(gpu, &ctx, size);
+        for f in 0..12 {
+            capture.frame(
+                headless::input(size, 30.0 + f as f64 * 0.04, vec![]),
+                |ui| {
+                    farm.show(ui, &snapshot, &mut clan);
+                },
+            );
+        }
+        for pressed in [true, false] {
+            let events = vec![
+                egui::Event::PointerMoved(at),
+                egui::Event::PointerButton {
+                    pos: at,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: Default::default(),
+                },
+            ];
+            capture.frame(
+                headless::input(size, if pressed { 31.0 } else { 31.1 }, events),
+                |ui| {
+                    let response = farm.show(ui, &snapshot, &mut clan);
+                    if !pressed {
+                        assert!(response.open_graveyard, "{name}: plot click");
+                        assert_eq!(response.open_ghost, expected, "{name}: the clicked dwarf");
+                        assert!(!response.clicked_empty);
+                    }
+                },
+            );
+        }
+        for f in 0..4 {
+            let events = if f == 0 {
+                vec![
+                    egui::Event::PointerMoved(rect.center()),
+                    egui::Event::Zoom(3.2),
+                ]
+            } else {
+                vec![]
+            };
+            capture.frame(
+                headless::input(size, 32.0 + f as f64 * 0.04, events),
+                |ui| {
+                    farm.show(ui, &snapshot, &mut clan);
+                },
+            );
+        }
+        capture.save(&format!("{out}/surface-{name}.png"));
+    }
 }
 
 fn context(dark: bool) -> egui::Context {
