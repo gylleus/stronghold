@@ -3,7 +3,7 @@
 use super::State;
 use eframe::egui::{self, Color32, CornerRadius, Margin, Stroke, StrokeKind, Ui, vec2};
 use stronghold::ui::icons;
-use stronghold::ui::kit::{self, Button, Face, Force, Kind, Row, Size, Span};
+use stronghold::ui::kit::{self, Face, Force, Kind, Row, Span};
 use stronghold::ui::tokens::{Font, Tokens, Tone, Weight, radius, space, ty};
 
 pub fn draw(ui: &mut Ui, t: &Tokens, _: &mut State) {
@@ -190,12 +190,9 @@ fn buttons(ui: &mut Ui) {
                 }
             }
             kit::icon_button(icons::GEAR).force(Force::Hover).show(ui);
-            Button::show(
-                kit::button(Kind::Primary, "")
-                    .icon(icons::ARROW_UP)
-                    .size(Size::Md),
-                ui,
-            );
+            kit::button(Kind::Primary, "")
+                .icon(icons::ARROW_UP)
+                .show(ui);
         });
     });
 }

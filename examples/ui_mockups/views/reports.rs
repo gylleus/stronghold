@@ -129,13 +129,8 @@ fn todo_card(ui: &mut Ui, t: &Tokens) {
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 ui.horizontal(|ui| {
-                    kit::text_line(ui, "$", stronghold::ui::tokens::ty::MONO, t.p.text_tertiary);
-                    kit::text_line(
-                        ui,
-                        "docs-cli login --profile demo",
-                        stronghold::ui::tokens::ty::MONO,
-                        t.p.text,
-                    );
+                    kit::text_line(ui, "$", ty::MONO, t.p.text_tertiary);
+                    kit::text_line(ui, "docs-cli login --profile demo", ty::MONO, t.p.text);
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         kit::icon_button(icons::COPY).small().show(ui);
                     });

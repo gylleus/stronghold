@@ -41,11 +41,9 @@ pub fn text(ui: &mut Ui, s: &str, f: Font, color: Color32) -> Response {
     ui.add(egui::Label::new(j).wrap())
 }
 
-/// Text that never wraps; truncated with … when `max` is set.
+/// One line, truncated with … when it doesn't fit.
 pub fn text_line(ui: &mut Ui, s: &str, f: Font, color: Color32) -> Response {
-    let mut j = job(ui.ctx(), s, f, color, ui.available_width());
-    j.wrap.max_rows = 1;
-    j.wrap.break_anywhere = true;
+    let j = job(ui.ctx(), s, f, color, ui.available_width());
     ui.add(egui::Label::new(j).truncate())
 }
 
@@ -54,7 +52,7 @@ pub fn caption(ui: &mut Ui, s: &str) -> Response {
     text_line(ui, &s.to_uppercase(), ty::CAPTION, t.p.text_tertiary)
 }
 
-/// A span of rich text: plain, emphasized, code or link.
+/// A span of rich text: plain, emphasized, dimmed, code or link.
 pub enum Span<'a> {
     T(&'a str),
     B(&'a str),
@@ -79,35 +77,23 @@ pub fn rich(ui: &mut Ui, f: Font, spans: &[Span]) -> Response {
             Span::Dim(s) => j.append(s, 0.0, fmt(f, t.p.text_secondary)),
             Span::Link(s) => j.append(s, 0.0, fmt(f.weight(Weight::Medium), t.p.accent_text)),
             Span::Code(s) => {
-                let mut format = fmt(
-                    Font {
-                        size: f.size - 1.5,
-                        ..ty::MONO
-                    },
-                    t.p.text,
-                );
-                format.line_height = f.line_height;
+                let mut format = fmt(ty::MONO.size(f.size - 1.5), t.p.text);
                 format.background = t.p.active;
                 format.expand_bg = 2.0;
                 j.append(&format!("\u{2009}{s}\u{2009}"), 0.0, format)
             }
         }
     }
-    j.wrap.max_width = ui.available_width();
     ui.add(egui::Label::new(j).wrap())
 }
 
 pub fn icon_text(ui: &mut Ui, glyph: char, size: f32, color: Color32) -> Response {
     let (rect, response) = ui.allocate_exact_size(Vec2::splat(size), Sense::hover());
-    paint_icon(ui, rect.center(), glyph, size, color);
+    paint_icon(ui.painter(), rect.center(), glyph, size, color);
     response
 }
 
-pub fn paint_icon(ui: &Ui, center: Pos2, glyph: char, size: f32, color: Color32) {
-    paint_icon_on(ui.painter(), center, glyph, size, color);
-}
-
-fn paint_icon_on(painter: &egui::Painter, center: Pos2, glyph: char, size: f32, color: Color32) {
+pub fn paint_icon(painter: &egui::Painter, center: Pos2, glyph: char, size: f32, color: Color32) {
     let font = FontId::new(size, icons::regular_family(painter.ctx()));
     painter.text(center, Align2::CENTER_CENTER, glyph, font, color);
 }
@@ -137,7 +123,6 @@ pub enum Force {
     #[default]
     None,
     Hover,
-    Pressed,
     Disabled,
     Focus,
 }
@@ -216,18 +201,12 @@ impl<'a> Button<'a> {
         };
         let icon_only = self.label.is_empty() && self.icon.is_some();
         let disabled = self.force == Force::Disabled || !ui.is_enabled();
-        let (fg, fg_hover) = match self.kind {
-            Kind::Primary => (p.on_accent, p.on_accent),
-            Kind::Secondary => (p.text, p.text),
-            Kind::Ghost => (p.text_secondary, p.text),
-            Kind::Danger => (t.tone_text(Tone::Danger), t.tone_text(Tone::Danger)),
-        };
         // Painted below in the final (hover or disabled) colour.
         let label =
             (!self.label.is_empty()).then(|| galley(ui, self.label, font, Color32::PLACEHOLDER));
         let kbd = self
             .kbd
-            .map(|k| galley(ui, k, ty::MONO_SMALL, p.text_tertiary));
+            .map(|k| galley(ui, k, ty::MONO_SMALL, Color32::PLACEHOLDER));
         let mut w = 0.0;
         if self.icon.is_some() {
             w += icon_size;
@@ -255,7 +234,7 @@ impl<'a> Button<'a> {
             Force::None => response.hovered(),
             _ => false,
         };
-        let pressed = self.force == Force::Pressed || response.is_pointer_button_down_on();
+        let pressed = response.is_pointer_button_down_on();
         let hover = ui.ctx().animate_bool_with_time(response.id, hovered, 0.10);
         let (fill, stroke) = match self.kind {
             Kind::Primary => (
@@ -278,7 +257,11 @@ impl<'a> Button<'a> {
                 if pressed {
                     p.active
                 } else {
-                    mix(p.panel, p.hover, hover).gamma_multiply(if hover > 0.0 { 1.0 } else { 0.0 })
+                    if hover > 0.0 {
+                        mix(p.panel, p.hover, hover)
+                    } else {
+                        Color32::TRANSPARENT
+                    }
                 },
                 Stroke::NONE,
             ),
@@ -297,21 +280,17 @@ impl<'a> Button<'a> {
         if !ui.is_enabled() && ui.is_visible() {
             painter.set_opacity(painter.opacity() / ui.visuals().disabled_alpha());
         }
-        let (fill, fg) = if disabled {
-            match self.kind {
-                Kind::Primary => (mix(p.panel, p.accent, 0.35), mix(p.panel, p.on_accent, 0.6)),
-                _ => (fill, p.text_disabled),
+        let (fill, fg) = match self.kind {
+            Kind::Primary if disabled => {
+                (mix(p.panel, p.accent, 0.35), mix(p.panel, p.on_accent, 0.6))
             }
-        } else {
-            (fill, mix(fg, fg_hover, hover))
+            _ if disabled => (fill, p.text_disabled),
+            Kind::Primary => (fill, p.on_accent),
+            Kind::Secondary => (fill, p.text),
+            Kind::Ghost => (fill, mix(p.text_secondary, p.text, hover)),
+            Kind::Danger => (fill, t.tone_text(Tone::Danger)),
         };
-        painter.rect(
-            rect,
-            CornerRadius::same(r),
-            fill,
-            stroke,
-            StrokeKind::Inside,
-        );
+        painter.rect(rect, r, fill, stroke, StrokeKind::Inside);
         if self.force == Force::Focus || response.has_focus() {
             focus_ring(ui, rect, r);
         }
@@ -322,7 +301,7 @@ impl<'a> Button<'a> {
         };
         let cy = rect.center().y;
         if let Some(glyph) = self.icon {
-            paint_icon_on(
+            paint_icon(
                 &painter,
                 pos2(x + icon_size / 2.0, cy),
                 glyph,
@@ -338,7 +317,7 @@ impl<'a> Button<'a> {
         }
         if let Some(glyph) = self.trailing {
             x += space::XS;
-            paint_icon_on(
+            paint_icon(
                 &painter,
                 pos2(x + (icon_size - 2.0) / 2.0, cy),
                 glyph,
@@ -352,18 +331,9 @@ impl<'a> Button<'a> {
             let kr = Rect::from_min_size(pos2(x, cy - 9.0), vec2(k.size().x + 8.0, 18.0));
             if self.kind == Kind::Primary {
                 // On the accent fill: a translucent chip in the label colour.
-                let g = galley(
-                    ui,
-                    self.kbd.unwrap_or_default(),
-                    ty::MONO_SMALL,
-                    p.on_accent.gamma_multiply(0.85),
-                );
-                painter.rect_filled(
-                    kr,
-                    CornerRadius::same(radius::XS),
-                    p.on_accent.gamma_multiply(0.16),
-                );
-                painter.galley(kr.center() - g.size() / 2.0, g, p.on_accent);
+                painter.rect_filled(kr, radius::XS, p.on_accent.gamma_multiply(0.16));
+                let at = kr.center() - k.size() / 2.0;
+                painter.galley(at, k, p.on_accent.gamma_multiply(0.85));
             } else {
                 kbd_box(&painter, &t, kr, k);
             }
@@ -423,7 +393,7 @@ fn paint_pill(
     let size = vec2(g.size().x + dot_w + 16.0, 20.0);
     let (rect, response) = ui.allocate_exact_size(size, Sense::hover());
     let painter = ui.painter();
-    painter.rect_filled(rect, CornerRadius::same(radius::PILL), fill);
+    painter.rect_filled(rect, radius::PILL, fill);
     let mut x = rect.left() + 8.0;
     if dot {
         painter.circle_filled(pos2(x + 3.0, rect.center().y), 3.0, dot_color);
@@ -452,13 +422,13 @@ pub fn needs_pill(ui: &mut Ui, n: usize, urgent: usize) -> Response {
     let painter = ui.painter();
     painter.rect(
         rect,
-        CornerRadius::same(radius::PILL),
+        radius::PILL,
         fill,
         Stroke::new(1.0, border),
         StrokeKind::Inside,
     );
     paint_icon(
-        ui,
+        ui.painter(),
         pos2(rect.left() + 14.0, rect.center().y),
         glyph,
         14.0,
@@ -473,7 +443,7 @@ pub fn needs_pill(ui: &mut Ui, n: usize, urgent: usize) -> Response {
 }
 
 /// [`needs_pill`]'s tone, glyph and label for `n` waiting items, `urgent` of them urgent.
-pub fn needs_look(n: usize, urgent: usize) -> (Tone, char, String) {
+fn needs_look(n: usize, urgent: usize) -> (Tone, char, String) {
     let need = if n == 1 { "needs" } else { "need" };
     match (n, urgent) {
         (0, _) => (Tone::Neutral, icons::CHECK, "Nothing needs you".to_owned()),
@@ -491,17 +461,13 @@ pub fn count_badge(ui: &mut Ui, tone: Tone, n: &str) -> Response {
     let g = galley(
         ui,
         n,
-        Font {
-            size: 11.0,
-            ..ty::SMALL
-        }
-        .weight(Weight::Semibold),
+        ty::SMALL.size(11.0).weight(Weight::Semibold),
         t.tone_text(tone),
     );
     let size = vec2((g.size().x + 10.0).max(18.0), 18.0);
     let (rect, response) = ui.allocate_exact_size(size, Sense::hover());
     ui.painter()
-        .rect_filled(rect, CornerRadius::same(radius::PILL), t.tone_bg(tone));
+        .rect_filled(rect, radius::PILL, t.tone_bg(tone));
     ui.painter()
         .galley(rect.center() - g.size() / 2.0, g, t.p.text);
     response
@@ -521,12 +487,8 @@ pub fn badge_on(ui: &Ui, anchor: Rect, tone: Tone, n: Option<&str>) {
             let g = galley(
                 ui,
                 n,
-                Font {
-                    size: 10.0,
-                    ..ty::SMALL
-                }
-                .weight(Weight::Semibold),
-                Color32::WHITE,
+                ty::SMALL.size(10.0).weight(Weight::Semibold),
+                t.on_tone(tone),
             );
             let w = (g.size().x + 8.0).max(16.0);
             let r = Rect::from_center_size(
@@ -535,17 +497,12 @@ pub fn badge_on(ui: &Ui, anchor: Rect, tone: Tone, n: Option<&str>) {
             );
             painter.rect(
                 r,
-                CornerRadius::same(radius::PILL),
+                radius::PILL,
                 t.tone(tone),
                 Stroke::new(2.0, t.p.panel),
                 StrokeKind::Outside,
             );
-            let fg = if tone == Tone::Accent {
-                t.p.on_accent
-            } else {
-                Color32::WHITE
-            };
-            painter.galley(r.center() - g.size() / 2.0, g, fg);
+            painter.galley(r.center() - g.size() / 2.0, g, t.on_tone(tone));
         }
     }
 }
@@ -553,9 +510,9 @@ pub fn badge_on(ui: &Ui, anchor: Rect, tone: Tone, n: Option<&str>) {
 fn kbd_box(painter: &egui::Painter, t: &tokens::Tokens, rect: Rect, g: Arc<egui::Galley>) {
     painter.rect(
         rect,
-        CornerRadius::same(radius::XS),
+        radius::XS,
         if t.dark { t.p.hover } else { t.p.raised },
-        Stroke::new(1.0, t.p.border),
+        t.border(),
         StrokeKind::Inside,
     );
     painter.galley(rect.center() - g.size() / 2.0, g, t.p.text_tertiary);
@@ -580,7 +537,7 @@ pub fn avatar(ui: &mut Ui, face: Face, tone: Tone, d: f32) -> Response {
     response
 }
 
-pub fn paint_avatar(ui: &Ui, rect: Rect, face: Face, tone: Tone) {
+fn paint_avatar(ui: &Ui, rect: Rect, face: Face, tone: Tone) {
     let t = tokens::of(ui);
     let painter = ui.painter();
     let d = rect.width();
@@ -591,16 +548,12 @@ pub fn paint_avatar(ui: &Ui, rect: Rect, face: Face, tone: Tone) {
         Stroke::new(1.0, mix(t.tone_bg(tone), t.tone(tone), 0.25)),
     );
     match face {
-        Face::Icon(g) => paint_icon(ui, rect.center(), g, d * 0.56, t.tone_text(tone)),
+        Face::Icon(g) => paint_icon(ui.painter(), rect.center(), g, d * 0.56, t.tone_text(tone)),
         Face::Initials(s) => {
             let g = galley(
                 ui,
                 s,
-                Font {
-                    size: (d * 0.4).round(),
-                    ..ty::SMALL
-                }
-                .weight(Weight::Semibold),
+                ty::SMALL.size((d * 0.4).round()).weight(Weight::Semibold),
                 t.tone_text(tone),
             );
             painter.galley(rect.center() - g.size() / 2.0, g, t.p.text);
@@ -634,15 +587,8 @@ pub fn card_frame(ctx: &egui::Context) -> egui::Frame {
     let t = tokens::of_ctx(ctx);
     egui::Frame::new()
         .fill(t.p.raised)
-        .stroke(Stroke::new(
-            1.0,
-            if t.dark {
-                t.p.border_subtle
-            } else {
-                t.p.border
-            },
-        ))
-        .corner_radius(CornerRadius::same(radius::LG))
+        .stroke(if t.dark { t.hairline() } else { t.border() })
+        .corner_radius(radius::LG)
         .inner_margin(Margin::same(14))
         .shadow(t.card_shadow())
 }
@@ -652,8 +598,8 @@ pub fn popover_frame(ctx: &egui::Context) -> egui::Frame {
     let t = tokens::of_ctx(ctx);
     egui::Frame::new()
         .fill(t.p.raised)
-        .stroke(Stroke::new(1.0, t.p.border))
-        .corner_radius(CornerRadius::same(radius::LG))
+        .stroke(t.border())
+        .corner_radius(radius::LG)
         .inner_margin(Margin::same(6))
         .shadow(t.popover_shadow())
 }
@@ -662,14 +608,14 @@ pub fn callout(ui: &mut Ui, tone: Tone, glyph: char, body: impl FnOnce(&mut Ui))
     let t = tokens::of(ui);
     egui::Frame::new()
         .fill(t.tone_bg(tone))
-        .corner_radius(CornerRadius::same(radius::MD))
+        .corner_radius(radius::MD)
         .inner_margin(Margin::symmetric(12, 10))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.horizontal_top(|ui| {
                 ui.spacing_mut().item_spacing.x = space::MD + 2.0;
                 icon_text(ui, glyph, 16.0, t.tone(tone));
-                ui.vertical(|ui| body(ui));
+                ui.vertical(body);
             });
         });
 }
@@ -678,8 +624,8 @@ pub fn code_block(ui: &mut Ui, lang: Option<&str>, code: &str) {
     let t = tokens::of(ui);
     egui::Frame::new()
         .fill(t.p.sunken)
-        .stroke(Stroke::new(1.0, t.p.border_subtle))
-        .corner_radius(CornerRadius::same(radius::MD))
+        .stroke(t.hairline())
+        .corner_radius(radius::MD)
         .inner_margin(Margin {
             left: 12,
             right: 10,
@@ -749,7 +695,7 @@ pub fn row(
     if spec.selected || hover {
         ui.painter().rect_filled(
             rect,
-            CornerRadius::same(radius::SM),
+            radius::SM,
             if spec.selected { t.p.active } else { t.p.hover },
         );
     }
@@ -822,7 +768,7 @@ pub fn tabs(ui: &mut Ui, items: &[(&str, Option<&str>)], selected: usize) -> Opt
             if on {
                 ui.painter().rect_filled(
                     Rect::from_min_max(pos2(rect.left(), rect.bottom() - 2.0), rect.right_bottom()),
-                    CornerRadius::same(1),
+                    1,
                     t.p.accent,
                 );
             }
@@ -858,7 +804,7 @@ pub fn segmented(ui: &mut Ui, items: &[&str], selected: usize) -> Option<usize> 
     let painter = ui.painter();
     painter.rect_filled(
         rect,
-        CornerRadius::same(radius::MD),
+        radius::MD,
         if t.dark { t.p.sunken } else { t.p.active },
     );
     let mut x = rect.left() + 2.0;
@@ -869,19 +815,12 @@ pub fn segmented(ui: &mut Ui, items: &[&str], selected: usize) -> Option<usize> 
             vec2(seg_w[i], rect.height() - 4.0),
         );
         if i == selected {
-            painter.add(t.card_shadow().as_shape(r, CornerRadius::same(radius::SM)));
+            painter.add(t.card_shadow().as_shape(r, radius::SM));
             painter.rect(
                 r,
-                CornerRadius::same(radius::SM),
+                radius::SM,
                 if t.dark { t.p.active } else { t.p.raised },
-                Stroke::new(
-                    1.0,
-                    if t.dark {
-                        t.p.border
-                    } else {
-                        t.p.border_subtle
-                    },
-                ),
+                if t.dark { t.border() } else { t.hairline() },
                 StrokeKind::Inside,
             );
         }
@@ -901,14 +840,10 @@ pub fn segmented(ui: &mut Ui, items: &[&str], selected: usize) -> Option<usize> 
 pub fn toggle(ui: &mut Ui, on: bool) -> Response {
     let t = tokens::of(ui);
     let (rect, response) = ui.allocate_exact_size(vec2(32.0, 18.0), Sense::click());
-    let k = ui.ctx().animate_bool_with_time(response.id, on, 0.12);
+    let k = ui.ctx().animate_bool(response.id, on);
     let painter = ui.painter();
     let off = t.p.border_strong;
-    painter.rect_filled(
-        rect,
-        CornerRadius::same(radius::PILL),
-        mix(off, t.p.accent, k),
-    );
+    painter.rect_filled(rect, radius::PILL, mix(off, t.p.accent, k));
     let c = pos2(
         egui::lerp(rect.left() + 9.0..=rect.right() - 9.0, k),
         rect.center().y,
@@ -925,7 +860,7 @@ pub fn checkbox(ui: &mut Ui, on: bool, label: &str) -> Response {
         let (rect, response) = ui.allocate_exact_size(vec2(16.0, 16.0), Sense::click());
         let painter = ui.painter();
         if on {
-            painter.rect_filled(rect, CornerRadius::same(radius::XS), t.p.accent);
+            painter.rect_filled(rect, radius::XS, t.p.accent);
             painter.text(
                 rect.center(),
                 Align2::CENTER_CENTER,
@@ -936,7 +871,7 @@ pub fn checkbox(ui: &mut Ui, on: bool, label: &str) -> Response {
         } else {
             painter.rect(
                 rect,
-                CornerRadius::same(radius::XS),
+                radius::XS,
                 t.p.raised,
                 Stroke::new(1.0, t.p.border_strong),
                 StrokeKind::Inside,
@@ -973,7 +908,7 @@ pub fn field(ui: &mut Ui, width: f32, value: &str, placeholder: &str, focused: b
     let painter = ui.painter();
     painter.rect(
         rect,
-        CornerRadius::same(radius::MD),
+        radius::MD,
         if t.dark { t.p.sunken } else { t.p.raised },
         Stroke::new(1.0, if focused { t.p.accent } else { t.p.border }),
         StrokeKind::Inside,
@@ -1010,13 +945,7 @@ pub fn select(ui: &mut Ui, width: f32, value: &str) -> Response {
     let t = tokens::of(ui);
     let (rect, response) = ui.allocate_exact_size(vec2(width, height::MD), Sense::click());
     let painter = ui.painter();
-    painter.rect(
-        rect,
-        CornerRadius::same(radius::MD),
-        t.p.raised,
-        Stroke::new(1.0, t.p.border),
-        StrokeKind::Inside,
-    );
+    painter.rect(rect, radius::MD, t.p.raised, t.border(), StrokeKind::Inside);
     let g = galley(ui, value, ty::UI, t.p.text);
     painter.galley(
         pos2(rect.left() + 10.0, rect.center().y - g.size().y / 2.0),
@@ -1024,7 +953,7 @@ pub fn select(ui: &mut Ui, width: f32, value: &str) -> Response {
         t.p.text,
     );
     paint_icon(
-        ui,
+        ui.painter(),
         pos2(rect.right() - 14.0, rect.center().y),
         icons::CARET_DOWN,
         13.0,
@@ -1039,11 +968,11 @@ pub fn slider(ui: &mut Ui, width: f32, k: f32, value: &str) -> Response {
         let (rect, response) = ui.allocate_exact_size(vec2(width, 20.0), Sense::click());
         let painter = ui.painter();
         let track = Rect::from_center_size(rect.center(), vec2(rect.width() - 14.0, 4.0));
-        painter.rect_filled(track, CornerRadius::same(2), t.p.active);
+        painter.rect_filled(track, 2, t.p.active);
         let x = egui::lerp(track.left()..=track.right(), k);
         painter.rect_filled(
             Rect::from_min_max(track.left_top(), pos2(x, track.bottom())),
-            CornerRadius::same(2),
+            2,
             t.p.accent,
         );
         painter.circle_filled(
@@ -1051,12 +980,7 @@ pub fn slider(ui: &mut Ui, width: f32, k: f32, value: &str) -> Response {
             8.0,
             Color32::from_black_alpha(36),
         );
-        painter.circle(
-            pos2(x, rect.center().y),
-            7.5,
-            Color32::WHITE,
-            Stroke::new(1.0, t.p.border),
-        );
+        painter.circle(pos2(x, rect.center().y), 7.5, Color32::WHITE, t.border());
         ui.add_space(space::XS);
         text_line(ui, value, ty::UI.weight(Weight::Medium), t.p.text_secondary);
         response
@@ -1069,7 +993,7 @@ pub fn slider(ui: &mut Ui, width: f32, k: f32, value: &str) -> Response {
 
 /// Lays `f` out left to right, flush with `rect`'s right edge. A right-to-left layout would
 /// reverse the items, so a sizing pass measures them first.
-pub fn align_right(ui: &mut Ui, rect: Rect, f: impl Fn(&mut Ui)) {
+pub fn align_right(ui: &mut Ui, rect: Rect, mut f: impl FnMut(&mut Ui)) {
     let ltr = egui::Layout::left_to_right(egui::Align::Center);
     let mut probe = ui.new_child(
         egui::UiBuilder::new()
@@ -1086,9 +1010,8 @@ pub fn align_right(ui: &mut Ui, rect: Rect, f: impl Fn(&mut Ui)) {
 
 #[cfg(test)]
 mod tests {
-    use std::cell::RefCell;
-
     use super::*;
+    use crate::ui::test_util::shapes;
     use eframe::egui::epaint::RectShape;
 
     /// One frame of `draw` on a context with the theme installed.
@@ -1106,29 +1029,13 @@ mod tests {
     }
 
     fn rects(output: &egui::FullOutput) -> Vec<RectShape> {
-        fn walk(shape: &egui::Shape, out: &mut Vec<RectShape>) {
-            match shape {
-                egui::Shape::Rect(r) => out.push(r.clone()),
-                egui::Shape::Vec(shapes) => shapes.iter().for_each(|s| walk(s, out)),
-                _ => {}
-            }
-        }
-        let mut out = Vec::new();
-        output.shapes.iter().for_each(|c| walk(&c.shape, &mut out));
-        out
-    }
-
-    fn texts(output: &egui::FullOutput) -> Vec<egui::epaint::TextShape> {
-        fn walk(shape: &egui::Shape, out: &mut Vec<egui::epaint::TextShape>) {
-            match shape {
-                egui::Shape::Text(t) => out.push(t.clone()),
-                egui::Shape::Vec(shapes) => shapes.iter().for_each(|s| walk(s, out)),
-                _ => {}
-            }
-        }
-        let mut out = Vec::new();
-        output.shapes.iter().for_each(|c| walk(&c.shape, &mut out));
-        out
+        shapes(output)
+            .into_iter()
+            .filter_map(|shape| match shape {
+                egui::Shape::Rect(r) => Some(r.clone()),
+                _ => None,
+            })
+            .collect()
     }
 
     /// The button's own background: the rect shape covering its response.
@@ -1168,7 +1075,7 @@ mod tests {
             assert_eq!(primary.fill, t.p.accent);
             let (_, secondary, t) = button_shape(dark, button(Kind::Secondary, "Cancel"));
             assert_eq!(secondary.fill, t.p.raised);
-            assert_eq!(secondary.stroke, Stroke::new(1.0, t.p.border));
+            assert_eq!(secondary.stroke, t.border());
             let (_, danger, _) = button_shape(dark, button(Kind::Danger, "Forget"));
             assert_eq!(
                 danger.fill,
@@ -1196,9 +1103,12 @@ mod tests {
             .unwrap()
             .fill;
         assert_eq!(fill, mix(t.p.panel, t.p.accent, 0.35));
-        let label = texts(&output)
+        let label = shapes(&output)
             .into_iter()
-            .find(|text| text.galley.text() == "Cancel")
+            .find_map(|shape| match shape {
+                egui::Shape::Text(text) if text.galley.text() == "Cancel" => Some(text),
+                _ => None,
+            })
             .expect("label");
         let color = label.galley.job.sections[0].format.color;
         let drawn = if color == Color32::PLACEHOLDER {
@@ -1241,15 +1151,16 @@ mod tests {
     #[test]
     fn align_right_keeps_reading_order() {
         let area = Rect::from_min_size(pos2(0.0, 0.0), vec2(400.0, 28.0));
-        let placed = RefCell::new(Vec::new());
+        let mut placed = None;
         frame(true, |ui| {
             align_right(ui, area, |ui| {
                 let first = text_line(ui, "first", ty::UI, Color32::WHITE).rect;
                 let second = text_line(ui, "second", ty::UI, Color32::WHITE).rect;
-                placed.borrow_mut().push((first, second));
+                // The sizing pass runs first; the last call is the placed one.
+                placed = Some((first, second));
             });
         });
-        let (first, second) = *placed.borrow().last().unwrap();
+        let (first, second) = placed.unwrap();
         assert!(first.right() <= second.left(), "{first:?} {second:?}");
         assert!((second.right() - area.right()).abs() < 0.5, "{second:?}");
     }

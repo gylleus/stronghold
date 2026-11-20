@@ -14,7 +14,7 @@ Each component reads the active tokens with `tokens::of(ui)`; the two frames tak
 fallback, so components also draw in headless pane tests that skip `theme::install`.
 `Button` implements `egui::Widget`: `ui.add(kit::button(Kind::Primary, "Send"))` and
 `ui.add_enabled(false, ..)` work, and the disabled look is drawn once (egui's own fade is
-undone for the button).
+undone for the button). Badge counts take `on_tone` text, so they stay legible on light tones.
 
 | Palette | Dark | Light |
 |---|---|---|
@@ -35,9 +35,9 @@ resting colour:
 
 ## Other changes
 
-- **Icons:** the kit's 59 new Phosphor codepoints are in `src/ui/icons.rs` (the other 15 were
-  there already). Two clashed with existing names and are `BELL_SIMPLE` (U+E0D0) and
-  `ENVELOPE_SIMPLE` (U+E218).
+- **Icons:** the Phosphor codepoints the kit and the mockups use are in `src/ui/icons.rs`: 35
+  new ones beside the 15 it already had. Two clashed with existing names and are `BELL_SIMPLE`
+  (U+E0D0) and `ENVELOPE_SIMPLE` (U+E218).
 - **`widgets.rs`** keeps its signatures: `focus_ring`, `state_pill` and `section_label` wrap
   `kit::focus_ring`, `kit::tint_pill` and `kit::caption`. `needs_pill`'s label says "1 needs
   you", matching the Envoy pill that will restyle onto it.
