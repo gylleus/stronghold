@@ -1,6 +1,5 @@
 //! Day-grouped durable history and the return-to-Stronghold summary.
 use crate::history::{Event, Kind, Snapshot};
-use crate::ui::icons;
 use crate::ui::kit;
 use crate::ui::tokens::{self, Tone, Weight, space, ty};
 use eframe::egui::{self, Ui, vec2};
@@ -54,14 +53,11 @@ impl Panel {
             );
         });
         if history.incomplete {
-            kit::callout(ui, Tone::Warning, icons::WARNING, |ui| {
-                kit::text(
-                    ui,
-                    "Some history records could not be read. Intact records are shown.",
-                    ty::UI,
-                    t.p.text,
-                );
-            });
+            crate::ui::widgets::callout_text(
+                ui,
+                Tone::Warning,
+                "Some history records could not be read. Intact records are shown.",
+            );
         }
         ui.add_space(space::XS);
         kit::hairline(ui);
@@ -112,7 +108,7 @@ impl Panel {
                                         } else {
                                             "Time recorded by the source"
                                         });
-                                    kit::text_line(ui, &event.label, ty::LABEL, t.p.text);
+                                    kit::text(ui, &event.label, ty::LABEL, t.p.text);
                                     kit::text_line(
                                         ui,
                                         event.repo.as_deref().unwrap_or("Unknown repo"),
@@ -284,7 +280,7 @@ pub fn away_card(ui: &mut Ui, summary: &Summary) -> (bool, bool) {
                 ty::LABEL.weight(Weight::Semibold),
                 t.p.text,
             );
-            kit::text_line(ui, &summary.text(), ty::UI, t.p.text_secondary);
+            kit::text(ui, &summary.text(), ty::UI, t.p.text_secondary);
             open = ui.link("View Chronicle").clicked();
             dismiss = kit::button(kit::Kind::Ghost, "Dismiss")
                 .small()

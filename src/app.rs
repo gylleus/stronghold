@@ -472,12 +472,7 @@ impl StrongholdApp {
     fn sync_transcript(&mut self) {
         let path = self.conversation_path();
         if self.transcript.as_ref().map(|t| &t.path) != path.as_ref() {
-            let speaker = self.selected_node().map(|n| n.label.clone());
-            self.transcript = path.clone().map(|path| {
-                let mut view = ui::chat::TranscriptView::new(path);
-                view.speaker = speaker;
-                view
-            });
+            self.transcript = path.clone().map(ui::chat::TranscriptView::new);
             self.claude.watch_transcript(path);
         }
         for chunk in self.claude.history_chunks() {
@@ -536,15 +531,17 @@ impl StrongholdApp {
             }
         } else if let Some((node, info)) = self.selected_subagent() {
             let (node, info) = (node.clone(), info.clone());
-            let snapshot = self.snapshot.as_ref();
-            let is_node = |id: &NodeId| snapshot.is_some_and(|s| s.node(id).is_some());
-            let clicked = ui::subagent::subagent_transcript(
-                ui,
-                &node,
-                &info,
-                self.transcript.as_mut(),
-                &is_node,
-            );
+            // Scoped: `names` borrows the snapshot until it is dropped.
+            let clicked = {
+                let names = ui::chat::node_names(self.snapshot.as_ref());
+                ui::subagent::subagent_transcript(
+                    ui,
+                    &node,
+                    &info,
+                    self.transcript.as_mut(),
+                    &names,
+                )
+            };
             if let Some(id) = clicked {
                 self.select_and_focus(id);
             }
@@ -569,26 +566,28 @@ impl StrongholdApp {
         let review_rows = self.review_rows(now_ms);
         let prompt_transcript =
             terminal.and_then(|terminal| prompt_reference(self.claude_data.as_ref()?, terminal));
-        let names = ui::chat::node_names(self.snapshot.as_ref());
-        let input = ui::terminal::PanelInput {
-            review_rows: &review_rows,
-            state: &mut self.input,
-            terminal,
-            sampled_prompt: node
-                .terminal_handle
-                .as_ref()
-                .and_then(|h| self.data.as_ref()?.needs_input.get(h)?.as_ref()),
-            sampled_pending: node
-                .terminal_handle
-                .as_ref()
-                .and_then(|h| self.data.as_ref()?.pending_prompts.get(h)?.as_ref()),
-            prompt_transcript: prompt_transcript.as_ref(),
-            conversation: self.transcript.as_mut(),
-            names: &names,
+        // Scoped: `names` borrows the snapshot until it is dropped.
+        let response = {
+            let names = ui::chat::node_names(self.snapshot.as_ref());
+            let input = ui::terminal::PanelInput {
+                review_rows: &review_rows,
+                state: &mut self.input,
+                terminal,
+                sampled_prompt: node
+                    .terminal_handle
+                    .as_ref()
+                    .and_then(|h| self.data.as_ref()?.needs_input.get(h)?.as_ref()),
+                sampled_pending: node
+                    .terminal_handle
+                    .as_ref()
+                    .and_then(|h| self.data.as_ref()?.pending_prompts.get(h)?.as_ref()),
+                prompt_transcript: prompt_transcript.as_ref(),
+                conversation: self.transcript.as_mut(),
+                names: &names,
+            };
+            ui::terminal::terminal_panel(ui, node, self.screen.as_ref(), input, now_ms)
         };
-        let response = ui::terminal::terminal_panel(ui, node, self.screen.as_ref(), input, now_ms);
         let id = node.id.clone();
-        drop(names);
         self.apply_terminal_response(id, response);
     }
 

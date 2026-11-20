@@ -276,10 +276,9 @@ impl WhipLog {
         now_ms: i64,
     ) -> Option<NodeId> {
         let title = format!("Whip ({})", self.entries.len());
-        egui::CollapsingHeader::new(crate::ui::reviews::fold_title(ui, &title))
+        crate::ui::widgets::fold(ui, &title)
             .id_salt("whip_log")
             .default_open(true)
-            .icon(crate::ui::reviews::fold_caret)
             .show(ui, |ui| self.contents(ui, status, snapshot, now_ms))
             .body_returned
             .flatten()

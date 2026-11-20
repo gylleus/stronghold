@@ -1,7 +1,6 @@
 //! The dedicated Review Bench: only PRs waiting for review.
 use crate::review::github::Ci;
 use crate::review::view::{ReviewRow, ReviewSection, changes_requested};
-use crate::ui::icons;
 use crate::ui::kit::{self, Kind};
 use crate::ui::review::ReviewAction;
 use crate::ui::tokens::{self, Tone, Weight, space, ty};
@@ -35,13 +34,11 @@ pub fn reviews(
                 let mut section_rows: Vec<_> =
                     rows.iter().filter(|r| r.section == section).collect();
                 section_rows.sort_by(|a, b| a.marked_ms.cmp(&b.marked_ms).then(a.url.cmp(&b.url)));
-                let title = format!("{title} ({})", section_rows.len());
-                egui::CollapsingHeader::new(fold_title(ui, &title))
+                let header = format!("{title} ({})", section_rows.len());
+                crate::ui::widgets::fold(ui, &header)
                     .id_salt(("reviews_section", title))
                     .default_open(section != ReviewSection::NotReady)
-                    .icon(fold_caret)
                     .show(ui, |ui| {
-                        ui.spacing_mut().item_spacing.y = space::SM;
                         for row in section_rows {
                             ui.push_id(&row.url, |ui| {
                                 if let Some(a) = review_row(ui, row, now_ms) {
@@ -53,35 +50,6 @@ pub fn reviews(
             }
         });
     action
-}
-
-/// A collapsing header's title in the kit's label style.
-pub(crate) fn fold_title(ui: &Ui, title: &str) -> egui::text::LayoutJob {
-    let t = tokens::of(ui);
-    kit::job(
-        ui.ctx(),
-        title,
-        ty::LABEL.weight(Weight::Semibold),
-        t.p.text_secondary,
-        f32::INFINITY,
-    )
-}
-
-/// A collapsing header's icon: the kit's caret instead of egui's triangle.
-pub(crate) fn fold_caret(ui: &mut Ui, openness: f32, response: &egui::Response) {
-    let t = tokens::of(ui);
-    let glyph = if openness > 0.5 {
-        icons::CARET_DOWN
-    } else {
-        icons::CARET_RIGHT
-    };
-    kit::paint_icon(
-        ui.painter(),
-        response.rect.center(),
-        glyph,
-        12.0,
-        t.p.text_tertiary,
-    );
 }
 
 fn review_row(ui: &mut Ui, row: &ReviewRow, now_ms: i64) -> Option<ReviewAction> {

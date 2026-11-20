@@ -43,8 +43,8 @@ pub fn agent_pr_buttons(ui: &mut Ui, node: &NodeId, rows: &[ReviewRow]) -> Optio
     let mut action = None;
     ui.push_id(("agent_prs", node), |ui| {
         for (index, row) in rows.iter().enumerate() {
-            let label = pr_button_text(row);
-            let width = chip_label(ui, &label).size().x + 2.0 * CHIP_PAD;
+            let label = chip_label(ui, &pr_button_text(row));
+            let width = label.size().x + 2.0 * CHIP_PAD;
             let remaining = rows.len() - index;
             let reserve = if remaining > 1 { 80.0 } else { 0.0 };
             if width + reserve > ui.available_width() {
@@ -59,7 +59,8 @@ pub fn agent_pr_buttons(ui: &mut Ui, node: &NodeId, rows: &[ReviewRow]) -> Optio
                             .show(ui, |ui| {
                                 ui.spacing_mut().item_spacing.y = space::XS;
                                 for row in &rows[index..] {
-                                    if pr_button(ui, row, &pr_button_text(row)) {
+                                    let label = chip_label(ui, &pr_button_text(row));
+                                    if pr_button(ui, row, label) {
                                         action = Some(ReviewAction::Open(row.url.clone()));
                                     }
                                 }
@@ -67,7 +68,7 @@ pub fn agent_pr_buttons(ui: &mut Ui, node: &NodeId, rows: &[ReviewRow]) -> Optio
                     });
                 break;
             }
-            if pr_button(ui, row, &label) {
+            if pr_button(ui, row, label) {
                 action = Some(ReviewAction::Open(row.url.clone()));
             }
         }
@@ -110,8 +111,35 @@ fn pr_button_text(row: &ReviewRow) -> String {
     }
 }
 
-/// A PR link as a chip in the PR colour's tint.
-fn pr_button(ui: &mut Ui, row: &ReviewRow, text: &str) -> bool {
+/// A PR link as a chip in the PR colour's tint, its label laid out by [`chip_label`].
+fn pr_button(ui: &mut Ui, row: &ReviewRow, label: std::sync::Arc<egui::Galley>) -> bool {
+    let t = tokens::of(ui);
+    let color = pr_color(t.dark);
+    let size = vec2(label.size().x + 2.0 * CHIP_PAD, height::SM);
+    let (rect, response) = ui.allocate_exact_size(size, Sense::click());
+    let fill = if response.hovered() {
+        tokens::mix(t.tint_bg(color), color, 0.15)
+    } else {
+        t.tint_bg(color)
+    };
+    ui.painter().rect_filled(rect, radius::PILL, fill);
+    if response.has_focus() {
+        kit::focus_ring(ui, rect, radius::PILL);
+    }
+    ui.painter().galley(
+        rect.center() - label.size() / 2.0,
+        label,
+        egui::Color32::PLACEHOLDER,
+    );
+    response
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+        .on_hover_ui(|ui| {
+            ui.label(pr_tooltip(row));
+        })
+        .clicked()
+}
+
+fn pr_tooltip(row: &ReviewRow) -> String {
     let mut tooltip = format!(
         "{}\n{}\n{}",
         row.title,
@@ -127,32 +155,10 @@ fn pr_button(ui: &mut Ui, row: &ReviewRow, text: &str) -> bool {
     if let Some(error) = &row.error {
         tooltip.push_str(&format!("\n{error}"));
     }
-    let t = tokens::of(ui);
-    let color = pr_color(t.dark);
-    let label = chip_label(ui, text);
-    let size = vec2(label.size().x + 2.0 * CHIP_PAD, height::SM);
-    let (rect, response) = ui.allocate_exact_size(size, Sense::click());
-    let fill = if response.hovered() {
-        tokens::mix(t.tint_bg(color), color, 0.15)
-    } else {
-        t.tint_bg(color)
-    };
-    ui.painter().rect_filled(rect, radius::PILL, fill);
-    if response.has_focus() {
-        kit::focus_ring(ui, rect, radius::PILL);
-    }
-    ui.painter().galley(
-        rect.center() - label.size() / 2.0,
-        label,
-        t.tint_text(color),
-    );
-    response
-        .on_hover_cursor(egui::CursorIcon::PointingHand)
-        .on_hover_text(tooltip)
-        .clicked()
+    tooltip
 }
 
-/// A PR chip's label, laid out once for both measuring and drawing.
+/// A PR chip's label in the colour it is drawn in.
 fn chip_label(ui: &Ui, text: &str) -> std::sync::Arc<egui::Galley> {
     let t = tokens::of(ui);
     kit::galley(

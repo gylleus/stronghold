@@ -4,12 +4,12 @@
 use eframe::egui::{self, Ui};
 
 use crate::claude::{SubagentInfo, SubagentState};
-use crate::model::NodeState;
 use crate::model::{Node, NodeId};
 use crate::ui::chat::TranscriptView;
 use crate::ui::clan_view::format_ago;
 use crate::ui::kit;
-use crate::ui::tokens::{self, Tone, Weight, space, ty};
+use crate::ui::sidebar::state_tone;
+use crate::ui::tokens::{self, Weight, space, ty};
 
 /// Header rows (label, value) describing `info` as of `now_ms`.
 pub fn header_rows(info: &SubagentInfo, now_ms: i64) -> Vec<(&'static str, String)> {
@@ -65,17 +65,6 @@ pub fn subagent_details(ui: &mut Ui, node: &Node, info: &SubagentInfo, now_ms: i
         });
 }
 
-/// A node state as a dot's tone.
-fn state_tone(state: NodeState) -> Tone {
-    match state {
-        NodeState::Working => Tone::Info,
-        NodeState::NeedsInput => Tone::Warning,
-        NodeState::Stalled | NodeState::Failed => Tone::Danger,
-        NodeState::Done => Tone::Success,
-        NodeState::Idle => Tone::Neutral,
-    }
-}
-
 /// The conversation column for a subagent: a title and its whole conversation, read from its
 /// transcript. Returns a node whose link was clicked.
 pub fn subagent_transcript(
@@ -83,7 +72,7 @@ pub fn subagent_transcript(
     node: &Node,
     info: &SubagentInfo,
     view: Option<&mut TranscriptView>,
-    is_node: &dyn Fn(&NodeId) -> bool,
+    names: &dyn Fn(&NodeId) -> Option<String>,
 ) -> Option<NodeId> {
     let t = tokens::of(ui);
     ui.horizontal(|ui| {
@@ -103,12 +92,16 @@ pub fn subagent_transcript(
     });
     kit::hairline(ui);
     let running = !info.state.is_finished();
-    crate::ui::chat::transcript_conversation(
+    let mut view = view;
+    if let Some(view) = view.as_deref_mut() {
+        view.speaker = names(&node.id);
+    }
+    crate::ui::chat::transcript_conversation_with_names(
         ui,
         ("subagent_conversation", &info.agent_id),
         view,
         running,
-        is_node,
+        names,
         node.worktree_path.as_deref().map(std::path::Path::new),
     )
 }

@@ -1,11 +1,12 @@
-//! Small decorations shared by the panes: the app title, the primary and Open in Orca buttons,
-//! the input focus ring, state pills and section labels. Colours and type come from
+//! Small decorations shared by the panes: the app title, the primary button, the input focus
+//! ring, state pills, section labels, fold headers and text callouts. Colours and type come from
 //! [`super::tokens`].
 
 use eframe::egui::{self, Color32, Response, RichText, Ui};
 
+use super::icons;
 use super::kit;
-use super::tokens::{self, radius};
+use super::tokens::{self, Tone, Weight, radius, ty};
 
 /// A primary action button: accent-filled while `enabled`, plain otherwise. Interaction is
 /// still gated by `add_enabled`; this only styles the affordance.
@@ -44,6 +45,49 @@ pub fn orca_color(dark_mode: bool) -> egui::Color32 {
     } else {
         egui::Color32::from_rgb(0x1c, 0x7c, 0x70)
     }
+}
+
+/// A collapsing header in the kit's label type, with the kit's caret instead of egui's
+/// triangle; callers chain `id_salt`, `default_open` and `show`.
+pub fn fold(ui: &Ui, title: &str) -> egui::CollapsingHeader {
+    let t = tokens::of(ui);
+    let title = kit::job(
+        ui.ctx(),
+        title,
+        ty::LABEL.weight(Weight::Semibold),
+        t.p.text_secondary,
+        f32::INFINITY,
+    );
+    egui::CollapsingHeader::new(title).icon(|ui, openness, response| {
+        let t = tokens::of(ui);
+        let glyph = if openness > 0.5 {
+            icons::CARET_DOWN
+        } else {
+            icons::CARET_RIGHT
+        };
+        kit::paint_icon(
+            ui.painter(),
+            response.rect.center(),
+            glyph,
+            12.0,
+            t.p.text_tertiary,
+        );
+    })
+}
+
+/// A callout holding one line of text, its icon picked by tone; returns the text's response.
+pub fn callout_text(ui: &mut Ui, tone: Tone, text: &str) -> Option<Response> {
+    let glyph = match tone {
+        Tone::Danger => icons::WARNING_CIRCLE,
+        Tone::Warning => icons::WARNING,
+        _ => icons::INFO,
+    };
+    let mut label = None;
+    kit::callout(ui, tone, glyph, |ui| {
+        let t = tokens::of(ui);
+        label = Some(kit::text(ui, text, ty::UI, t.p.text));
+    });
+    label
 }
 
 #[cfg(test)]

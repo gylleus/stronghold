@@ -7,8 +7,8 @@ use eframe::egui::{self, Ui, vec2};
 
 use crate::ui::icons;
 use crate::ui::kit::{self, Kind};
-use crate::ui::reviews::{fold_caret, fold_title};
 use crate::ui::tokens::{self, Tone, space, ty};
+use crate::ui::widgets::callout_text;
 
 use crate::ledger::{
     Entry, Shelf,
@@ -220,77 +220,70 @@ impl LedgerModal {
             }
         });
         if let Some(saved) = state.report {
-            egui::CollapsingHeader::new(fold_title(ui, "Last report details"))
-                .icon(fold_caret)
-                .show(ui, |ui| {
-                    crate::ui::file_links::text(
-                        ui,
-                        &format!("Snapshot: {}", saved.snapshot.display()),
-                        false,
-                    );
+            crate::ui::widgets::fold(ui, "Last report details").show(ui, |ui| {
+                crate::ui::file_links::text(
+                    ui,
+                    &format!("Snapshot: {}", saved.snapshot.display()),
+                    false,
+                );
+                crate::ui::file_links::text(
+                    ui,
+                    &format!(
+                        "Report: {}",
+                        crate::claude::hook::data_dir()
+                            .join(format!("lorekeeper/reports/{}.json", saved.run_id))
+                            .display()
+                    ),
+                    false,
+                );
+                let report = &saved.report;
+                // Dry-run folds and archives are proposals: nothing reached the manifest.
+                if !report.dry_run
+                    && report.folded + report.archived > 0
+                    && let Some(agents) = crate::paths::agents_dir()
+                {
+                    let root = crate::lorekeeper::archive::root(&agents);
                     crate::ui::file_links::text(
                         ui,
                         &format!(
-                            "Report: {}",
-                            crate::claude::hook::data_dir()
-                                .join(format!("lorekeeper/reports/{}.json", saved.run_id))
-                                .display()
+                            "Archive manifest: {}",
+                            crate::lorekeeper::archive::manifest(&root).display()
                         ),
                         false,
                     );
-                    let report = &saved.report;
-                    // Dry-run folds and archives are proposals: nothing reached the manifest.
-                    if !report.dry_run
-                        && report.folded + report.archived > 0
-                        && let Some(agents) = crate::paths::agents_dir()
-                    {
-                        let root = crate::lorekeeper::archive::root(&agents);
-                        crate::ui::file_links::text(
-                            ui,
-                            &format!(
-                                "Archive manifest: {}",
-                                crate::lorekeeper::archive::manifest(&root).display()
-                            ),
-                            false,
-                        );
-                    }
-                    let mut items = report
-                        .items
-                        .iter()
-                        .filter(|i| i.action != crate::lorekeeper::report::Action::Keep)
-                        .collect::<Vec<_>>();
-                    items.sort_by_key(|i| i.action != crate::lorekeeper::report::Action::Flag);
-                    egui::ScrollArea::vertical()
-                        .id_salt("lorekeeper_report")
-                        .max_height(240.0)
-                        .show(ui, |ui| {
-                            for item in items {
-                                let category = item
-                                    .category
-                                    .map(|c| format!(" ({})", c.name()))
-                                    .unwrap_or_default();
-                                kit::text(
-                                    ui,
-                                    &format!(
-                                        "{}{category} · {}: {}",
-                                        item.action.name(),
-                                        item.path,
-                                        item.reason
-                                    ),
-                                    ty::UI,
-                                    t.p.text,
-                                );
-                                if let Some(target) = &item.target {
-                                    kit::text(
-                                        ui,
-                                        &format!("→ {target}"),
-                                        ty::SMALL,
-                                        t.p.text_tertiary,
-                                    );
-                                }
+                }
+                let mut items = report
+                    .items
+                    .iter()
+                    .filter(|i| i.action != crate::lorekeeper::report::Action::Keep)
+                    .collect::<Vec<_>>();
+                items.sort_by_key(|i| i.action != crate::lorekeeper::report::Action::Flag);
+                egui::ScrollArea::vertical()
+                    .id_salt("lorekeeper_report")
+                    .max_height(240.0)
+                    .show(ui, |ui| {
+                        for item in items {
+                            let category = item
+                                .category
+                                .map(|c| format!(" ({})", c.name()))
+                                .unwrap_or_default();
+                            kit::text(
+                                ui,
+                                &format!(
+                                    "{}{category} · {}: {}",
+                                    item.action.name(),
+                                    item.path,
+                                    item.reason
+                                ),
+                                ty::UI,
+                                t.p.text,
+                            );
+                            if let Some(target) = &item.target {
+                                kit::text(ui, &format!("→ {target}"), ty::SMALL, t.p.text_tertiary);
                             }
-                        });
-                });
+                        }
+                    });
+            });
         }
         ui.add_space(space::XS);
         kit::hairline(ui);
@@ -356,13 +349,13 @@ impl LedgerModal {
         ui.spacing_mut().item_spacing.y = space::SM;
         if self.worker.is_none() {
             let Some(root) = crate::ledger::default_dir() else {
-                callout(ui, Tone::Danger, "Ledger folder is unavailable");
+                callout_text(ui, Tone::Danger, "Ledger folder is unavailable");
                 return;
             };
             match Worker::start(ui.ctx().clone(), root) {
                 Ok(worker) => self.worker = Some(worker),
                 Err(error) => {
-                    callout(
+                    callout_text(
                         ui,
                         Tone::Danger,
                         &format!("Could not start Ledger search: {error}"),
@@ -453,22 +446,20 @@ impl LedgerModal {
         if submit || (self.query.trim().is_empty() && self.shelf.is_none()) {
             self.run_search(shelf);
         }
-        egui::CollapsingHeader::new(fold_title(ui, "Ledger maintenance"))
-            .icon(fold_caret)
-            .show(ui, |ui| {
-                self.maintenance(ui, now_ms, maintenance);
-            });
-        if let Some(error) = &self.fallback {
-            kit::pill(
+        crate::ui::widgets::fold(ui, "Ledger maintenance").show(ui, |ui| {
+            self.maintenance(ui, now_ms, maintenance);
+        });
+        if let Some(error) = &self.fallback
+            && let Some(label) = callout_text(
                 ui,
                 Tone::Warning,
-                true,
                 "Ledger server unavailable — showing local plain text matches.",
             )
-            .on_hover_text(error);
+        {
+            label.on_hover_text(error);
         }
         if let Some(error) = &self.error {
-            callout(ui, Tone::Danger, error);
+            callout_text(ui, Tone::Danger, error);
         }
         if self.busy {
             ui.horizontal(|ui| {
@@ -519,21 +510,18 @@ impl LedgerModal {
                         entry_date(entry.modified_ms)
                     );
                     let selected = index == self.cursor;
-                    let row = ui.push_id(index, |ui| {
-                        kit::row(
-                            ui,
-                            kit::Row {
-                                title: &entry.title,
-                                subtitle: Some(&meta),
-                                selected,
-                                hovered: false,
-                                height: 42.0,
-                            },
-                            |_| {},
-                            |_| {},
-                        )
-                    });
-                    let row = row.inner;
+                    let row = kit::row(
+                        ui,
+                        kit::Row {
+                            title: &entry.title,
+                            subtitle: Some(&meta),
+                            selected,
+                            hovered: false,
+                            height: 42.0,
+                        },
+                        |_| {},
+                        |_| {},
+                    );
                     row.widget_info(|| {
                         egui::WidgetInfo::selected(
                             egui::WidgetType::SelectableLabel,
@@ -604,13 +592,6 @@ impl LedgerModal {
                 });
         }
     }
-}
-
-fn callout(ui: &mut Ui, tone: Tone, text: &str) {
-    kit::callout(ui, tone, icons::WARNING_CIRCLE, |ui| {
-        let t = tokens::of(ui);
-        kit::text(ui, text, ty::UI, t.p.text);
-    });
 }
 
 fn entry_date(modified_ms: i64) -> String {

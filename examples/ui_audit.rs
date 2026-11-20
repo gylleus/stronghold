@@ -632,7 +632,6 @@ fn terminal(shooter: &Shooter, dark: bool) {
         let mut view = TranscriptView::new("fixture.jsonl".into());
         view.loaded = true;
         view.transcript.items = items;
-        view.speaker = Some(n.label.clone());
         let clan = clan();
         let names = ui::chat::node_names(Some(&clan));
         let mut input = InputPanelState::default();

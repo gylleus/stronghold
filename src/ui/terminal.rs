@@ -571,6 +571,9 @@ pub fn terminal_panel(
         names,
         review_rows,
     } = input;
+    if let Some(view) = conversation.as_deref_mut() {
+        view.speaker = names(&node.id);
+    }
     let has_chat = conversation.is_some();
     let header = Header {
         node,

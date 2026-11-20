@@ -1777,7 +1777,7 @@ mod tests {
     }
 
     #[test]
-    fn reports_button_opens_readable_closed_reports_with_links_and_dismissal() {
+    fn reports_window_opens_readable_closed_reports_with_links_and_dismissal() {
         use crate::control::server::now_ms;
         for kind in ["done", "question", "blocked"] {
             let report = crate::agent_reports::Report::new(
