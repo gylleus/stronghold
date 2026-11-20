@@ -252,8 +252,10 @@ impl Report {
     }
 }
 
-/// The saved report format; files from before core entries and archiving read as 1.
+/// The saved report format. A file without one is 1, or 2 when it has the v2 counts.
 pub const VERSION: u32 = 2;
+/// The first format whose Lorekeeper could fold and archive; earlier reviews hold nothing back.
+pub const FIRST_REVIEWED: u32 = 2;
 
 fn first_version() -> u32 {
     1
@@ -277,7 +279,11 @@ pub fn read(path: &Path) -> Result<SavedReport> {
         .take(MAX_BYTES as u64 + 1)
         .read_to_end(&mut bytes)?;
     ensure!(bytes.len() <= MAX_BYTES, "Report is too large");
-    let saved: SavedReport = serde_json::from_slice(&bytes)?;
+    let mut value: serde_json::Value = serde_json::from_slice(&bytes)?;
+    if value.get("version").is_none() && value["report"].get("archived").is_some() {
+        value["version"] = FIRST_REVIEWED.into();
+    }
+    let saved: SavedReport = serde_json::from_value(value)?;
     saved.report.check()?;
     Ok(saved)
 }
