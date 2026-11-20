@@ -84,7 +84,7 @@ fn fact_finder_rows(ui: &mut egui::Ui, draft: &mut EnvoyDraft) {
 }
 
 pub(super) fn section(pane: &mut SettingsPane, ui: &mut egui::Ui, out: &mut super::PaneOutput) {
-    ui.weak("Policies, fact-finder settings, owned channels, ask expiry and recheck, and dry run ON apply when saved. Other changes apply on the next Start.");
+    ui.weak("Policies, fact-finder settings, owned channels, ask expiry and recheck, Slack write, and dry run ON apply when saved. Other changes apply on the next Start.");
     let draft = &mut pane.envoy_draft;
     egui::Grid::new("envoy_settings")
         .num_columns(2)
@@ -149,6 +149,9 @@ pub(super) fn section(pane: &mut SettingsPane, ui: &mut egui::Ui, out: &mut supe
             ui.end_row();
             fact_finder_rows(ui, draft);
         });
+    ui.separator();
+    ui.strong("Sources");
+    source_rows(ui, &mut draft.settings);
     ui.separator();
     ui.strong("Asks");
     egui::Grid::new("envoy_ask_settings")
@@ -265,6 +268,28 @@ impl SettingsPane {
     }
 }
 
+/// What the Envoy may write to, per source.
+pub fn source_rows(ui: &mut egui::Ui, settings: &mut EnvoySettings) {
+    egui::Grid::new("envoy_sources")
+        .num_columns(2)
+        .show(ui, |ui| {
+            ui.label("Slack");
+            ui.checkbox(&mut settings.sources.slack.write, "Envoy can write to Slack")
+                .on_hover_text(crate::user::fill("Turning this off holds pending Slack drafts and refuses new drafts, routes and approvals until it's back on. The Envoy still reads, triages and asks {user}."));
+            ui.end_row();
+            ui.label("Gmail");
+            ui.horizontal(|ui| {
+                ui.weak("Read only");
+                ui.add_enabled(
+                    false,
+                    egui::Checkbox::new(&mut settings.sources.gmail.enabled, "Enabled"),
+                )
+                .on_disabled_hover_text("Connect Gmail first");
+            });
+            ui.end_row();
+        });
+}
+
 /// The ruling and the automatic-send and fact-finder switches.
 pub fn approval_rows(ui: &mut egui::Ui, settings: &mut EnvoySettings) {
     ui.checkbox(&mut settings.ruling, "Ruling: auto-send routine messages")
@@ -319,6 +344,7 @@ mod tests {
         pane.envoy_draft.settings.auto_agent_facts = false;
         pane.envoy_draft.settings.ruling = false;
         pane.envoy_draft.settings.poll_secs = 30;
+        pane.envoy_draft.settings.sources.slack.write = false;
         pane.envoy_draft.channels = " C_TEST \n C_OTHER\n".into();
         pane.envoy_draft.model.pick_custom("test-model");
         let applied = pane.save_envoy().unwrap();
@@ -331,6 +357,7 @@ mod tests {
         assert!(!loaded.envoy().dry_run);
         assert!(!loaded.envoy().auto_agent_facts);
         assert!(!loaded.envoy().ruling);
+        assert!(!loaded.envoy().sources.slack.write);
     }
 
     #[test]

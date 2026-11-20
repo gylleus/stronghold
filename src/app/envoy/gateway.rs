@@ -67,6 +67,7 @@ impl AppEnvoy {
     ) -> Result<Value, String> {
         let conversation = destination.conversation.as_str();
         self.reconcile_requests()?;
+        self.settings.check_write(conversation)?;
         crate::envoy::requests::refuse_user(conversation, &self.settings.user_id)?;
         crate::envoy::slack::validate_conversation(conversation)?;
         let request = self.requests_mut()?.get(required(args, "id")?)?.clone();

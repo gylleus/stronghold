@@ -2614,3 +2614,82 @@ fn deleting_a_request_cancels_its_scheduled_asks_record() {
         c.auto_replies()[0].status == crate::envoy::auto_reply::Status::Cancelled
     });
 }
+
+#[test]
+fn slack_write_off_refuses_dwarf_routes_and_holds_scheduled_asks() {
+    use crate::envoy::settings::{AGENT_COMMS, Source};
+    use crate::envoy::slack::threads::ResolvedDestination;
+    let ask = "#12 merged at 09:00 UTC; can you rerun the e2e suite?";
+    // The ruling, the dwarf-ask path, and a "*" auto policy.
+    for variant in 0..3 {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut core, fake) = ruling_core(dir.path());
+        let mut on = core.settings.clone();
+        if variant > 0 {
+            on.ruling = false;
+        }
+        if variant == 2 {
+            on.auto_agent_facts = false;
+            on.policies = vec![Policy {
+                destination: "*".into(),
+                mode: ApprovalMode::Auto { veto_secs: 0 },
+            }];
+        }
+        core.configure(on.clone()).unwrap();
+        let first = reach_out(
+            &mut core,
+            json!({"to":"Avery agent","ask":ask,"why":"Fixture"}),
+        );
+        let scheduled = route_internal(&mut core, &first, AGENT_COMMS);
+        assert!(
+            scheduled.auto_at_ms.is_some(),
+            "{variant}: {:?}",
+            scheduled.hold
+        );
+        let mut off = on.clone();
+        off.sources.slack.write = false;
+        core.configure(off).unwrap();
+        let held = core.drafts()[0].clone();
+        assert_eq!(held.status, DraftStatus::Pending, "{variant}");
+        assert!(held.auto_at_ms.is_none() && !held.automatic, "{variant}");
+        assert_eq!(
+            held.hold.as_deref(),
+            Some(Source::Slack.held()),
+            "{variant}"
+        );
+        core.auto_approve(i64::MAX).unwrap();
+
+        // A new ask is still accepted, but routing it anywhere is refused.
+        let second = reach_out(
+            &mut core,
+            json!({"to":"Avery agent","ask":"Is the e2e suite green on main?","why":"Fixture"}),
+        );
+        for conversation in [AGENT_COMMS, "gmail_18c0ffee"] {
+            let args = json!({"id":second,"conversation":conversation,"destination_kind":"agent","rationale":"Routine","content_kind":"factual"});
+            let destination = ResolvedDestination {
+                conversation: conversation.into(),
+                person: false,
+                internal: Ok(()),
+                thread: None,
+            };
+            assert_eq!(
+                core.route(&args, &destination),
+                Err(Source::of_conversation(conversation).read_only()),
+                "{variant}"
+            );
+        }
+        assert_eq!(core.drafts().len(), 1, "{variant}");
+        let turn = &core
+            .requests()
+            .iter()
+            .find(|r| r.id == second)
+            .unwrap()
+            .turns[0];
+        assert_eq!(
+            turn.status,
+            crate::envoy::requests::Status::Queued,
+            "{variant}"
+        );
+        assert!(fake.sent.lock().unwrap().is_empty(), "{variant}");
+    }
+}

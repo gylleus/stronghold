@@ -62,6 +62,7 @@ impl AppEnvoy {
     pub(super) fn create_reply(&mut self, args: &Value) -> Result<Value, String> {
         let target: ReplyTo = serde_json::from_value(args["in_reply_to"].clone())
             .map_err(|_| "in_reply_to requires conversation and ts")?;
+        self.settings.check_write(&target.conversation)?;
         let event = self
             .inbox
             .get(&format!("{}:{}", target.conversation, target.ts))

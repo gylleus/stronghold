@@ -7,6 +7,8 @@ impl AppEnvoy {
         self.drafts().iter().find(|d| {
             d.status == DraftStatus::Pending
                 && d.feedback.is_some()
+                // The revision would be refused, so the feedback would repeat every minute.
+                && d.destination().is_none_or(|c| self.settings.read_only(c).is_none())
                 && self
                     .feedback_retry
                     .get(&(d.id.clone(), d.revision))

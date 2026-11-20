@@ -763,6 +763,23 @@ impl AppEnvoy {
     }
 
     pub fn configure(&mut self, settings: EnvoySettings) -> Result<(), String> {
+        let slack = crate::envoy::settings::Source::Slack;
+        if self.settings.can_write(slack) && !settings.can_write(slack) {
+            self.settings.sources.slack.write = false;
+            let to_slack = |d: &Draft| {
+                d.destination()
+                    .is_some_and(|c| crate::envoy::settings::Source::of_conversation(c) == slack)
+            };
+            // Approved manual sends still queued are cancelled too: the switch is the later word.
+            if let Some(worker) = &self.worker {
+                for draft in self.drafts() {
+                    if draft.status == DraftStatus::Approved && to_slack(draft) {
+                        worker.cancel_send(&draft.id);
+                    }
+                }
+            }
+            self.cancel_automatic(slack.held(), to_slack)?;
+        }
         if self.settings.fact_finders && !settings.fact_finders {
             self.settings.fact_finders = false;
             self.stop_fact_finders(true);
@@ -879,6 +896,9 @@ impl AppEnvoy {
             }
             "envoy_propose_ledger" | "envoy_revise_ledger" => self.ledger_request(method, args),
             "envoy_revise" => {
+                if let Some(source) = self.read_only_draft(required(args, "id")?) {
+                    return Err(source.read_only());
+                }
                 self.hold_auto_reply(required(args, "id")?, "draft was revised")?;
                 let revision = args["revision"]
                     .as_u64()
@@ -927,6 +947,9 @@ impl AppEnvoy {
         if draft.kind == DraftKind::LedgerProposal {
             return Err("Use the Ledger approval action with its displayed revision".into());
         }
+        if let Some(source) = self.read_only_draft(id) {
+            return Err(source.approval_refused().into());
+        }
         if let Some(link) = &draft.request {
             let request = self.requests_mut()?.get(&link.id)?;
             request.next_turn(Some(link.turn_id))?;
@@ -973,11 +996,7 @@ impl AppEnvoy {
                         Err("King chat refused the request".into())
                     }
                 } else {
-                    let worker = self.worker.as_ref().ok_or("Envoy worker unavailable")?;
-                    worker.submit(Work::Send {
-                        id: id.into(),
-                        message: draft.outbound()?,
-                    })?;
+                    submit_send(&self.settings, self.worker.as_ref(), id, draft)?;
                     if let Some(from) = &self.traffic_handle {
                         self.outgoing.insert(id.into(), from.clone());
                     }
@@ -1045,9 +1064,12 @@ impl AppEnvoy {
                     {
                         self.error = Some(error);
                     }
+                    let reason = self
+                        .read_only_draft(&id)
+                        .map_or("automatic send cancelled", |s| s.held());
                     if let Err(error) = self
                         .queue()
-                        .and_then(|q| q.cancel_auto_reply(&id, "automatic send cancelled", true))
+                        .and_then(|q| q.cancel_auto_reply(&id, reason, true))
                     {
                         self.error = Some(error);
                     }
@@ -1357,6 +1379,11 @@ impl AppEnvoy {
                         dwarves,
                         &self.inbox.pr_heads,
                     ))
+                    + if self.settings.read_only(&e.conversation).is_some() {
+                        " — read-only source"
+                    } else {
+                        ""
+                    }
                     + &self.note_suffix(e)
             })
             .collect();
@@ -1406,6 +1433,12 @@ impl AppEnvoy {
         limiter.save(&self.relay_path)?;
         self.relays = limiter;
         Ok(record)
+    }
+
+    /// The source of draft `id`'s destination when the Envoy can't write there.
+    fn read_only_draft(&self, id: &str) -> Option<crate::envoy::settings::Source> {
+        let draft = self.drafts().iter().find(|d| d.id == id)?;
+        self.settings.read_only(draft.destination()?)
     }
 
     fn envoy_edit(&mut self, id: &str, text: &str) -> Result<(), String> {
@@ -1544,6 +1577,10 @@ impl AppEnvoy {
                     .and_then(|()| {
                         if self.dispatch_blocked {
                             return Err(DISPATCH_PAUSED.into());
+                        }
+                        // Before the edit, so a refused click leaves the draft as it was.
+                        if let Some(source) = self.read_only_draft(&id) {
+                            return Err(source.approval_refused().into());
                         }
                         let draft = self
                             .drafts()
@@ -1786,6 +1823,13 @@ impl StrongholdApp {
             return Ok(());
         }
         if command.method == "envoy_route" {
+            // Before the Slack lookup, which would refuse a Gmail id for the wrong reason.
+            if let Some(conversation) = command.args["conversation"].as_str()
+                && let Err(error) = self.envoy_core.settings().check_write(conversation)
+            {
+                reply.send(Err(ControlError::invalid_params(error)));
+                return Ok(());
+            }
             match self.envoy_core.worker() {
                 Ok(worker) => {
                     let thread = command.args["id"].as_str().and_then(|id| {
@@ -2231,6 +2275,25 @@ impl StrongholdApp {
             self.overlays_changed = true;
         }
     }
+}
+
+/// The last write check, so no send path reaches a read-only source.
+fn submit_send(
+    settings: &EnvoySettings,
+    worker: Option<&Worker>,
+    id: &str,
+    draft: &Draft,
+) -> Result<(), String> {
+    let message = draft.outbound()?;
+    if let Some(source) = settings.read_only(&message.conversation) {
+        return Err(source.held().into());
+    }
+    worker
+        .ok_or("Envoy worker unavailable")?
+        .submit(Work::Send {
+            id: id.into(),
+            message,
+        })
 }
 
 /// `deliver` runs only after a durable live approval; false means completion is asynchronous.

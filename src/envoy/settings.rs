@@ -56,6 +56,78 @@ pub struct EnvoySettings {
     pub ask_recheck: bool,
     /// Local hour of the daily recheck; values past 23 mean 23.
     pub ask_recheck_hour: u8,
+    pub sources: Sources,
+}
+
+/// Where an event came from and a draft would go.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Source {
+    Slack,
+    Gmail,
+}
+
+impl Source {
+    /// Gmail conversations are `gmail_<threadId>`; everything else is Slack.
+    pub fn of_conversation(conversation: &str) -> Self {
+        if conversation.starts_with("gmail_") {
+            Self::Gmail
+        } else {
+            Self::Slack
+        }
+    }
+
+    /// The Envoy's refusal for a write to this source.
+    pub fn read_only(self) -> String {
+        let name = match self {
+            Self::Slack => "Slack",
+            Self::Gmail => "Gmail",
+        };
+        crate::user::fill(&format!(
+            "{name} is read-only for the Envoy; ask {{user}} instead"
+        ))
+    }
+
+    /// Why a draft to this source waits; past tense, so it stays true once write is back.
+    pub fn held(self) -> &'static str {
+        match self {
+            Self::Slack => "Slack write was turned off",
+            Self::Gmail => "Gmail is read-only",
+        }
+    }
+
+    /// The user's own approval click, refused.
+    pub fn approval_refused(self) -> &'static str {
+        match self {
+            Self::Slack => "Slack write is off; turn it on in Settings → Envoy to send this",
+            Self::Gmail => "Gmail is read-only",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Sources {
+    pub slack: SlackSource,
+    pub gmail: GmailSource,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SlackSource {
+    pub write: bool,
+}
+
+impl Default for SlackSource {
+    fn default() -> Self {
+        Self { write: true }
+    }
+}
+
+/// No write switch: the Envoy never writes email.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct GmailSource {
+    pub enabled: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -75,6 +147,24 @@ pub enum ApprovalMode {
 }
 
 impl EnvoySettings {
+    pub fn can_write(&self, source: Source) -> bool {
+        match source {
+            Source::Slack => self.sources.slack.write,
+            Source::Gmail => false,
+        }
+    }
+
+    /// The source of `conversation` when the Envoy can't write there.
+    pub fn read_only(&self, conversation: &str) -> Option<Source> {
+        let source = Source::of_conversation(conversation);
+        (!self.can_write(source)).then_some(source)
+    }
+
+    pub fn check_write(&self, conversation: &str) -> Result<(), String> {
+        self.read_only(conversation)
+            .map_or(Ok(()), |source| Err(source.read_only()))
+    }
+
     pub fn validate_policies(&self) -> Result<(), String> {
         for channel in &self.owned_channels {
             super::slack::validate_conversation(channel)?;
@@ -103,6 +193,10 @@ impl EnvoySettings {
     ) -> Result<(Rule, u64), String> {
         draft.auto_eligible()?;
         let conversation = draft.destination().ok_or("draft has no destination")?;
+        // Its errors become hold reasons the user reads, not refusals to the Envoy.
+        if let Some(source) = self.read_only(conversation) {
+            return Err(source.held().into());
+        }
         let body = draft.sent_body();
         if self.ruling {
             if user_id.is_empty() {
@@ -284,6 +378,7 @@ impl Default for EnvoySettings {
             ask_idle_days: 3,
             ask_recheck: true,
             ask_recheck_hour: 7,
+            sources: Sources::default(),
         }
     }
 }
@@ -572,6 +667,119 @@ mod tests {
                 "{text}"
             );
         }
+    }
+
+    #[test]
+    fn old_settings_without_sources_load_with_writable_slack_and_gmail_off() {
+        for json in [
+            r#"{}"#,
+            r#"{"model":"opus"}"#,
+            r#"{"sources":{}}"#,
+            r#"{"sources":{"slack":{}}}"#,
+        ] {
+            let s: EnvoySettings = serde_json::from_str(json).unwrap();
+            assert_eq!(s.sources, Sources::default(), "{json}");
+            assert!(s.sources.slack.write && !s.sources.gmail.enabled, "{json}");
+            assert!(s.can_write(Source::Slack) && !s.can_write(Source::Gmail));
+        }
+        let off: EnvoySettings =
+            serde_json::from_str(r#"{"sources":{"slack":{"write":false}}}"#).unwrap();
+        assert!(!off.can_write(Source::Slack));
+        assert_eq!(off.check_write("C123"), Err(Source::Slack.read_only()));
+        assert_eq!(
+            off,
+            serde_json::from_value(serde_json::to_value(&off).unwrap()).unwrap()
+        );
+    }
+
+    #[test]
+    fn source_of_conversation_reads_the_gmail_prefix() {
+        assert_eq!(Source::of_conversation("gmail_18c0ffee"), Source::Gmail);
+        for slack in ["C123", "D123", "G123", "", "gmail", "gmailx_1", "Cgmail_1"] {
+            assert_eq!(Source::of_conversation(slack), Source::Slack, "{slack}");
+        }
+    }
+
+    #[test]
+    fn gmail_never_writes_even_when_hand_edited() {
+        let s: EnvoySettings =
+            serde_json::from_str(r#"{"sources":{"gmail":{"enabled":true,"write":true}}}"#).unwrap();
+        assert!(s.sources.gmail.enabled && !s.can_write(Source::Gmail));
+        assert_eq!(s.check_write("gmail_1"), Err(Source::Gmail.read_only()));
+        assert_eq!(s.check_write("C123"), Ok(()));
+        assert_eq!(
+            Source::Gmail.read_only(),
+            format!(
+                "Gmail is read-only for the Envoy; ask {} instead",
+                crate::user::name()
+            )
+        );
+    }
+
+    fn verified_reply(text: &str, decided: bool) -> Draft {
+        let mut draft = Draft::reply(
+            crate::envoy::drafts::ReplyTo {
+                conversation: "C123".into(),
+                ts: "1.000001".into(),
+            },
+            Some("1.000001".into()),
+            text.into(),
+            "Checked".into(),
+            0,
+        );
+        draft.content_kind = crate::envoy::content::ContentKind::Factual;
+        draft.auto_reply = Some(crate::envoy::auto_reply::Request {
+            decided,
+            verified: Some(crate::envoy::auto_reply::Verified {
+                revision: draft.revision,
+                thread: draft.thread_ts.clone(),
+            }),
+            ..Default::default()
+        });
+        draft
+    }
+
+    #[test]
+    fn auto_send_refuses_read_only_destinations_on_every_rule() {
+        let decision = format!("{} chose read-only.", crate::user::name());
+        let drafts = [
+            ask("#12 merged at 09:00 UTC", AGENT_COMMS),
+            verified_reply("The cache works by hashing keys.", false),
+            verified_reply(&decision, true),
+        ];
+        let mut passed = [false; 3];
+        for ruling_on in [true, false] {
+            for facts in [true, false] {
+                for wildcard in [true, false] {
+                    let mut on = ruling();
+                    on.ruling = ruling_on;
+                    on.auto_reply_facts = facts;
+                    if wildcard {
+                        on.policies = vec![Policy {
+                            destination: "*".into(),
+                            mode: ApprovalMode::Auto { veto_secs: 0 },
+                        }];
+                    }
+                    let mut off = on.clone();
+                    off.sources.slack.write = false;
+                    for (i, draft) in drafts.iter().enumerate() {
+                        let case = (ruling_on, facts, wildcard, i);
+                        let allowed = on.auto_send(draft, "UKARL", true);
+                        assert_ne!(allowed, Err(Source::Slack.held().into()), "{case:?}");
+                        passed[i] |= allowed.is_ok();
+                        assert_eq!(
+                            off.auto_send(draft, "UKARL", true),
+                            Err(Source::Slack.held().into()),
+                            "{case:?}"
+                        );
+                    }
+                }
+            }
+        }
+        assert_eq!(
+            passed, [true; 3],
+            "each draft sends on some rule with write on"
+        );
     }
 
     #[test]
