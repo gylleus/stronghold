@@ -30,10 +30,10 @@ fn mtime_ms(path: &Path) -> i64 {
         .map_or(0, crate::codex::rollouts::system_time_ms)
 }
 
-/// Records a LIVE report's items. A report already recorded keeps its mtimes, so applying it
-/// again cannot hide an edit made after the review.
-fn record(reviews: &mut Reviews, ledger: &Path, saved: &SavedReport) {
-    if saved.report.dry_run {
+/// Records a LIVE report's items unless a newer review exists. A review `earlier` recorded
+/// from the same report keeps its mtime, so recording again cannot hide a later edit.
+fn record(reviews: &mut Reviews, ledger: &Path, saved: &SavedReport, earlier: &Reviews) {
+    if saved.report.dry_run || saved.version < super::report::FIRST_REVIEWED {
         return;
     }
     for item in &saved.report.items {
@@ -47,12 +47,16 @@ fn record(reviews: &mut Reviews, ledger: &Path, saved: &SavedReport) {
         {
             continue;
         }
+        let mtime_ms = earlier
+            .get(&item.path)
+            .filter(|r| r.at_ms == saved.at_ms)
+            .map_or_else(|| mtime_ms(&ledger.join(&item.path)), |r| r.mtime_ms);
         reviews.insert(
             item.path.clone(),
             Review {
                 at_ms: saved.at_ms,
                 action: item.action.name().to_owned(),
-                mtime_ms: mtime_ms(&ledger.join(&item.path)),
+                mtime_ms,
             },
         );
     }
@@ -72,10 +76,13 @@ fn update(root: &Path, change: impl FnOnce(&mut Reviews)) -> Result<()> {
 
 /// Records one freshly persisted report.
 pub fn apply(root: &Path, ledger: &Path, saved: &SavedReport) -> Result<()> {
-    update(root, |reviews| record(reviews, ledger, saved))
+    update(root, |reviews| {
+        record(reviews, ledger, saved, &Reviews::new())
+    })
 }
 
-/// Records every readable LIVE report under `<root>/reports`, oldest first.
+/// Rebuilds the record from every readable report under `<root>/reports`, oldest first, so
+/// rows no counted report supports are dropped.
 pub fn sync(root: &Path, ledger: &Path) -> Result<()> {
     let mut reports = Vec::new();
     match std::fs::read_dir(root.join("reports")) {
@@ -95,8 +102,9 @@ pub fn sync(root: &Path, ledger: &Path) -> Result<()> {
     }
     reports.sort_by_key(|r| r.at_ms);
     update(root, |reviews| {
+        let earlier = std::mem::take(reviews);
         for saved in &reports {
-            record(reviews, ledger, saved);
+            record(reviews, ledger, saved, &earlier);
         }
     })
 }
@@ -109,6 +117,7 @@ mod tests {
     fn saved(at_ms: i64, dry_run: bool, items: &[(&str, Action)]) -> SavedReport {
         let count = |want: &[Action]| items.iter().filter(|(_, a)| want.contains(a)).count() as u32;
         SavedReport {
+            version: crate::lorekeeper::report::VERSION,
             at_ms,
             run_id: at_ms.to_string(),
             terminal: "terminal".into(),
@@ -166,10 +175,14 @@ mod tests {
         std::fs::write(ledger.join("repo/a.md"), "edited later").unwrap();
         apply(&root, &ledger, &first).unwrap();
         assert_eq!(load(&root).unwrap()["repo/a.md"], recorded, "reapplied");
+        let reports = root.join("reports");
+        crate::lorekeeper::write_json(&reports.join("20.json"), &first).unwrap();
+        sync(&root, &ledger).unwrap();
+        assert_eq!(load(&root).unwrap()["repo/a.md"], recorded, "rebuilt");
     }
 
     #[test]
-    fn sync_reads_every_live_report_and_skips_broken_ones() {
+    fn sync_reads_every_live_v2_report_and_skips_broken_and_v1_ones() {
         let dir = tempfile::tempdir().unwrap();
         let (root, ledger) = (dir.path().join("data"), dir.path().join("ledger"));
         let reports = root.join("reports");
@@ -189,11 +202,40 @@ mod tests {
             .unwrap();
         }
         std::fs::write(reports.join("50.json"), "broken").unwrap();
+        let unversioned = |at_ms, path, v2_counts: bool| {
+            let mut value =
+                serde_json::to_value(saved(at_ms, false, &[(path, Action::Keep)])).unwrap();
+            value.as_object_mut().unwrap().remove("version");
+            if !v2_counts {
+                let counts = value["report"].as_object_mut().unwrap();
+                for key in ["folded", "archived", "cores_created"] {
+                    counts.remove(key);
+                }
+            }
+            let file = reports.join(format!("{at_ms}.json"));
+            crate::lorekeeper::write_json(&file, &value).unwrap();
+            crate::lorekeeper::report::read(&file).unwrap().version
+        };
+        assert_eq!(unversioned(60, "repo/e.md", false), 1);
+        assert_eq!(unversioned(70, "repo/g.md", true), 2);
+        // A row from a report that no longer counts is dropped on rebuild.
+        crate::lorekeeper::write_json(
+            &root.join(FILE),
+            &Reviews::from([(
+                "repo/stale.md".to_owned(),
+                Review {
+                    at_ms: 1,
+                    action: "unverifiable".into(),
+                    mtime_ms: 1,
+                },
+            )]),
+        )
+        .unwrap();
         sync(&root, &ledger).unwrap();
         let reviews = load(&root).unwrap();
         assert_eq!(
             reviews.keys().collect::<Vec<_>>(),
-            ["repo/b.md", "repo/d.md"]
+            ["repo/b.md", "repo/d.md", "repo/g.md"]
         );
         assert_eq!(reviews["repo/b.md"].action, "update");
         assert_eq!(reviews["repo/d.md"].mtime_ms, 0, "missing file");
