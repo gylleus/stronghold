@@ -231,8 +231,8 @@ fn badges(ui: &mut Ui) {
 fn forms(ui: &mut Ui) {
     block(ui, "Form controls", |ui| {
         ui.spacing_mut().item_spacing.y = space::LG;
-        kit::field(ui, ui.available_width(), "", "Ask the King…", false);
-        kit::field(ui, ui.available_width(), "demo-app", "", true);
+        kit::field_display(ui, ui.available_width(), "", "Ask the King…", false);
+        kit::field_display(ui, ui.available_width(), "demo-app", "", true);
         ui.horizontal(|ui| {
             kit::toggle(ui, true);
             kit::toggle(ui, false);
@@ -243,9 +243,9 @@ fn forms(ui: &mut Ui) {
         });
         ui.horizontal(|ui| {
             kit::segmented(ui, &["Off", "Dry run", "Live"], 1);
-            kit::select(ui, 120.0, "Opus 5.5");
+            kit::select_display(ui, 120.0, "Opus 5.5");
         });
-        kit::slider(ui, 200.0, 0.4, "15 min");
+        kit::slider_display(ui, 200.0, 0.4, "15 min");
     });
 }
 
