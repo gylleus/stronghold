@@ -1,12 +1,13 @@
-//! The King pane's header; rarely used actions sit in its overflow menu.
+//! The King pane's header; rarely used actions sit in its overflow menu. In a dock, the tab
+//! strip carries the state, New chat and the menu instead.
 
-use eframe::egui::{self, Align, Layout, Rect, Response, Sense, Ui, UiBuilder, pos2, vec2};
+use eframe::egui::{self, Align, Layout, Rect, Sense, Ui, UiBuilder, pos2, vec2};
 
 use super::{ChatAction, ChatView, can_compact};
 use crate::chat::SessionState;
 use crate::ui::icons;
 use crate::ui::kit::{self, Face, Kind};
-use crate::ui::tokens::{self, Tone, Weight, height, space, ty};
+use crate::ui::tokens::{self, Tone, Weight, space, ty};
 
 const HEIGHT: f32 = 52.0;
 
@@ -15,7 +16,33 @@ const AUTO_TOOLTIP: &str = "Auto mode: every tool call of the King's (Stronghold
                             servers) runs without asking. close_agents still dry-runs unless \
                             told otherwise.";
 
-pub(super) fn header(ui: &mut Ui, view: &ChatView<'_>, actions: &mut Vec<ChatAction>) {
+pub(super) fn header(
+    ui: &mut Ui,
+    view: &ChatView<'_>,
+    docked: bool,
+    actions: &mut Vec<ChatAction>,
+) {
+    if !docked {
+        header_row(ui, view, actions);
+    }
+    if let SessionState::Unavailable(hint) = view.state {
+        let t = tokens::of(ui);
+        if !docked {
+            ui.add_space(space::MD);
+        }
+        kit::callout(ui, Tone::Danger, icons::WARNING_CIRCLE, |ui| {
+            kit::text(ui, hint, ty::UI, t.p.text);
+            if ui
+                .add(kit::button(Kind::Secondary, "Retry").small())
+                .clicked()
+            {
+                actions.push(ChatAction::Retry);
+            }
+        });
+    }
+}
+
+fn header_row(ui: &mut Ui, view: &ChatView<'_>, actions: &mut Vec<ChatAction>) {
     let t = tokens::of(ui);
     let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), HEIGHT), Sense::hover());
     // The actions first, right to left, so the identity gets the width that is left.
@@ -70,24 +97,99 @@ pub(super) fn header(ui: &mut Ui, view: &ChatView<'_>, actions: &mut Vec<ChatAct
         };
         kit::text_line(ui, &subtitle, ty::SMALL, t.p.text_tertiary);
     });
-    kit::pill(&mut left, tone, true, &state).on_hover_text(match view.state {
-        SessionState::Crashed { reason, .. } => reason.as_str(),
-        _ => "The King's Claude Code session",
-    });
+    kit::pill(&mut left, tone, true, &state).on_hover_text(state_hover(view.state, None));
     ui.painter()
         .hline(rect.x_range(), rect.bottom() - 0.5, t.hairline());
-    if let SessionState::Unavailable(hint) = view.state {
-        ui.add_space(space::MD);
-        kit::callout(ui, Tone::Danger, icons::WARNING_CIRCLE, |ui| {
-            kit::text(ui, hint, ty::UI, t.p.text);
-            if ui
-                .add(kit::button(Kind::Secondary, "Retry").small())
-                .clicked()
-            {
-                actions.push(ChatAction::Retry);
-            }
-        });
+}
+
+/// The pill's hover: why the session crashed, else what it is.
+fn state_hover(state: &SessionState, model: Option<&str>) -> String {
+    match (state, model.map(str::trim).filter(|m| !m.is_empty())) {
+        (SessionState::Crashed { reason, .. }, _) => reason.clone(),
+        (_, Some(model)) => format!("The King's Claude Code session · {model}"),
+        _ => "The King's Claude Code session".to_owned(),
     }
+}
+
+/// The King's state pill and New chat button for a dock's tab strip, right-aligned in `area`;
+/// nothing when they don't fit.
+pub fn king_strip(
+    ui: &mut Ui,
+    area: Rect,
+    state: &SessionState,
+    running: bool,
+    model: Option<&str>,
+) -> Option<ChatAction> {
+    let draw = |ui: &mut Ui| {
+        ui.spacing_mut().item_spacing.x = space::SM;
+        let (text, tone) = state_look(state, running);
+        kit::pill(ui, tone, true, &text).on_hover_text(state_hover(state, model));
+        ui.add(kit::icon_button(icons::PLUS).small())
+            .on_hover_text("New chat")
+            .clicked()
+    };
+    let ltr = Layout::left_to_right(Align::Center);
+    let mut probe = ui.new_child(
+        UiBuilder::new()
+            .max_rect(area)
+            .layout(ltr)
+            .sizing_pass()
+            .invisible(),
+    );
+    draw(&mut probe);
+    let width = probe.min_rect().width();
+    if width > area.width() {
+        return None;
+    }
+    let placed = Rect::from_min_max(pos2(area.right() - width, area.top()), area.max);
+    let mut strip = ui.new_child(UiBuilder::new().max_rect(placed).layout(ltr));
+    draw(&mut strip).then_some(ChatAction::NewChat)
+}
+
+/// The King's actions as `···` menu items, and the one picked. `docked`: the strip has no New
+/// chat button or Auto switch of the header's, so the menu carries them.
+pub fn king_menu(
+    ui: &mut Ui,
+    state: &SessionState,
+    running: bool,
+    auto_mode: bool,
+    docked: bool,
+) -> Option<ChatAction> {
+    let mut pick = None;
+    if docked
+        && ui
+            .button("New chat")
+            .on_hover_text("Start a fresh conversation")
+            .clicked()
+    {
+        pick = Some(ChatAction::NewChat);
+    }
+    if ui
+        .add_enabled(
+            can_compact(state, running),
+            egui::Button::new("Compact conversation"),
+        )
+        .on_hover_text("Send /compact: the King summarizes the conversation so far")
+        .on_disabled_hover_text("Wait for the King to finish this turn")
+        .clicked()
+    {
+        pick = Some(ChatAction::Compact);
+    }
+    if running && ui.button("Stop this turn").clicked() {
+        pick = Some(ChatAction::Interrupt);
+    }
+    if docked {
+        let item = ui.button("Auto mode").on_hover_text(AUTO_TOOLTIP);
+        let switch = Rect::from_center_size(
+            pos2(item.rect.right() - space::SM - 16.0, item.rect.center().y),
+            vec2(32.0, 18.0),
+        );
+        let toggle = ui.put(switch, |ui: &mut Ui| kit::toggle(ui, auto_mode));
+        if item.clicked() || toggle.clicked() {
+            pick = Some(ChatAction::SetAutoMode(!auto_mode));
+        }
+    }
+    pick
 }
 
 /// The session state's label and tone.
@@ -135,38 +237,7 @@ fn overflow_menu(ui: &mut Ui, view: &ChatView<'_>, actions: &mut Vec<ChatAction>
         .frame(kit::popover_frame(ui.ctx()))
         .width(200.0)
         .show(|ui| {
-            if menu_item(ui, icons::SCROLL, "Compact conversation", can_compact(view))
-                .on_hover_text("Send /compact: the King summarizes the conversation so far")
-                .on_disabled_hover_text("Wait for the King to finish this turn")
-                .clicked()
-            {
-                actions.push(ChatAction::Compact);
-            }
-            if view.transcript.running
-                && menu_item(ui, icons::STOP, "Stop this turn", true).clicked()
-            {
-                actions.push(ChatAction::Interrupt);
-            }
+            let running = view.transcript.running;
+            actions.extend(king_menu(ui, view.state, running, view.auto_mode, false));
         });
-}
-
-fn menu_item(ui: &mut Ui, glyph: char, label: &str, enabled: bool) -> Response {
-    let t = tokens::of(ui);
-    ui.add_enabled_ui(enabled, |ui| {
-        kit::row(
-            ui,
-            kit::Row {
-                title: label,
-                subtitle: None,
-                selected: false,
-                hovered: false,
-                height: height::MD,
-            },
-            |ui| {
-                kit::icon_text(ui, glyph, 16.0, t.p.text_secondary);
-            },
-            |_| {},
-        )
-    })
-    .inner
 }
