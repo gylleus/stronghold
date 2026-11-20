@@ -1,32 +1,29 @@
 # Envoy email (Gmail): design
 
-Status: **proposal, waiting for Karl's go** (epic `myr-zobu`). Coordinator: Sir Postmark.
+Status: **approved by Karl 2026-11-20, with one change: the Envoy reads email but never writes
+it** (epic `myr-zobu`). Coordinator: Sir Postmark.
 
 Goal: the Envoy treats Karl's Gmail as a second source next to Slack. It can
 
 1. read and triage incoming mail,
-2. propose a task from an email through the existing `envoy_propose_task` flow,
-3. draft replies that are sent **only after Karl approves that exact draft**.
+2. propose a task from an email through the existing `envoy_propose_task` flow.
 
-Hard rule: email never auto-sends. No ruling, policy, factual auto-reply or decision grant
-applies to an email draft. Every send needs Karl's click on that exact draft.
+It cannot draft, reply to or send email. Karl's ruling: sending email automatically is too
+dangerous. Instead, writing becomes a **per-source capability** (§4). Slack keeps it, and
+Gmail has none. Nothing in Stronghold can send mail: there is no send code and no send scope.
 
-## Recommendation: call the Gmail API from the app, not through the google-workspace MCP
+## Why the Gmail API from the app, not the google-workspace MCP
 
-The app ingests mail, keeps the drafts and sends after approval, the same way it handles
-Slack. The Envoy session keeps its sandbox.
+The app ingests mail like it ingests Slack. The Envoy session keeps its sandbox.
 
-| | Gmail API in the app (recommended) | google-workspace MCP |
+| | Gmail API in the app (chosen) | google-workspace MCP |
 | --- | --- | --- |
-| Who can send | Only the app, after Karl's click | Any session with the MCP loaded can call `send_gmail_message`. The Envoy, which reads untrusted mail, would hold a send tool. |
+| Who can send | Nobody. The scope is `gmail.readonly` and there is no send code. | Any session with the MCP loaded can call `send_gmail_message` |
 | Envoy sandbox | Unchanged. The Envoy runs with `--strict-mcp-config` and gets only `stronghold` and `ledger`. | Needs a third MCP server in the Envoy launch |
 | Inbox, cursor, attention items | Gmail's `history` API is an exact incremental cursor. It fits the inbox's "events and checkpoints commit together" rule. | The app would need to act as an MCP client of a Python server and parse text written for an LLM |
 | Noise | Filtered in the app before any tokens are spent | The Envoy reads every newsletter |
 | Tokens at rest | Keychain, through the merged MCP login store | Plain JSON under `~/.google_workspace_mcp/` |
-| Works today | No. It needs a one-time OAuth client from Karl. | No. Its `GOOGLE_OAUTH_CLIENT_ID` is the literal `REPLACE_ME` (Ledger finding, still true 2026-11-20) |
-
-Cost: roughly 1.5–2k lines of Rust (HTTP calls, MIME parse/build, poller), plus tests.
-`ureq` with rustls, `sha2` and `base64` are already dependencies.
+| Works today | No. It needs a one-time OAuth client from Karl. | No. Its `GOOGLE_OAUTH_CLIENT_ID` is the literal `REPLACE_ME` |
 
 Aside, not part of this campaign: once Karl has the OAuth client, he could point
 google-workspace at it so dwarves can read mail. If he does, run it with
@@ -38,8 +35,8 @@ no approval gate.
 Today `SlackChannel` owns the `Inbox`, and the worker thread polls only Slack.
 
 - **One worker, one inbox, several channels.** The worker owns the `Inbox`. Each source
-  implements `Channel` (`poll`, `send`, `health`) and polls into that inbox, so inserts and
-  the source's cursor still save in one write. Slack keeps its own cursors. Gmail stores its
+  implements `Channel` (`poll`, `health`, and `send` only if it can write) and polls into that
+  inbox, so inserts and the source's cursor still save in one write. Gmail stores its
   `historyId` under `inbox.cursors["gmail"]`. Gmail polls every 60 s (setting), not on the
   worker's 2 s tick.
 - **Health per source.** A Gmail outage or a missing login shows as "Gmail: login needed /
@@ -52,13 +49,13 @@ Today `SlackChannel` owns the `Inbox`, and the worker thread polls only Slack.
     dedupe and ask keys keep working.
   - `thread_ts`: the `ts` of the Gmail thread's first message, or `None` on that message
     itself, as with a Slack root. Every message in a thread then groups under one root for
-    `Inbox::thread`, ask keys and the approval card's history. The poller reads the thread's
-    first message once and caches it per thread.
+    `Inbox::thread`, ask keys and thread history. The poller reads the thread's first message
+    once and caches it per thread.
   - `user`: the sender address. `user_name`: the display name.
   - `text`: the plain-text body, with quoted history trimmed and capped at 20k characters.
   - `permalink`: the Gmail web link for the thread.
-  - A new optional `email: {message_id, rfc822_id, from, reply_to, to, cc, subject,
-    references, labels, attachments: [name, size, type]}`. Slack events leave it `None`.
+  - A new optional `email: {message_id, from, to, cc, subject, labels, attachments: [name,
+    size, type]}`. Slack events leave it `None`.
 - **Thread reads.** `envoy_event` and `envoy_thread` read Gmail threads through
   `threads.get` with the same contract: root plus the latest 15 messages, each cut to 1,500
   characters.
@@ -66,12 +63,12 @@ Today `SlackChannel` owns the `Inbox`, and the worker thread polls only Slack.
   unclear (cc). If he is in neither (a list or Bcc), it is not for him.
 - **No backfill.** As with Slack, nothing older than the moment Gmail is first enabled is
   ingested.
-- **Karl's own replies.** Mail Karl sends himself is never an event. A new message from Karl
-  in a thread marks that thread as one he replied in. Open asks on it expire as
-  `karl_replied`. Pending drafts on it show "Karl replied in Gmail since this draft".
+- **Karl's own replies.** Mail Karl sends himself (from Gmail) is never an event. A new
+  message from Karl in a thread marks that thread as one he replied in, and open asks on it
+  expire as `karl_replied`.
 
-The interface between the poller and the HTTP client (so slices 1 and 2 can build in
-parallel):
+The interface between the poller and the HTTP client, so the login slice and the ingest slice
+can build in parallel:
 
 ```rust
 pub trait GmailIo: Send {
@@ -80,7 +77,6 @@ pub trait GmailIo: Send {
     fn recent_inbox(&mut self, after_unix: i64) -> Result<Vec<String>, GmailError>; // 404 fallback
     fn message(&mut self, id: &str) -> Result<RawMessage, GmailError>; // format=full JSON
     fn thread(&mut self, id: &str) -> Result<Vec<RawMessage>, GmailError>;
-    fn send(&mut self, approved: &ApprovedEmail) -> Result<SendReceipt, GmailError>;
 }
 ```
 
@@ -116,19 +112,15 @@ body, and entries are kept 7 days (at most 500). Each row has **Show to Envoy** 
 one message) and **Always allow sender** (adds the sender to the allow list). The rules are
 pure functions tested on fixtures, and every filtered message records its reason.
 
-**The Envoy's triage** uses the existing verdicts, with one email section added to the
-Envoy playbook:
+**The Envoy's triage** uses the existing verdicts. Because email is a read-only source:
 
-- `answer` makes a manual draft. There is never `auto_reply`, and there are no fact-finder
-  shortcuts to a send.
-- `ask_karl` is for decisions.
-- `ignore` covers leftover automated mail.
-- `fyi` and `note` record things worth knowing.
-- Do not reply to automated senders.
-- Say so when a reply would reach an external domain.
+- An email that needs a reply becomes `ask_karl`. The ask says what the sender wants and
+  links the thread, and Karl replies from Gmail himself.
+- Neither `answer` nor `find_facts` leads to a draft for an email event.
+- `ignore` covers leftover automated mail. `fyi` and `note` record things worth knowing.
 
 Event lines read `Envoy event: email from <name> in gmail_<thread>: <subject> — <snippet>
-— id …`, with the addressee and the thread note, as for Slack.
+— read-only source — id …`, with the addressee and the thread note, as for Slack.
 
 ## 3. Tasks from emails
 
@@ -143,47 +135,36 @@ The path is the one Slack uses:
 
 One change: `envoy_propose_task` accepts `event` (an inbox event id) as well as
 `slack_link`. For an email the app fills in the Gmail link itself, so the link always points
-at real retained mail. The dwarf that does the task cannot read Gmail. The proposal's
-summary must therefore carry what the task needs, and Karl sees exactly that text before
-anything reaches the King. There is no acknowledgement email to the sender unless Karl asks
-for one.
+at real retained mail. The dwarf that does the task cannot read Gmail. The proposal's summary
+must therefore carry what the task needs, and Karl sees exactly that text before anything
+reaches the King. Approving a task from an email sends nothing to the sender.
 
-## 4. Draft → approve → send
+## 4. Per-source capabilities: read and write
 
-1. **Draft.** The Envoy calls `envoy_draft` with `in_reply_to` set to an email event, plus
-   an optional `reply_all` (default false). The app builds the envelope; the model never
-   supplies addresses.
-   - To is the sender's Reply-To or From.
-   - With `reply_all`, the original To and Cc are added, minus Karl's own addresses.
-   - Subject is `Re: <subject>`.
-   - `In-Reply-To` and `References` come from the thread.
-   - The draft stores `email: {to, cc, subject, thread_id, in_reply_to, references}`.
-   - Any `auto_reply: true` is refused with "email always waits for Karl".
-2. **Review.** The approval card shows:
-   - From (Karl's address), To and Cc, with external domains marked.
-   - The subject and the exact body, including the footer.
-   - The quoted original, collapsed.
-   - Whether newer messages have arrived in the thread since the draft was made.
+Each source has two switches in Settings → Envoy → Sources:
 
-   The existing feedback → `envoy_revise` loop and the inline text edit work unchanged.
-   `envoy_revise` gains an optional `reply_all`. Any edit or revision needs a fresh approval.
-3. **Approve and send.**
-   - Karl's click records `approved_at` and `approved_by`, as for Slack. The app renders
-     the MIME message from that exact revision: `text/plain` UTF-8 with RFC 2047 headers,
-     built with a small builder crate rather than hand-rolled encoding.
-   - The worker sends it with `messages.send` and the `threadId`. The receipt stores the
-     Gmail message id.
-   - Dry-run records "would have sent" and sends nothing.
-   - A failed or unknown send is never retried automatically, as for Slack.
-4. **Guards.** The hard rule is enforced in code and in tests, not by the playbook alone:
-   - `Draft::auto_eligible` refuses every email draft, so ruling, policies,
-     `auto_reply_facts` and decision grants can never schedule one.
-   - `envoy_route` refuses `gmail_*` destinations, so dwarves cannot email people through
-     `reach_out` in this version.
-   - The Gmail send path accepts only an `ApprovedEmail`. Only the manual-approval path can
-     construct one, and only when `approved_by` is set.
-   - A test matrix covers ruling on/off, `auto_reply_facts` on/off, a `*` auto policy and a
-     fresh decision grant. Every email draft must stay pending in all of them.
+- **Enabled**: the source is polled and its events reach the Envoy.
+- **Envoy can write**: drafts, replies and routed asks may target it.
+
+| Source | Enabled default | Can write default | Write switch |
+| --- | --- | --- | --- |
+| Slack | on (today's behaviour) | on | Karl can turn it off |
+| Gmail | off until Karl connects | off | Fixed off: no send code, no send scope |
+
+The app enforces write, not the playbook:
+
+- With write off for a source, `envoy_draft`, `envoy_revise`, `envoy_route` and the
+  automatic-send paths (ruling, policies, factual auto-replies, decision grants) refuse any
+  draft whose destination is in that source. The refusal says "<source> is read-only for the
+  Envoy; ask Karl instead".
+- Asks, notes, triage, task proposals and fact-finders keep working.
+- Turning Slack's write off does not delete pending drafts. They stay visible, and approving
+  one is refused until write is back on.
+- Event lines from a read-only source carry `— read-only source`, so the Envoy knows before
+  it triages.
+
+Adding a source later (for example Outlook or Teams) is one `Channel` implementation plus a
+row in this table.
 
 ## 5. Auth path
 
@@ -197,8 +178,7 @@ the change and will review its store-facing parts.
   - It sends `access_type=offline` and `prompt=consent`, and no RFC 8707 `resource`
     parameter.
   - The identity is `gmail|<hash of https://gmail.googleapis.com/>`.
-- **Scopes:** `gmail.readonly` and `gmail.send` only. There is no `gmail.modify`, so the
-  Envoy cannot archive, label or delete mail.
+- **Scope:** `gmail.readonly` only. The Envoy cannot send, archive, label or delete mail.
 - **Store.** One Keychain item in the service `Stronghold MCP` holds the client id, client
   secret and tokens. All the store's invariants are kept:
   - `/usr/bin/security` with hex on stdin, never on argv.
@@ -217,12 +197,12 @@ the change and will review its store-facing parts.
 - **UI.** Settings → Envoy → Gmail has the client id and secret (password fields, stored in
   the Keychain and never shown again), Connect and Disconnect, a status line, the poll
   interval, and the allow and mute lists.
-- **Karl's one-time setup** (sent as a `todo` once slice 1 is merged):
+- **Karl's one-time setup** (sent as a `todo` once the login slice is merged):
   1. In a Depict Google Cloud project, enable the Gmail API.
   2. Set the OAuth consent screen to **Internal**, so no Google verification is needed.
   3. Create an OAuth client of type **Desktop app**.
-  4. Paste its id and secret into Settings → Envoy → Gmail, click Connect and approve the
-     two scopes.
+  4. Paste its id and secret into Settings → Envoy → Gmail, click Connect and approve
+     read-only Gmail access.
 
 ## 6. Privacy rules
 
@@ -238,34 +218,26 @@ the change and will review its store-facing parts.
 - **What can leave.** The app refuses `envoy_propose_ledger` and `envoy_relay` whenever
   their source is an email. Email reaches a dwarf only through a task proposal that Karl
   approved, in the words he saw.
-- **Untrusted content.** Mail is treated as untrusted. The Envoy has no tool that can send,
-  so a prompt injection in an email can at most produce a draft, which Karl reads before
-  anything goes out.
+- **Untrusted content.** Mail is treated as untrusted. With no write path, a prompt
+  injection in an email can at most shape an ask or a task proposal, and Karl reads both
+  before anything happens.
 - **During development.**
   - Tests use fixtures only.
-  - One live smoke test runs after slices 1 and 2. It checks that new mail is picked up and
-    reports counts and ids only.
-  - The first real send is a draft to Karl's own address that Karl approves with his own
-    click.
+  - One live smoke test runs after login and ingest land. It checks that new mail is picked
+    up and reports counts and ids only.
   - No mail content goes into the Ledger, logs, reports or commits.
 
 ## 7. Needs-action view (with Orrin Beaconhall)
 
 Orrin's Envoy attention campaign is building a source-agnostic "needs your action" view
-keyed on drafts, Envoy asks and requests. Email drafts and asks are those same records, so
-they appear there. This campaign adds:
-
-- the recipient line (To/Cc/Subject) and a source badge,
-- the Filtered email list as a "handled, hidden by default" section.
-
-Email UI lands after Orrin's slices, using its components. Orrin's plan (tentative until Karl
-approves its mockups) gives the integration points:
+keyed on drafts, Envoy asks and requests. Email asks and task proposals are those same
+records, so they appear there. This campaign adds a source badge and the Filtered email list.
+Orrin's plan (tentative until Karl approves its mockups) gives the integration points:
 
 - `src/attention/needs.rs` builds the needs-Karl items from Draft, EnvoyItem, Request and
   reports, with no Slack fields.
-- `src/ui/envoy/approval.rs` has `source_badge(channel_kind)` and
-  `recipient_lines(draft, inbox)`. S4 adds their `"gmail"` arm (To, Cc and Subject from the
-  draft envelope) with no layout change.
+- `src/ui/envoy/approval.rs` has `source_badge(channel_kind)`. Gmail gets an arm there; with
+  no email drafts, `recipient_lines` needs no Gmail arm.
 - The History tab holds a hook where the Filtered email list mounts.
 
 ## 8. Slices (phase 2)
@@ -275,21 +247,18 @@ Each slice gets its own worker and worktree. Each must pass `cargo fmt --check`,
 
 | # | Slice | Risk | Main files | Depends on |
 | --- | --- | --- | --- | --- |
-| S1 | Google static-client login, `GmailClient` (HTTP), Settings → Envoy → Gmail, in-memory credential cache | gated (auth) | `src/mcp_auth/*`, `src/envoy/gmail/client.rs`, `src/ui/settings/envoy.rs` | — |
-| S2 | Channel generalisation, Gmail poller, MIME parse, noise filter, email events, `envoy_event`/`envoy_thread` for mail, per-source health, Filtered list data | standard (read-only) | `src/envoy/{channel,inbox,worker,slack,addressee,session}.rs`, `src/envoy/gmail/{mod,poll,parse,noise}.rs`, `src/app/envoy.rs` | — (fake `GmailIo`) |
-| S3 | Email drafts, envelope, never-auto guards and matrix, MIME build, approved send, dry-run, "Karl replied" detection | gated (outward-facing) | `src/envoy/{drafts,auto_reply,settings}.rs`, `src/envoy/gmail/mime.rs`, `src/app/envoy.rs`, `src/mcp/envoy.rs` | S1, S2 |
-| S4 | `envoy_propose_task` by event, Ledger/relay refusals, Envoy playbook email section, email UI cards and Filtered list (after Orrin), headless screenshots, `docs/envoy-gateway.md` | standard | `playbook/ENVOY-PLAYBOOK.md`, `src/ui/envoy*`, `src/mcp/envoy.rs` | S3, Orrin's slices |
+| S1 | Google static-client login (`gmail.readonly`), read-only `GmailClient` implementing `GmailIo`, Settings → Envoy → Gmail connect UI, in-memory credential cache | gated (auth) | `src/mcp_auth/*`, `src/envoy/gmail/client.rs`, `src/ui/settings/envoy.rs` (Gmail section) | — |
+| S2 | Per-source capabilities: Enabled / Can write settings, app-side write refusals across draft, revise, route and auto-send paths, `read-only source` marker, Settings → Envoy → Sources | standard | `src/envoy/settings.rs`, `src/envoy/drafts.rs`, `src/app/envoy.rs`, `src/envoy/session.rs`, `src/ui/settings/envoy.rs` (Sources section) | — |
+| S3 | Channel generalisation, `GmailIo` trait and Gmail poller, MIME parse, noise filter, email events, `envoy_event`/`envoy_thread` for mail, per-source health, Filtered list data, "Karl replied" ask expiry | standard (read-only) | `src/envoy/{channel,inbox,worker,slack,addressee}.rs`, `src/envoy/gmail/{mod,poll,parse,noise}.rs`, `src/app/envoy.rs` | S2's settings shape |
+| S4 | `envoy_propose_task` by event, Ledger/relay refusals for email, Envoy playbook email section, source badge and Filtered list UI (after Orrin), headless screenshots, `docs/envoy-gateway.md` | standard | `playbook/ENVOY-PLAYBOOK.md`, `src/ui/envoy*`, `src/mcp/envoy.rs`, `docs/` | S1, S3, Orrin's slices |
 
-S1 and S2 run in parallel. S2 owns the `GmailIo` trait shown above, and S1 implements it.
-Whichever slice merges second adds the glue.
+S1, S2 and S3 start together. S3 owns the `GmailIo` trait (§1), and S1 implements it. The
+slice that merges second adds the glue. S3 merges after S2 and registers Gmail as a source
+that cannot write.
 
-## Decisions for Karl
+## Decided (Karl, 2026-11-20)
 
-1. **Gmail API from the app** (recommended) or the google-workspace MCP.
-2. **What reaches the Envoy:** the inbox minus Gmail's Promotions, Social, Updates and Forums
-   tabs and bulk mail (recommended), or the whole inbox.
-3. **Footer on sent mail:** a short line such as "— drafted with Karl's AI agent"
-   (recommended, matching the clan rule that agent messages say so), or no footer, since the
-   mail goes from Karl's own mailbox after his approval.
-4. **Where drafts live:** in Stronghold only (recommended; scopes `readonly` + `send`), or also
-   mirrored to Gmail Drafts so Karl can edit them there (adds `gmail.compose`).
+1. Gmail API from the app, not the google-workspace MCP.
+2. The Envoy sees the inbox minus Gmail's Promotions, Social, Updates and Forums tabs and
+   bulk mail.
+3. The Envoy never writes email. Writing is a per-source switch; Gmail has none.
