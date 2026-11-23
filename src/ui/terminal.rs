@@ -173,7 +173,7 @@ struct Pending {
 
 /// Input box state kept across frames and selection changes: drafts and statuses per
 /// terminal handle, in-flight actions and the interrupt guard.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct InputPanelState {
     drafts: HashMap<String, String>,
     statuses: HashMap<String, InputStatus>,
@@ -188,6 +188,24 @@ pub struct InputPanelState {
     /// Bound to the terminal selected when the suggestion was clicked.
     command_review: Option<(String, String)>,
     prompt_text: HashMap<(String, String, u32), String>,
+}
+
+impl Default for InputPanelState {
+    fn default() -> Self {
+        Self {
+            drafts: HashMap::new(),
+            statuses: HashMap::new(),
+            answers: HashMap::new(),
+            pending: HashMap::new(),
+            interrupt: InterruptGuard::default(),
+            show_screen: false,
+            show_scrollback: false,
+            summary_collapsed: true,
+            scrollback: scrollback::Scrollback::default(),
+            command_review: None,
+            prompt_text: HashMap::new(),
+        }
+    }
 }
 
 impl InputPanelState {
@@ -2633,19 +2651,20 @@ mod tests {
     }
 
     #[test]
-    fn progress_summary_and_age_are_visible_above_the_conversation() {
+    fn progress_summary_is_one_collapsed_row_above_the_conversation() {
+        use crate::ui::test_util::text_center;
+        assert!(InputPanelState::default().summary_collapsed);
         let mut dwarf = node(NodeKind::Terminal, true, Some("t1"));
         dwarf.status_summary = Some(crate::status_summary::Summary {
-            text: "Gating after rebase; waiting on CI.".into(),
+            text: "Gating after rebase; waiting on CI. Next: report merge-ready.".into(),
             updated_at_ms: 1,
             source: "auto".into(),
         });
         let output = chat_frame(&dwarf);
-        assert!(
-            crate::ui::test_util::text_center(&output, "Gating after rebase; waiting on CI.")
-                .is_some()
-        );
-        assert!(crate::ui::test_util::text_center(&output, "updated 0 min ago · auto").is_some());
+        let row = text_center(&output, "Gating after rebase; waiting on CI.").unwrap();
+        assert!(row.y < text_center(&output, CHAT_TAB).unwrap().y);
+        assert!(text_center(&output, "now").is_some());
+        assert!(text_center(&output, "Status · updated 0 min ago · auto").is_none());
     }
 
     #[test]
