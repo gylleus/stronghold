@@ -43,7 +43,9 @@ pub fn install(ctx: &egui::Context) {
 }
 
 /// Switches both theme styles to `direction`; nothing when it is already installed. Needs
-/// [`install`]'s fonts: the styles name them.
+/// [`install`]'s fonts: the styles name them. Named brightness palettes install the same
+/// resolved style in both slots, so stock widgets and `ui.visuals().dark_mode` agree with
+/// the tokens without overwriting egui's saved system-appearance preference.
 pub fn set_direction(ctx: &egui::Context, direction: Direction) {
     if tokens::direction(ctx) != direction {
         apply(ctx, direction);

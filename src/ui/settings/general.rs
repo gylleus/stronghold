@@ -53,14 +53,13 @@ pub(super) fn section(pane: &mut SettingsPane, ui: &mut egui::Ui, info: &General
     let mut show = !a.hide_plain_terminals;
     let mut spawn = a.spawn.clone();
     form::card(ui, "general_look", |ui| {
-        form::row(ui, "Interface colours", None, |ui| {
+        form::row(ui, "Interface colours", Some(palette.description()), |ui| {
             let items = Direction::ALL.map(|d| (d, d.name()));
-            form::segmented(ui, &mut palette, &items);
+            kit::select(ui, "interface_palette", 150.0, &mut palette, &items);
         })
         .response
         .on_hover_text(
-            "Forge: warm stone with the King's gold. Graphite: cool greys with indigo. \
-             Art → Palette recolours the hold's pixel art instead.",
+            "Saved immediately. Art → Palette recolours the hold's pixel art separately.",
         );
         form::toggle_row(ui, "Show plain terminals", None, &mut show).on_hover_text(
             "Show known shell processes as small lanterns in the hold. They are not dwarves.",

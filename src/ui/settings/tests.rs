@@ -871,13 +871,26 @@ fn interface_colours_default_to_forge_save_and_apply_live() {
     pane.open_section(Section::General);
     let status = WhipStatus::default();
     let info = general();
-    click_label("Graphite", |ui| {
-        pane.show(ui.ctx(), &cx(&status, &info, KingStatus::default()))
-    });
-    assert_eq!(pane.interface_palette(), Direction::Graphite);
-    let reloaded = SettingsPane::load(Some(path));
-    assert_eq!(reloaded.interface_palette(), Direction::Graphite);
-    assert!(!reloaded.whip().dry_run, "other sections kept");
+    for direction in Direction::ALL.into_iter().skip(1).chain([Direction::Forge]) {
+        let current = pane.interface_palette().name();
+        crate::ui::test_util::click_labels(&[current, direction.name()], |ui| {
+            pane.show(ui.ctx(), &cx(&status, &info, KingStatus::default()))
+        });
+        assert_eq!(pane.interface_palette(), direction);
+        let reloaded = SettingsPane::load(Some(path.clone()));
+        assert_eq!(reloaded.interface_palette(), direction);
+        assert!(!reloaded.whip().dry_run, "other sections kept");
+        let ctx = egui::Context::default();
+        crate::ui::theme::install(&ctx);
+        crate::ui::theme::set_direction(&ctx, reloaded.interface_palette());
+        for os in [egui::Theme::Light, egui::Theme::Dark] {
+            ctx.set_theme(os);
+            let t = crate::ui::tokens::of_ctx(&ctx);
+            assert_eq!(t.direction, direction);
+            assert_eq!(ctx.style_of(os).visuals.panel_fill, t.p.panel);
+            assert_eq!(ctx.style_of(os).visuals.dark_mode, t.dark);
+        }
+    }
 }
 
 #[test]

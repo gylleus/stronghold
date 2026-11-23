@@ -15,6 +15,14 @@ use serde::{Deserialize, Serialize};
 pub enum Direction {
     /// Cool neutral greys with an indigo accent.
     Graphite,
+    /// Lifted charcoal with a muted sage accent.
+    Mist,
+    /// Mid-tone slate with a lavender accent.
+    Dusk,
+    /// Warm paper with brown ink and an ochre accent.
+    Parchment,
+    /// Neutral light surfaces with a restrained blue accent.
+    Porcelain,
     /// Warm stone neutrals with the King's gold as accent. Also what an unknown name (a palette
     /// from a newer build) loads as, so the rest of the settings file still loads.
     #[default]
@@ -23,11 +31,43 @@ pub enum Direction {
 }
 
 impl Direction {
-    pub const ALL: [Direction; 2] = [Direction::Forge, Direction::Graphite];
+    pub const ALL: [Direction; 6] = [
+        Direction::Forge,
+        Direction::Graphite,
+        Direction::Mist,
+        Direction::Dusk,
+        Direction::Parchment,
+        Direction::Porcelain,
+    ];
+
+    /// The original palettes follow the system appearance; the named brightness themes
+    /// keep their intended appearance even when the OS switches between day and night.
+    pub fn dark(self, system_dark: bool) -> bool {
+        match self {
+            Self::Forge | Self::Graphite => system_dark,
+            Self::Mist | Self::Dusk => true,
+            Self::Parchment | Self::Porcelain => false,
+        }
+    }
+
+    pub fn description(self) -> &'static str {
+        match self {
+            Self::Forge => "Warm stone and gold; follows system appearance.",
+            Self::Graphite => "Cool greys and indigo; follows system appearance.",
+            Self::Mist => "Soft dark charcoal, lifted surfaces and muted sage.",
+            Self::Dusk => "Mid-tone slate with a soft lavender accent.",
+            Self::Parchment => "Warm light paper with brown ink and ochre.",
+            Self::Porcelain => "Neutral light surfaces with a restrained blue accent.",
+        }
+    }
 
     pub fn slug(self) -> &'static str {
         match self {
             Direction::Forge => "forge",
+            Direction::Mist => "mist",
+            Direction::Dusk => "dusk",
+            Direction::Parchment => "parchment",
+            Direction::Porcelain => "porcelain",
             Direction::Graphite => "graphite",
         }
     }
@@ -35,6 +75,10 @@ impl Direction {
     pub fn name(self) -> &'static str {
         match self {
             Direction::Forge => "Forge",
+            Direction::Mist => "Mist",
+            Direction::Dusk => "Dusk",
+            Direction::Parchment => "Parchment",
+            Direction::Porcelain => "Porcelain",
             Direction::Graphite => "Graphite",
         }
     }
@@ -78,6 +122,99 @@ const fn hex(v: u32) -> Color32 {
 impl Palette {
     pub fn of(direction: Direction, dark: bool) -> Self {
         match (direction, dark) {
+            (Direction::Mist, _) => Palette {
+                canvas: hex(0x272d30),
+                panel: hex(0x30373b),
+                raised: hex(0x394145),
+                sunken: hex(0x292f33),
+                hover: hex(0x414a4f),
+                active: hex(0x485257),
+                border_subtle: hex(0x414a4f),
+                border: hex(0x566267),
+                border_strong: hex(0x718085),
+                text: hex(0xe0e5e3),
+                text_secondary: hex(0xc5ceca),
+                text_tertiary: hex(0xa7b6b1),
+                text_disabled: hex(0x7c8985),
+                accent: hex(0x9ab7a7),
+                accent_hover: hex(0xacc8b8),
+                on_accent: hex(0x202c26),
+                accent_text: hex(0xb4d4c1),
+                success: hex(0x9bc6aa),
+                warning: hex(0xe5b27d),
+                danger: hex(0xeeaaa2),
+                info: hex(0x9bbfe0),
+            },
+            (Direction::Dusk, _) => Palette {
+                canvas: hex(0x41434e),
+                panel: hex(0x484b57),
+                raised: hex(0x515563),
+                sunken: hex(0x40434e),
+                hover: hex(0x575b6a),
+                active: hex(0x5c6070),
+                border_subtle: hex(0x5b5e6c),
+                border: hex(0x707484),
+                border_strong: hex(0x8c90a0),
+                text: hex(0xf1edf2),
+                text_secondary: hex(0xe0dbe5),
+                text_tertiary: hex(0xc6bfce),
+                text_disabled: hex(0x9993a2),
+                accent: hex(0xc5b4d5),
+                accent_hover: hex(0xd4c3e2),
+                on_accent: hex(0x352b40),
+                accent_text: hex(0xe3cfee),
+                success: hex(0xaed5ba),
+                warning: hex(0xf0c18f),
+                danger: hex(0xffbbb3),
+                info: hex(0xb6d4f0),
+            },
+            (Direction::Parchment, _) => Palette {
+                canvas: hex(0xe9e1d0),
+                panel: hex(0xf5efdf),
+                raised: hex(0xfbf6e9),
+                sunken: hex(0xede5d4),
+                hover: hex(0xe9dfcb),
+                active: hex(0xe1d4ba),
+                border_subtle: hex(0xe3d7c1),
+                border: hex(0xccbca0),
+                border_strong: hex(0xb09b79),
+                text: hex(0x342f26),
+                text_secondary: hex(0x5d5546),
+                text_tertiary: hex(0x746957),
+                text_disabled: hex(0xa69a86),
+                accent: hex(0x89601c),
+                accent_hover: hex(0x765016),
+                on_accent: hex(0xfff9eb),
+                accent_text: hex(0x795014),
+                success: hex(0x316646),
+                warning: hex(0x97501c),
+                danger: hex(0xa13333),
+                info: hex(0x315f8b),
+            },
+            (Direction::Porcelain, _) => Palette {
+                canvas: hex(0xe8ebee),
+                panel: hex(0xf6f7f8),
+                raised: hex(0xffffff),
+                sunken: hex(0xeff1f3),
+                hover: hex(0xe7ebef),
+                active: hex(0xdce3e9),
+                border_subtle: hex(0xe0e4e8),
+                border: hex(0xc4cdd5),
+                border_strong: hex(0xa5b1bd),
+                text: hex(0x292f36),
+                text_secondary: hex(0x4e5965),
+                text_tertiary: hex(0x67727e),
+                text_disabled: hex(0x9ca6b0),
+                accent: hex(0x355f87),
+                accent_hover: hex(0x2b5073),
+                on_accent: hex(0xffffff),
+                accent_text: hex(0x2b557c),
+                success: hex(0x286344),
+                warning: hex(0x925018),
+                danger: hex(0xa2313a),
+                info: hex(0x315f91),
+            },
+
             (Direction::Graphite, true) => Palette {
                 canvas: hex(0x0b0c0e),
                 panel: hex(0x111214),
@@ -174,6 +311,52 @@ impl Palette {
     }
 }
 
+/// State and identity colours keep their meaning across interface palettes. In particular,
+/// needs-input is gold, stalled is orange, and failure/urgency is red, never the accent.
+#[derive(Clone, Copy, Debug)]
+pub struct StateColors {
+    pub working: Color32,
+    pub idle: Color32,
+    pub needs_input: Color32,
+    pub stalled: Color32,
+    pub done: Color32,
+    pub failed: Color32,
+    pub king: Color32,
+    pub envoy: Color32,
+    pub pr: Color32,
+    pub orca: Color32,
+}
+
+impl StateColors {
+    pub fn new(dark: bool) -> Self {
+        let pick = |d, l| hex(if dark { d } else { l });
+        Self {
+            working: pick(0xb6d4f0, 0x23608a),
+            idle: pick(0xc9ccd2, 0x606873),
+            needs_input: pick(0xf4d17c, 0x805900),
+            stalled: pick(0xfbbd98, 0x9b4519),
+            done: pick(0xaed5ba, 0x2d6846),
+            failed: pick(0xffbab8, 0xa42a32),
+            king: pick(0xd9c38c, 0x7c6924),
+            envoy: pick(0x9ed4d7, 0x146d79),
+            pr: pick(0xd4baf4, 0x7040b5),
+            orca: pick(0x95cbbb, 0x226b5d),
+        }
+    }
+
+    pub fn node(self, state: crate::model::NodeState) -> Color32 {
+        use crate::model::NodeState;
+        match state {
+            NodeState::Working => self.working,
+            NodeState::Idle => self.idle,
+            NodeState::NeedsInput => self.needs_input,
+            NodeState::Stalled => self.stalled,
+            NodeState::Done => self.done,
+            NodeState::Failed => self.failed,
+        }
+    }
+}
+
 /// A semantic tone for pills, callouts, icons and status dots.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Tone {
@@ -181,6 +364,10 @@ pub enum Tone {
     Accent,
     Success,
     Warning,
+    /// A dwarf waiting for input (gold).
+    Attention,
+    /// A stalled dwarf (orange), distinct from failed/urgent red.
+    Stalled,
     Danger,
     Info,
 }
@@ -330,6 +517,7 @@ pub struct Tokens {
 
 impl Tokens {
     pub fn new(direction: Direction, dark: bool) -> Self {
+        let dark = direction.dark(dark);
         Tokens {
             direction,
             dark,
@@ -343,6 +531,8 @@ impl Tokens {
             Tone::Accent => self.p.accent,
             Tone::Success => self.p.success,
             Tone::Warning => self.p.warning,
+            Tone::Attention => StateColors::new(self.dark).needs_input,
+            Tone::Stalled => StateColors::new(self.dark).stalled,
             Tone::Danger => self.p.danger,
             Tone::Info => self.p.info,
         }
@@ -367,7 +557,7 @@ impl Tokens {
 
     /// `color` tinted over the panel, for a colour that isn't a [`Tone`].
     pub fn tint_bg(&self, color: Color32) -> Color32 {
-        mix(self.p.panel, color, if self.dark { 0.14 } else { 0.10 })
+        mix(self.p.panel, color, 0.10)
     }
 
     /// `color` as text on its [`Tokens::tint_bg`].
@@ -381,13 +571,7 @@ impl Tokens {
 
     /// Text on a solid tone fill: near-black on light tones, white on dark ones.
     pub fn on_tone(&self, tone: Tone) -> Color32 {
-        let c = self.tone(tone);
-        let luma = 0.2126 * c.r() as f32 + 0.7152 * c.g() as f32 + 0.0722 * c.b() as f32;
-        if luma > 150.0 {
-            mix(c, Color32::BLACK, 0.85)
-        } else {
-            Color32::WHITE
-        }
+        on_color(self.tone(tone))
     }
 
     pub fn hairline(&self) -> Stroke {
@@ -428,6 +612,16 @@ impl Tokens {
 
     pub fn focus_ring(&self) -> Stroke {
         Stroke::new(1.5, self.p.accent)
+    }
+}
+
+/// Readable ink on solid state badges and tone buttons.
+pub fn on_color(color: Color32) -> Color32 {
+    let luma = 0.2126 * color.r() as f32 + 0.7152 * color.g() as f32 + 0.0722 * color.b() as f32;
+    if luma > 150.0 {
+        hex(0x20242a)
+    } else {
+        Color32::WHITE
     }
 }
 
@@ -514,6 +708,8 @@ pub fn style(t: &Tokens) -> egui::Style {
     v.window_corner_radius = CornerRadius::same(radius::XL);
     v.menu_corner_radius = CornerRadius::same(radius::LG);
     v.hyperlink_color = p.accent_text;
+    v.warn_fg_color = p.warning;
+    v.error_fg_color = p.danger;
     v.selection.bg_fill = mix(p.panel, p.accent, if t.dark { 0.35 } else { 0.22 });
     v.selection.stroke = Stroke::new(1.0, p.accent_text);
     v.override_text_color = None;
@@ -625,6 +821,94 @@ mod tests {
                 at_least(3.0, p.text_tertiary, p.panel, "tertiary on panel");
                 // AA for large text and UI components: primary buttons.
                 at_least(3.0, p.on_accent, p.accent, "on_accent on accent");
+            }
+        }
+    }
+
+    #[test]
+    fn named_themes_keep_their_brightness_and_readable_states() {
+        use crate::model::NodeState;
+        let states = [
+            NodeState::Working,
+            NodeState::Idle,
+            NodeState::NeedsInput,
+            NodeState::Stalled,
+            NodeState::Done,
+            NodeState::Failed,
+        ];
+        for direction in [
+            Direction::Mist,
+            Direction::Dusk,
+            Direction::Parchment,
+            Direction::Porcelain,
+        ] {
+            let t = Tokens::new(direction, true);
+            assert_eq!(
+                t,
+                Tokens::new(direction, false),
+                "{direction:?} follows the OS"
+            );
+            let p = t.p;
+            for bg in [p.canvas, p.panel, p.raised, p.sunken, p.hover, p.active] {
+                for fg in [p.text, p.text_secondary] {
+                    assert!(
+                        contrast(fg, bg) >= 4.5,
+                        "{direction:?} body text: {}",
+                        contrast(fg, bg)
+                    );
+                }
+            }
+            for bg in [p.accent, p.accent_hover] {
+                assert!(contrast(p.on_accent, bg) >= 4.5, "{direction:?} button");
+            }
+            for state in states {
+                let tone = crate::ui::kit::state_tone(state);
+                assert!(
+                    contrast(t.tone_text(tone), t.tone_bg(tone)) >= 4.5,
+                    "{direction:?} {state:?} kit pill"
+                );
+            }
+            for (a, b) in [
+                (NodeState::NeedsInput, NodeState::Stalled),
+                (NodeState::Stalled, NodeState::Failed),
+            ] {
+                assert_ne!(
+                    t.tone(crate::ui::kit::state_tone(a)),
+                    t.tone(crate::ui::kit::state_tone(b))
+                );
+            }
+            let colors = StateColors::new(t.dark);
+            for (i, state) in states.iter().enumerate() {
+                let color = colors.node(*state);
+                for bg in [p.panel, p.raised] {
+                    assert!(
+                        contrast(color, bg) >= 4.5,
+                        "{direction:?} {state:?}: {}",
+                        contrast(color, bg)
+                    );
+                }
+                assert!(
+                    contrast(t.tint_text(color), t.tint_bg(color)) >= 4.5,
+                    "{direction:?} {state:?} pill"
+                );
+                assert!(
+                    contrast(on_color(color), color) >= 4.5,
+                    "{direction:?} badge"
+                );
+                for other in &states[i + 1..] {
+                    // Distinct RGB values alone would allow virtually identical state colours.
+                    let b = colors.node(*other);
+                    let distance = ((color.r() as f32 - b.r() as f32).powi(2)
+                        + (color.g() as f32 - b.g() as f32).powi(2)
+                        + (color.b() as f32 - b.b() as f32).powi(2))
+                    .sqrt();
+                    assert!(distance > 24.0, "{state:?} and {other:?} too similar");
+                }
+            }
+            if t.dark {
+                for bg in [p.canvas, p.panel, p.raised, p.sunken] {
+                    assert!(bg.r().min(bg.g()).min(bg.b()) >= 39, "no near-black wells");
+                }
             }
         }
     }

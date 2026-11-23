@@ -40,11 +40,7 @@ pub fn section_label(ui: &mut Ui, text: &str) -> Response {
 /// Teal of the "Open in Orca" button: apart from the accent, the King's gold and the state
 /// colours, so the most-pressed button is easy to find.
 pub fn orca_color(dark_mode: bool) -> egui::Color32 {
-    if dark_mode {
-        egui::Color32::from_rgb(0x3e, 0xb8, 0xa6)
-    } else {
-        egui::Color32::from_rgb(0x1c, 0x7c, 0x70)
-    }
+    tokens::StateColors::new(dark_mode).orca
 }
 
 /// A collapsing header in the kit's label type, with the kit's caret instead of egui's

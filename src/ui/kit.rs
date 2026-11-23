@@ -1690,8 +1690,9 @@ pub fn state_tone(state: crate::model::NodeState) -> Tone {
     match state {
         NodeState::Working => Tone::Info,
         NodeState::Idle => Tone::Neutral,
-        NodeState::NeedsInput => Tone::Warning,
-        NodeState::Stalled | NodeState::Failed => Tone::Danger,
+        NodeState::NeedsInput => Tone::Attention,
+        NodeState::Stalled => Tone::Stalled,
+        NodeState::Failed => Tone::Danger,
         NodeState::Done => Tone::Success,
     }
 }

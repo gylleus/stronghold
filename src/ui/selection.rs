@@ -3,7 +3,7 @@
 
 use std::collections::BTreeSet;
 
-use eframe::egui::{self, Color32, RichText, Ui};
+use eframe::egui::{self, RichText, Ui};
 
 use crate::model::{Node, NodeId};
 use crate::ui::clan_view::{kind_label, state_color, state_label};
@@ -63,10 +63,11 @@ pub fn selection_panel(ui: &mut Ui, nodes: &[&Node]) -> Option<SelectionAction> 
     ui.weak("Shift/⌘-click or drag a box to change the selection.");
     ui.add_space(4.0);
     ui.horizontal(|ui| {
-        let red = Color32::from_rgb(190, 40, 40);
+        let t = super::tokens::of(ui);
+        let red = t.p.danger;
         let text = RichText::new(format!("Close {} sessions…", nodes.len()))
             .strong()
-            .color(Color32::WHITE);
+            .color(t.on_tone(super::tokens::Tone::Danger));
         if ui
             .add(egui::Button::new(text).fill(red))
             .on_hover_text("Kill the selected sessions in Orca (asks first)")
