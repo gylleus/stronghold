@@ -104,6 +104,9 @@ impl AutomationsPanel {
     }
 
     pub fn show(&mut self, ctx: &egui::Context, terminals: &[Terminal]) -> Option<String> {
+        if !self.open {
+            return None;
+        }
         let mut open = self.open;
         let mut picked = None;
         egui::Window::new("Orca automations")
@@ -350,6 +353,37 @@ pub fn usage_text(run: &AutomationRun) -> String {
 mod tests {
     use super::*;
     use crate::orca::automations::{AutomationList, RunUsage, parse_automations_list};
+
+    #[test]
+    fn closed_window_is_not_drawn() {
+        let mut panel = AutomationsPanel::default();
+        let output = crate::ui::test_util::after_clicks(&[], |ui| {
+            assert!(panel.show(ui.ctx(), &[]).is_none());
+        });
+        assert!(!crate::ui::test_util::texts(&output).contains(&"Orca automations".into()));
+    }
+
+    #[test]
+    fn close_button_hides_window_until_reopened() {
+        let mut panel = AutomationsPanel {
+            open: true,
+            ..Default::default()
+        };
+        let output = crate::ui::test_util::after_clicks(&[&icons::X.to_string()], |ui| {
+            assert!(panel.show(ui.ctx(), &[]).is_none());
+        });
+        assert!(!panel.open, "the close click updates the open flag");
+        assert!(
+            !crate::ui::test_util::texts(&output).contains(&"Orca automations".into()),
+            "the app keeps calling show every frame after close"
+        );
+
+        panel.open = true;
+        let output = crate::ui::test_util::after_clicks(&[], |ui| {
+            panel.show(ui.ctx(), &[]);
+        });
+        assert!(crate::ui::test_util::texts(&output).contains(&"Orca automations".into()));
+    }
 
     #[test]
     fn polling_waits_for_completion_and_backs_off_after_failure() {
