@@ -52,11 +52,11 @@ const TOAST_MESSAGE_CHARS: usize = 280;
 
 /// The color of a severity's icon, badge and toast stripe.
 pub fn severity_color(severity: Severity, dark: bool) -> Color32 {
-    match (severity, dark) {
-        (Severity::Info, true) => Color32::from_rgb(0x5a, 0x9c, 0xe6),
-        (Severity::Info, false) => Color32::from_rgb(0x2a, 0x6c, 0xc0),
-        (Severity::Warn, _) => Color32::from_rgb(0xd0, 0x9a, 0x2a),
-        (Severity::Urgent, _) => Color32::from_rgb(0xd8, 0x44, 0x44),
+    let states = super::tokens::StateColors::new(dark);
+    match severity {
+        Severity::Info => states.working,
+        Severity::Warn => states.needs_input,
+        Severity::Urgent => states.failed,
     }
 }
 
@@ -294,14 +294,16 @@ pub fn collapsed_strip(ui: &mut Ui, entries: &[Entry], quiet: bool) -> bool {
         } else {
             unread.to_string()
         };
-        let galley = painter.layout_no_wrap(text, egui::FontId::proportional(12.0), Color32::WHITE);
+        let fill = severity_color(severity, dark);
+        let ink = super::tokens::on_color(fill);
+        let galley = painter.layout_no_wrap(text, egui::FontId::proportional(12.0), ink);
         let size = egui::vec2(
             galley.size().x.max(galley.size().y) + 8.0,
             galley.size().y + 4.0,
         );
         let pill = egui::Rect::from_center_size(egui::pos2(rect.center().x, y), size);
-        painter.rect_filled(pill, size.y / 2.0, severity_color(severity, dark));
-        painter.galley(pill.center() - galley.size() / 2.0, galley, Color32::WHITE);
+        painter.rect_filled(pill, size.y / 2.0, fill);
+        painter.galley(pill.center() - galley.size() / 2.0, galley, ink);
         y += size.y;
     }
     let title = egui::epaint::TextShape::new(

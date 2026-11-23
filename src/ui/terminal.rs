@@ -3433,12 +3433,12 @@ mod tests {
     }
 
     #[test]
-    fn node_states_take_the_readme_tones_and_labels_their_initials() {
+    fn node_states_take_distinct_tones_and_labels_their_initials() {
         for (state, tone) in [
             (NodeState::Working, Tone::Info),
             (NodeState::Idle, Tone::Neutral),
-            (NodeState::NeedsInput, Tone::Warning),
-            (NodeState::Stalled, Tone::Danger),
+            (NodeState::NeedsInput, Tone::Attention),
+            (NodeState::Stalled, Tone::Stalled),
             (NodeState::Failed, Tone::Danger),
             (NodeState::Done, Tone::Success),
         ] {

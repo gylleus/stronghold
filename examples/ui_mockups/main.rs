@@ -2,7 +2,7 @@
 //! `cargo run --example ui_mockups -- OUT_DIR [--only <view>] [--scale 2] [--boards AUDIT_DIR]`.
 //!
 //! Each view is drawn from the app's tokens and component kit (`stronghold::ui::{tokens, kit}`)
-//! in both palettes (Graphite, Forge) and both themes. All data is synthetic. No window opens.
+//! in every interface palette and its supported appearances. All data is synthetic. No window opens.
 
 mod boards;
 mod capture;
@@ -23,10 +23,14 @@ fn main() {
     };
     let only = arg("--only");
     let scale: f32 = arg("--scale").map_or(2.0, |s| s.parse().unwrap());
-    let directions: Vec<Direction> = match arg("--direction").as_deref() {
-        Some("graphite") => vec![Direction::Graphite],
-        Some("forge") => vec![Direction::Forge],
-        _ => vec![Direction::Graphite, Direction::Forge],
+    let directions: Vec<Direction> = match arg("--direction") {
+        Some(slug) => vec![
+            Direction::ALL
+                .into_iter()
+                .find(|d| d.slug() == slug)
+                .unwrap_or_else(|| panic!("unknown direction: {slug}")),
+        ],
+        None => Direction::ALL.to_vec(),
     };
     let themes: Vec<bool> = match arg("--theme").as_deref() {
         Some("dark") => vec![true],
@@ -41,6 +45,9 @@ fn main() {
         }
         for &direction in &directions {
             for &dark in &themes {
+                if direction.dark(dark) != dark {
+                    continue;
+                }
                 let t = Tokens::new(direction, dark);
                 let ctx = context(t);
                 let mut state = views::State::new(&t);

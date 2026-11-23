@@ -46,7 +46,7 @@ use stronghold::{
     },
 };
 
-/// Fixed dir for files a pane opens by path; settings.json is never written.
+/// Fixed scratch paths for synthetic fixtures; never the real clan's files.
 const SHOWN: &str = "/tmp/stronghold-ui-audit";
 const DAY: i64 = 86_400_000;
 const MINUTE: i64 = 60_000;
@@ -127,6 +127,13 @@ fn main() {
     for (name, view) in VIEWS {
         if only.is_none_or(|only| only == name) {
             for dark in [true, false] {
+                let direction = ui::tokens::Direction::ALL
+                    .into_iter()
+                    .find(|d| Some(d.slug()) == std::env::var("UI_AUDIT_PALETTE").ok().as_deref())
+                    .unwrap_or_default();
+                if direction.dark(dark) != dark {
+                    continue;
+                }
                 view(&shooter, dark);
             }
         }
@@ -168,7 +175,7 @@ impl Shooter {
 fn context(dark: bool) -> egui::Context {
     let ctx = egui::Context::default();
     ui::theme::install(&ctx);
-    // UI_AUDIT_PALETTE=graphite captures the other interface palette.
+    // UI_AUDIT_PALETTE selects any Direction slug, including fixed light/dark themes.
     let palette = std::env::var("UI_AUDIT_PALETTE").unwrap_or_default();
     if let Some(direction) = ui::tokens::Direction::ALL
         .into_iter()
@@ -550,6 +557,7 @@ fn attention(shooter: &Shooter, dark: bool) {
         });
     };
     capture.idle(0.3, &mut draw);
+    capture.click("FYI", &mut draw);
     capture.hover("Thora Gatewright", &mut draw);
     capture.click(&ui::icons::DOTS.to_string(), &mut draw);
     capture.idle(0.4, &mut draw);
@@ -988,9 +996,18 @@ fn settings(shooter: &Shooter, dark: bool) {
             },
         ],
     };
+    let direction = ui::tokens::direction(&context(dark));
+    let settings_path = Path::new(SHOWN)
+        .join(direction.slug())
+        .join("settings.json");
+    let settings = stronghold::whip::settings::Settings {
+        interface_palette: direction,
+        ..Default::default()
+    };
+    settings.save_to(&settings_path).unwrap();
     for section in Section::ALL {
         let slug = section.title().to_lowercase().replace(' ', "-");
-        let mut pane = SettingsPane::load(Some(Path::new(SHOWN).join("settings.json")));
+        let mut pane = SettingsPane::load(Some(settings_path.clone()));
         // Reads no real MCP config and probes nothing; the snapshot below is what it shows.
         pane.mcp_servers = Runtime::new(ConfigPaths {
             claude: Path::new(SHOWN).join("no-claude.json"),
@@ -1036,12 +1053,21 @@ fn settings(shooter: &Shooter, dark: bool) {
                 busy: false,
             },
         };
-        shooter.still(&format!("settings-{slug}"), dark, [1000, 900], 0.8, |ui| {
+        let ctx = context(dark);
+        let mut capture = shooter.capture(&ctx, [1000, 900]);
+        let mut draw = |ui: &mut egui::Ui| {
             backdrop(ui);
             pane.mcp_servers.tick();
             pane.mcp_servers.snapshot = snapshot.clone();
             pane.show(ui.ctx(), &cx);
-        });
+        };
+        capture.idle(0.8, &mut draw);
+        shooter.save(&mut capture, &format!("settings-{slug}"), dark);
+        if section == Section::General {
+            capture.click(direction.name(), &mut draw);
+            capture.idle(0.2, &mut draw);
+            shooter.save(&mut capture, "settings-theme-picker", dark);
+        }
     }
 }
 

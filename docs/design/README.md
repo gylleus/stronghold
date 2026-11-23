@@ -3,6 +3,9 @@
 Status: **shipped on 2026-11-20** (main `dd2db785`); before/after in [`final/`](final/README.md). Approved by Karl the same day. Bead `myr-u70g`, run
 `run_45aaf5c48e1e`. Coordinator: Master Burnish. Audit: Rurik Glassmere (`audit/`).
 
+The interface palette picker now also includes Mist, Dusk, Parchment and Porcelain.
+See [the theme audit](themes/README.md) for brightness behaviour, verification and captures.
+
 **Karl's decisions (2026-11-20):**
 1. **Forge** is the default palette, and the palette stays **configurable**: Graphite ships
    too, switchable in Settings.
