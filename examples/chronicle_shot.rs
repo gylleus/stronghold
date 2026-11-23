@@ -21,18 +21,6 @@ impl eframe::App for Demo {
             ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
         }
 
-        egui::Panel::top("away").show(ui, |ui| {
-            stronghold::ui::chronicle::away_card(
-                ui,
-                &stronghold::ui::chronicle::Summary {
-                    merged: 2,
-                    reports: 3,
-                    questions: 1,
-                    failed: 1,
-                    finishes: 2,
-                },
-            );
-        });
         egui::CentralPanel::default().show(ui, |ui| {
             egui_dock::DockArea::new(&mut self.dock).show_inside(
                 ui,

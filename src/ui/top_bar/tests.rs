@@ -3,7 +3,8 @@ use crate::attention::needs::{Group, NeedsItem, NeedsKind};
 use crate::model::NodeId;
 use crate::orca::{ProviderRateLimit, RateWindow};
 use crate::quota::ProviderQuota;
-use crate::ui::test_util::{after_clicks, click_label, text_center};
+use crate::ui::chronicle::Summary;
+use crate::ui::test_util::{after_clicks, click_label, click_labels, text_center, texts};
 
 fn fixture() -> TopBar {
     TopBar {
@@ -236,10 +237,9 @@ fn urgent_needs() -> NeedsSummary {
 
 /// One frame of the bar `width` wide on a themed context: every enabled widget's rect (the
 /// sizing passes are disabled), the pill's rect and the texts drawn.
-fn placed(width: f32, needs: &NeedsSummary) -> (Vec<Rect>, Rect, Vec<String>) {
+fn placed(width: f32, bar: &TopBar, needs: &NeedsSummary) -> (Vec<Rect>, Rect, Vec<String>) {
     let ctx = egui::Context::default();
     crate::ui::theme::install(&ctx);
-    let bar = fixture();
     let screen = Rect::from_min_size(pos2(0.0, 0.0), vec2(width, 200.0));
     // The Uis the bar is drawn into; they hold its rows rather than sit beside them.
     let mut holders = Vec::new();
@@ -252,7 +252,7 @@ fn placed(width: f32, needs: &NeedsSummary) -> (Vec<Rect>, Rect, Vec<String>) {
             let rect = Rect::from_min_size(pos2(0.0, 0.0), vec2(width, height::TOP_BAR));
             let mut bar_ui = ui.new_child(UiBuilder::new().max_rect(rect));
             holders = vec![ui.unique_id(), bar_ui.unique_id()];
-            top_bar(&mut bar_ui, &bar, needs);
+            top_bar(&mut bar_ui, bar, needs);
         },
     );
     output.textures_delta.clear();
@@ -271,24 +271,31 @@ fn placed(width: f32, needs: &NeedsSummary) -> (Vec<Rect>, Rect, Vec<String>) {
 
 #[test]
 fn no_widgets_overlap_and_the_pill_shows_at_any_width() {
+    let bars = [
+        fixture(),
+        with_away(long_away()),
+        with_away(AwayPill::default()),
+    ];
     for width in [390.0, 640.0, 900.0, 1440.0] {
-        for needs in [needs(), urgent_needs()] {
-            let (rects, pill, _) = placed(width, &needs);
-            for (i, a) in rects.iter().enumerate() {
-                for b in &rects[i + 1..] {
-                    let overlap = a.intersect(*b);
-                    let nested = a.contains_rect(*b) || b.contains_rect(*a);
-                    assert!(
-                        nested || overlap.width() <= 0.0 || overlap.height() <= 0.0,
-                        "{width}: {a:?} overlaps {b:?}"
-                    );
+        for bar in &bars {
+            for needs in [needs(), urgent_needs()] {
+                let (rects, pill, _) = placed(width, bar, &needs);
+                for (i, a) in rects.iter().enumerate() {
+                    for b in &rects[i + 1..] {
+                        let overlap = a.intersect(*b);
+                        let nested = a.contains_rect(*b) || b.contains_rect(*a);
+                        assert!(
+                            nested || overlap.width() <= 0.0 || overlap.height() <= 0.0,
+                            "{width}: {a:?} overlaps {b:?}"
+                        );
+                    }
                 }
+                let bar = Rect::from_min_size(pos2(0.0, 0.0), vec2(width, height::TOP_BAR));
+                assert!(
+                    bar.shrink2(vec2(space::XL, 0.0)).contains_rect(pill),
+                    "{width}: the pill {pill:?} is cut"
+                );
             }
-            let bar = Rect::from_min_size(pos2(0.0, 0.0), vec2(width, height::TOP_BAR));
-            assert!(
-                bar.shrink2(vec2(space::XL, 0.0)).contains_rect(pill),
-                "{width}: the pill {pill:?} is cut"
-            );
         }
     }
 }
@@ -296,7 +303,7 @@ fn no_widgets_overlap_and_the_pill_shows_at_any_width() {
 #[test]
 fn the_bar_folds_in_order_as_it_narrows() {
     let has = |texts: &[String], s: &str| texts.iter().any(|t| t == s);
-    let (_, _, wide) = placed(1440.0, &needs());
+    let (_, _, wide) = placed(1440.0, &fixture(), &needs());
     for shown in [
         SEARCH_PLACEHOLDER,
         "Claude",
@@ -306,7 +313,7 @@ fn the_bar_folds_in_order_as_it_narrows() {
     ] {
         assert!(has(&wide, shown), "1440 shows {shown}");
     }
-    let (_, _, narrow) = placed(390.0, &needs());
+    let (_, _, narrow) = placed(390.0, &fixture(), &needs());
     for kept in ["1 needs you", "King"] {
         assert!(has(&narrow, kept), "390 keeps {kept}");
     }
@@ -333,4 +340,191 @@ fn folded_controls_run_from_the_overflow_menu() {
         let clicked = crate::ui::test_util::click_labels(&[&dots, label], draw(390.0, &bar));
         assert_eq!(clicked, Some(action), "{label}");
     }
+}
+
+const AWAY: &str = "Away · 3 merged · 1 question";
+
+fn away() -> AwayPill {
+    AwayPill {
+        summary: Summary {
+            merged: 3,
+            questions: 1,
+            ..Summary::default()
+        },
+        since: "since 14:20".into(),
+        error: None,
+    }
+}
+
+/// Every kind counted, so the label truncates.
+fn long_away() -> AwayPill {
+    AwayPill {
+        summary: Summary {
+            merged: 2,
+            reports: 3,
+            questions: 1,
+            failed: 1,
+            finishes: 2,
+        },
+        since: "since yesterday 18:05".into(),
+        error: Some("history.jsonl: permission denied".into()),
+    }
+}
+
+fn with_away(away: AwayPill) -> TopBar {
+    TopBar {
+        away: Some(away),
+        ..fixture()
+    }
+}
+
+fn has(output: &egui::FullOutput, text: &str) -> bool {
+    texts(output).iter().any(|t| t == text)
+}
+
+#[test]
+fn the_away_pill_shows_only_with_an_away_summary() {
+    let without = frame(1200.0, &fixture());
+    assert!(!texts(&without).iter().any(|t| t.starts_with("Away")));
+    assert!(has(&frame(1200.0, &with_away(away())), AWAY));
+}
+
+#[test]
+fn the_away_pill_opens_its_popover_and_reports_its_actions() {
+    let bar = with_away(long_away());
+    let pill = format!("Away · {}", long_away().summary.text());
+    let mut wide = draw(1200.0, &bar);
+    let open = after_clicks(&[&pill], |ui| {
+        wide(ui);
+    });
+    for shown in [
+        "While you were away",
+        "since yesterday 18:05",
+        "2 merged",
+        "3 new reports",
+        "1 question",
+        "1 run failed",
+        "2 finished",
+        "History may be incomplete: history.jsonl: permission denied",
+        "Open Chronicle",
+        "Dismiss",
+    ] {
+        assert!(has(&open, shown), "the popover shows {shown}");
+    }
+    for (label, action) in [
+        ("Dismiss", TopBarAction::DismissAway),
+        ("Open Chronicle", TopBarAction::OpenChronicle),
+        ("1 question", TopBarAction::OpenChronicle),
+    ] {
+        let clicked = click_labels(&[&pill, label], draw(1200.0, &bar));
+        assert_eq!(clicked, Some(action), "{label}");
+    }
+}
+
+#[test]
+fn the_away_popover_closes_on_escape_a_click_outside_or_the_pill() {
+    let ctx = egui::Context::default();
+    let bar = with_away(away());
+    let mut draw = draw(1200.0, &bar);
+    let mut time = 0.0;
+    let mut frame = |events: Vec<egui::Event>| {
+        time += 0.1;
+        let input = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(1200.0, 600.0))),
+            time: Some(time),
+            events,
+            ..Default::default()
+        };
+        let mut output = ctx.run_ui(input, |ui| {
+            draw(ui);
+        });
+        output.textures_delta.clear();
+        output
+    };
+    let click = |at| {
+        [true, false].map(|pressed| egui::Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        })
+    };
+    let pill = text_center(&frame(vec![]), AWAY).expect("the pill");
+    let escape = egui::Event::Key {
+        key: egui::Key::Escape,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: egui::Modifiers::NONE,
+    };
+    for (how, closing) in [
+        ("Esc", vec![escape]),
+        ("a click outside", click(pos2(600.0, 400.0)).to_vec()),
+        ("the pill", click(pill).to_vec()),
+    ] {
+        frame(vec![egui::Event::PointerMoved(pill)]);
+        frame(click(pill).to_vec());
+        frame(vec![]);
+        assert!(has(&frame(vec![]), "Open Chronicle"), "the pill opens it");
+        frame(closing);
+        assert!(!has(&frame(vec![]), "Open Chronicle"), "{how} closes it");
+    }
+}
+
+#[test]
+fn the_away_pill_and_its_popover_take_no_height() {
+    let needs = needs();
+    let central_top = |bar: &TopBar, clicks: &[&str]| {
+        let mut top = None;
+        let output = after_clicks(clicks, |ui| {
+            panel().show(ui, |ui| top_bar(ui, bar, &needs));
+            top = Some(
+                egui::CentralPanel::default()
+                    .show(ui, |_| {})
+                    .response
+                    .rect
+                    .top(),
+            );
+        });
+        (top.expect("drawn"), output)
+    };
+    let (without, _) = central_top(&fixture(), &[]);
+    let (with, output) = central_top(&with_away(away()), &[AWAY]);
+    assert!(has(&output, "Open Chronicle"), "the popover is open");
+    assert_eq!(with, without);
+    assert_eq!(with, height::TOP_BAR);
+}
+
+#[test]
+fn the_away_pill_folds_into_the_overflow_menu_below_640() {
+    let bar = with_away(long_away());
+    let is_pill = |t: &String| t.starts_with("Away · ");
+    for needs in [needs(), urgent_needs()] {
+        let (_, _, wide) = placed(640.0, &bar, &needs);
+        assert!(wide.iter().any(is_pill), "640 shows the pill");
+        let (_, _, narrow) = placed(390.0, &bar, &needs);
+        assert!(!narrow.iter().any(is_pill), "390 folds it");
+    }
+
+    // The `···` carries a dot while it holds the item, and the item opens the same popover.
+    let dots = icons::DOTS.to_string();
+    let dot_near_dots = |bar: &TopBar| {
+        let output = frame(390.0, bar);
+        let at = text_center(&output, &dots).expect("the ··· button");
+        crate::ui::test_util::shapes(&output).iter().any(|shape| {
+            matches!(shape, egui::Shape::Circle(c) if c.radius == 3.0 && c.center.distance(at) < 20.0)
+        })
+    };
+    assert!(dot_near_dots(&bar));
+    assert!(!dot_near_dots(&fixture()));
+    let item = "While you were away…";
+    let mut narrow = draw(390.0, &bar);
+    let open = after_clicks(&[&dots, item], |ui| {
+        narrow(ui);
+    });
+    assert!(has(&open, "Open Chronicle"));
+    assert_eq!(
+        click_labels(&[&dots, item, "Dismiss"], draw(390.0, &bar)),
+        Some(TopBarAction::DismissAway)
+    );
 }
