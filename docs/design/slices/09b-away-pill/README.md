@@ -73,9 +73,10 @@ UI_AUDIT_PALETTE=graphite cargo run --example ui_audit -- OUT --only shell
   - `app/chronicle.rs::away_pill` builds the pill's data. `app/shell.rs` passes it in and maps
     `OpenChronicle` and `DismissAway`.
   - `ui::chronicle::away_card` is deleted. `examples/chronicle_shot.rs` drops its card.
-- **Hold/Files as icons:** the Files segment now uses the scroll icon. Segment labels are drawn
-  in the text font, and Inter has its own glyph ("ḟ") at `FILE_TEXT`'s codepoint. Before this
-  slice the bar rarely reached the icon-only step; with the pill it reaches it at 640 pt.
+- **Hold/Files as icons:** with the pill, the bar reaches the icon-only Hold/Files step at
+  640 pt. There, Inter's own glyph showed at FILE_TEXT's codepoint ("ḟ"). This slice used
+  SCROLL as a workaround. Bead `myr-u70g.23` (`../inter-pua/`) fixed the font at the root and
+  put FILE_TEXT back.
 
 ## Tests
 

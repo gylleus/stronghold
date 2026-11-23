@@ -294,8 +294,7 @@ fn leading(
     if fold < Fold::ViewsInMenu {
         ui.add_space(space::MD);
         let hold = icons::HARD_HAT.to_string();
-        // Segment labels are text, and Inter has its own glyph at FILE_TEXT's codepoint.
-        let files = icons::SCROLL.to_string();
+        let files = icons::FILE_TEXT.to_string();
         let items = if fold < Fold::ViewIcons {
             ["Hold", "Files"]
         } else {
