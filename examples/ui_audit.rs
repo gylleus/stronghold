@@ -78,6 +78,7 @@ const VIEWS: &[(&str, View)] = &[
     ("whip-log", whip_log),
     ("reviews", reviews),
     ("chronicle", chronicle),
+    ("icon-text", icon_text),
 ];
 
 fn main() {
@@ -2418,6 +2419,59 @@ fn chronicle(shooter: &Shooter, dark: bool) {
     shooter.still("chronicle", dark, [560, 620], 0.6, |ui| {
         egui::CentralPanel::default().show(ui, |ui| {
             panel.show(ui, &history);
+        });
+    });
+}
+
+// ---- Icons in text -------------------------------------------------------------------------
+
+/// Every icon `icons.rs` names, drawn in the text font (as a label or segment draws an icon
+/// char) beside the icon font: the two match when the text font falls through to Phosphor.
+fn icon_text(shooter: &Shooter, dark: bool) {
+    let icons: Vec<(&str, char)> = include_str!("../src/ui/icons.rs")
+        .lines()
+        .filter_map(|line| {
+            let (name, rest) = line
+                .strip_prefix("pub const ")?
+                .split_once(": char = '\\u{")?;
+            let hex = rest.split('}').next()?;
+            Some((name, char::from_u32(u32::from_str_radix(hex, 16).ok()?)?))
+        })
+        .collect();
+    let rows = icons.len().div_ceil(3);
+    shooter.still("icon-text", dark, [1200, 640], 0.3, |ui| {
+        egui::CentralPanel::default().show(ui, |ui| {
+            let t = ui::tokens::of(ui);
+            let ty = ui::tokens::ty::SMALL;
+            ui::kit::text_line(
+                ui,
+                "Each icon: text font · icon font · name",
+                ty,
+                t.p.text_tertiary,
+            );
+            ui.add_space(8.0);
+            ui.columns(3, |cols| {
+                for (col, chunk) in cols.iter_mut().zip(icons.chunks(rows)) {
+                    egui::Grid::new(chunk[0].0)
+                        .spacing([14.0, 4.0])
+                        .show(col, |ui| {
+                            for &(name, c) in chunk {
+                                let label = ui::tokens::ty::LABEL.size(18.0);
+                                ui::kit::text_line(ui, &c.to_string(), label, t.p.text);
+                                ui::kit::icon_text(ui, c, 18.0, t.p.text);
+                                let name = ui::kit::job(
+                                    ui.ctx(),
+                                    name,
+                                    ty,
+                                    t.p.text_secondary,
+                                    f32::INFINITY,
+                                );
+                                ui.add(egui::Label::new(name).extend());
+                                ui.end_row();
+                            }
+                        });
+                }
+            });
         });
     });
 }

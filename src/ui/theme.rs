@@ -230,6 +230,66 @@ mod tests {
         );
     }
 
+    /// Every codepoint `icons.rs` names, read from its source so new icons are covered.
+    fn icon_codepoints() -> Vec<char> {
+        let icons: Vec<char> = include_str!("icons.rs")
+            .split("char = '\\u{")
+            .skip(1)
+            .filter_map(|rest| u32::from_str_radix(rest.split('}').next()?, 16).ok())
+            .filter_map(char::from_u32)
+            .collect();
+        assert!(icons.len() > 50, "parsed {} icons", icons.len());
+        icons
+    }
+
+    /// The codepoints a face maps.
+    fn mapped(data: &egui::FontData) -> std::collections::HashSet<u32> {
+        use skrifa::MetadataProvider;
+        let face = skrifa::FontRef::from_index(&data.font, data.index).expect("a font");
+        face.charmap().mappings().map(|(c, _)| c).collect()
+    }
+
+    /// An icon char in text falls through to Phosphor: the bundled Inter maps no private-use
+    /// codepoint (see `assets/LICENSES.md`), and no face ahead of Phosphor in a text family
+    /// maps an icon's. Read from the cmaps: egui's `has_glyph` can't see a face that is also
+    /// its replacement-glyph face.
+    #[test]
+    fn icons_in_text_come_from_phosphor() {
+        let defs = fonts();
+        let inter = mapped(&defs.font_data[tokens::face_name(Weight::Regular, false)]);
+        let pua = inter
+            .iter()
+            .filter(|c| (0xE000..=0xF8FF).contains(*c))
+            .count();
+        assert_eq!(pua, 0, "Inter maps private-use codepoints");
+        let icons = icon_codepoints();
+        let ctx = installed();
+        for (weight, mono, _) in FACES {
+            let family = tokens::family(weight, mono);
+            let chain = &defs.families[&family];
+            let phosphor = chain
+                .iter()
+                .position(|face| face == crate::ui::icons::REGULAR_FONT)
+                .expect("Phosphor is in every text family");
+            for face in &chain[..phosphor] {
+                let covered = mapped(&defs.font_data[face]);
+                for &c in &icons {
+                    assert!(
+                        !covered.contains(&(c as u32)),
+                        "{face} maps U+{:04X}",
+                        c as u32
+                    );
+                }
+            }
+            ctx.fonts_mut(|f| {
+                for &c in &icons {
+                    let id = egui::FontId::new(13.0, family.clone());
+                    assert!(f.has_glyph(&id, c), "{family:?} lacks U+{:04X}", c as u32);
+                }
+            });
+        }
+    }
+
     /// The symbol faces stay behind the text faces, whether or not they exist on this machine.
     #[test]
     fn symbols_draw_where_the_system_has_them() {
