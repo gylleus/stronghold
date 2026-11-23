@@ -9,6 +9,7 @@ use eframe::egui::{
 
 use crate::attention::needs::{NeedsSummary, NeedsTarget};
 use crate::quota::{Quotas, Severity, format_percent};
+use crate::ui::chronicle::{self, AwayPill};
 use crate::ui::kit::{self, Face, Kind};
 use crate::ui::tokens::{self, Tone, Weight, height, radius, space, ty};
 use crate::ui::{icons, needs_pill};
@@ -54,6 +55,8 @@ pub struct TopBar {
     pub meters: Vec<Meter>,
     pub bell: Bell,
     pub hints: Hints,
+    /// What happened while the user was away, until dismissed.
+    pub away: Option<AwayPill>,
 }
 
 /// What was clicked.
@@ -71,9 +74,14 @@ pub enum TopBarAction {
     Notifications,
     Settings,
     King,
+    OpenChronicle,
+    DismissAway,
 }
 
 const SEARCH_WIDTH: f32 = 360.0;
+/// The away pill's widest, and the narrowest it truncates to before it folds.
+const AWAY_WIDTH: f32 = 240.0;
+const AWAY_MIN_WIDTH: f32 = 120.0;
 /// Narrower than this, the search field becomes an icon button.
 const SEARCH_MIN_WIDTH: f32 = 160.0;
 const SEARCH_PLACEHOLDER: &str = "Search dwarves, files and commands";
@@ -106,6 +114,8 @@ enum Fold {
     Overflow,
     HistoryInMenu,
     QuotaInMenu,
+    /// The away pill becomes a `···` item, and the `···` shows a dot.
+    AwayInMenu,
     ViewsInMenu,
     /// The King toggle shows only his crown.
     KingIcon,
@@ -113,7 +123,7 @@ enum Fold {
 }
 
 impl Fold {
-    const ALL: [Fold; 11] = [
+    const ALL: [Fold; 12] = [
         Fold::Full,
         Fold::SearchIcon,
         Fold::QuotaIcon,
@@ -122,6 +132,7 @@ impl Fold {
         Fold::Overflow,
         Fold::HistoryInMenu,
         Fold::QuotaInMenu,
+        Fold::AwayInMenu,
         Fold::ViewsInMenu,
         Fold::KingIcon,
         Fold::SearchInMenu,
@@ -155,16 +166,32 @@ pub fn top_bar(ui: &mut Ui, bar: &TopBar, needs: &NeedsSummary) -> Option<TopBar
     ui.painter()
         .hline(rect.x_range(), rect.bottom() - 0.5, t.hairline());
     let inner = rect.shrink2(vec2(space::XL, 0.0));
-    let fold = Fold::ALL
+    let (fold, away_room) = Fold::ALL
         .into_iter()
-        .find(|&fold| fits(ui, bar, needs, inner, fold))
-        .unwrap_or(Fold::SearchInMenu);
+        // Without an away pill this step lays out as the one before.
+        .filter(|&fold| fold != Fold::AwayInMenu || bar.away.is_some())
+        .find_map(|fold| away_room(ui, bar, needs, inner, fold).map(|room| (fold, room)))
+        .unwrap_or((Fold::SearchInMenu, 0.0));
+    let away_width = away_room.min(AWAY_WIDTH);
     let mut action = None;
 
     let mut left = cluster(ui, inner, Layout::left_to_right(Align::Center));
-    leading(&mut left, bar, fold, &mut action);
+    let pill = leading(&mut left, bar, fold, away_width, &mut action);
     let mut right = cluster(ui, inner, Layout::right_to_left(Align::Center));
-    trailing(&mut right, bar, fold, Pill::Real(needs), &mut action);
+    let more = trailing(&mut right, bar, fold, Pill::Real(needs), &mut action);
+    // Under the pill, or under the `···` that holds it.
+    let anchor = pill
+        .as_ref()
+        .map(|p| (p, egui::RectAlign::BOTTOM_START))
+        .or(more.as_ref().map(|m| (m, egui::RectAlign::BOTTOM_END)));
+    if let (Some(away), Some((anchor, align))) = (&bar.away, anchor) {
+        if pill.as_ref().is_some_and(Response::clicked) {
+            egui::Popup::toggle_id(ui.ctx(), chronicle::away_popover_id());
+        }
+        if let Some(picked) = chronicle::away_popover(anchor, align, away) {
+            action = Some(picked);
+        }
+    }
 
     if fold < Fold::SearchInMenu {
         let gap = Rect::from_x_y_ranges(
@@ -178,9 +205,15 @@ pub fn top_bar(ui: &mut Ui, bar: &TopBar, needs: &NeedsSummary) -> Option<TopBar
     action
 }
 
-/// Whether both clusters at `fold`, measured in an invisible sizing pass, leave the search
-/// its room.
-fn fits(ui: &mut Ui, bar: &TopBar, needs: &NeedsSummary, inner: Rect, fold: Fold) -> bool {
+/// Whether both clusters at `fold`, measured in an invisible sizing pass, leave the search its
+/// room: if so, the width the away pill may grow to from its narrowest.
+fn away_room(
+    ui: &mut Ui,
+    bar: &TopBar,
+    needs: &NeedsSummary,
+    inner: Rect,
+    fold: Fold,
+) -> Option<f32> {
     let mut measure = |layout: Layout, draw: &mut dyn FnMut(&mut Ui)| {
         let mut probe = ui.new_child(
             UiBuilder::new()
@@ -193,13 +226,15 @@ fn fits(ui: &mut Ui, bar: &TopBar, needs: &NeedsSummary, inner: Rect, fold: Fold
         draw(&mut probe);
         probe.min_rect().width()
     };
+    let mut pill = 0.0;
     let left = measure(Layout::left_to_right(Align::Center), &mut |ui| {
-        leading(ui, bar, fold, &mut None)
+        pill = leading(ui, bar, fold, AWAY_MIN_WIDTH, &mut None).map_or(0.0, |p| p.rect.width());
     });
     let right = measure(Layout::right_to_left(Align::Center), &mut |ui| {
-        trailing(ui, bar, fold, Pill::Measure(needs), &mut None)
+        trailing(ui, bar, fold, Pill::Measure(needs), &mut None);
     });
-    left + right + fold.search_width() + 2.0 * space::LG <= inner.width()
+    let slack = inner.width() - (left + right + fold.search_width() + 2.0 * space::LG);
+    (slack >= 0.0).then_some(pill + slack)
 }
 
 /// A row of the bar's items over `rect`, as both bars lay them out.
@@ -209,8 +244,15 @@ pub(crate) fn cluster(ui: &mut Ui, rect: Rect, layout: Layout) -> Ui {
     child
 }
 
-/// The crown and app name, back and forward, and the Hold/Files switch.
-fn leading(ui: &mut Ui, bar: &TopBar, fold: Fold, action: &mut Option<TopBarAction>) {
+/// The crown and app name, back and forward, the Hold/Files switch and the away pill, which it
+/// returns.
+fn leading(
+    ui: &mut Ui,
+    bar: &TopBar,
+    fold: Fold,
+    away_width: f32,
+    action: &mut Option<TopBarAction>,
+) -> Option<Response> {
     let t = tokens::of(ui);
     ui.spacing_mut().item_spacing.x = space::SM;
     kit::avatar(ui, Face::Icon(icons::CROWN), Tone::Warning, 26.0);
@@ -252,7 +294,8 @@ fn leading(ui: &mut Ui, bar: &TopBar, fold: Fold, action: &mut Option<TopBarActi
     if fold < Fold::ViewsInMenu {
         ui.add_space(space::MD);
         let hold = icons::HARD_HAT.to_string();
-        let files = icons::FILE_TEXT.to_string();
+        // Segment labels are text, and Inter has its own glyph at FILE_TEXT's codepoint.
+        let files = icons::SCROLL.to_string();
         let items = if fold < Fold::ViewIcons {
             ["Hold", "Files"]
         } else {
@@ -268,11 +311,21 @@ fn leading(ui: &mut Ui, bar: &TopBar, fold: Fold, action: &mut Option<TopBarActi
             _ => {}
         }
     }
+    let away = bar.away.as_ref().filter(|_| fold < Fold::AwayInMenu)?;
+    ui.add_space(space::MD);
+    Some(chronicle::away_pill(ui, away, away_width))
 }
 
 /// The needs-you slot, quota meters, icon buttons and the King toggle. Laid out right to left
 /// in one pass, so items are added in reverse reading order and each is drawn once a frame.
-fn trailing(ui: &mut Ui, bar: &TopBar, fold: Fold, pill: Pill, action: &mut Option<TopBarAction>) {
+/// Returns the `···` button when there is one.
+fn trailing(
+    ui: &mut Ui,
+    bar: &TopBar,
+    fold: Fold,
+    pill: Pill,
+    action: &mut Option<TopBarAction>,
+) -> Option<Response> {
     let mut set = |clicked: bool, a: TopBarAction| {
         if clicked {
             *action = Some(a);
@@ -290,21 +343,26 @@ fn trailing(ui: &mut Ui, bar: &TopBar, fold: Fold, pill: Pill, action: &mut Opti
         .on_hover_text(&bar.hints.king);
     set(king.clicked(), TopBarAction::King);
     ui.add_space(space::XS);
-    if fold < Fold::Overflow {
+    let more = if fold < Fold::Overflow {
         let gear = kit::icon_button(icons::GEAR)
             .show(ui)
             .on_hover_text(&bar.hints.settings);
         set(gear.clicked(), TopBarAction::Settings);
+        None
     } else {
-        let more = kit::icon_button(icons::DOTS).show(ui).on_hover_text("More");
+        let dots = kit::icon_button(icons::DOTS).show(ui).on_hover_text("More");
+        if fold >= Fold::AwayInMenu && bar.away.is_some() {
+            kit::badge_on(ui, dots.rect, Tone::Accent, None);
+        }
         if !ui.is_sizing_pass()
-            && let Some(picked) = egui::Popup::menu(&more)
+            && let Some(picked) = egui::Popup::menu(&dots)
                 .show(|ui| overflow(ui, bar, fold))
                 .and_then(|menu| menu.inner)
         {
             set(true, picked);
         }
-    }
+        Some(dots)
+    };
     let bell = bell(ui, &bar.bell);
     set(bell.clicked(), TopBarAction::Notifications);
     if fold < Fold::Overflow {
@@ -338,6 +396,7 @@ fn trailing(ui: &mut Ui, bar: &TopBar, fold: Fold, pill: Pill, action: &mut Opti
             kit::needs_pill(ui, needs.items.len(), needs.urgent);
         }
     }
+    more
 }
 
 /// What folded into the `···` menu, most used first.
@@ -348,6 +407,11 @@ fn overflow(ui: &mut Ui, bar: &TopBar, fold: Fold) -> Option<TopBarAction> {
             picked = Some(action);
         }
     };
+    if fold >= Fold::AwayInMenu && bar.away.is_some() && ui.button("While you were away…").clicked()
+    {
+        // Takes over from this menu as the open popup.
+        egui::Popup::open_id(ui.ctx(), chronicle::away_popover_id());
+    }
     if fold >= Fold::SearchInMenu {
         item(ui, true, "Search…", TopBarAction::Search);
     }

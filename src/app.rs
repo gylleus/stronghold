@@ -1662,13 +1662,12 @@ impl eframe::App for StrongholdApp {
             self.search_palette(ui.ctx());
             self.keyboard(ui.ctx());
         }
+        self.chronicle.tick(ui.ctx(), now_ms);
         let top_bar = ui::top_bar::panel().show(ui, |ui| self.top_bar(ui, now_ms));
         ui::status_bar::panel().show(ui, |ui| self.status_bar(ui, now_ms));
         let toast_top = self
             .notification_permission_banner(ui)
             .unwrap_or(top_bar.response.rect.bottom());
-        self.chronicle.tick(ui.ctx(), now_ms);
-        let toast_top = self.away_card(ui).unwrap_or(toast_top);
         if let Some(location) =
             ui::file_viewer::take_request(ui.ctx()).or(self.files.requested.take())
         {

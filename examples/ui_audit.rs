@@ -1235,6 +1235,27 @@ fn shell_bar() -> ui::top_bar::TopBar {
     }
 }
 
+/// The away pill's label for [`away_bar`].
+const SHELL_AWAY: &str = "Away · 3 merged · 2 new reports · 1 question";
+
+/// [`shell_bar`] after an afternoon away: merges, reports and a question, and history that
+/// failed to load.
+fn away_bar() -> ui::top_bar::TopBar {
+    ui::top_bar::TopBar {
+        away: Some(ui::chronicle::AwayPill {
+            summary: ui::chronicle::Summary {
+                merged: 3,
+                reports: 2,
+                questions: 1,
+                ..Default::default()
+            },
+            since: "since 14:20".into(),
+            error: Some("history.jsonl: permission denied".into()),
+        }),
+        ..shell_bar()
+    }
+}
+
 /// A warning-toned update and health, as the shell shows them.
 fn shell_status() -> ui::status_bar::StatusBar {
     use stronghold::ui::{
@@ -1283,24 +1304,33 @@ fn status_bar(shooter: &Shooter, dark: bool) {
     }
 }
 
-/// The top bar alone at the widths it folds through, and at 390 with its `···` menu open.
+/// The top bar alone at the widths it folds through, and at 390 with its `···` menu open; then
+/// with the away pill, at 390 folded into the `···` with the menu and the popover open.
 fn top_bar(shooter: &Shooter, dark: bool) {
     let needs = shell_needs();
     let bar = shell_bar();
-    let mut draw = |ui: &mut egui::Ui| {
-        backdrop(ui);
-        ui::top_bar::panel().show(ui, |ui| ui::top_bar::top_bar(ui, &bar, &needs));
-    };
-    for width in [390, 640, 900, 1440] {
-        let ctx = context(dark);
-        let height = if width == 390 { 400 } else { 120 };
-        let mut capture = shooter.capture(&ctx, [width, height]);
-        capture.idle(0.3, &mut draw);
-        shooter.save(&mut capture, &format!("top-bar-{width}"), dark);
-        if width == 390 {
-            capture.click(&ui::icons::DOTS.to_string(), &mut draw);
+    let away = away_bar();
+    for (prefix, bar) in [("top-bar", &bar), ("top-bar-away", &away)] {
+        let mut draw = |ui: &mut egui::Ui| {
+            backdrop(ui);
+            ui::top_bar::panel().show(ui, |ui| ui::top_bar::top_bar(ui, bar, &needs));
+        };
+        for width in [390, 640, 900, 1440] {
+            let ctx = context(dark);
+            let height = if width == 390 { 400 } else { 120 };
+            let mut capture = shooter.capture(&ctx, [width, height]);
             capture.idle(0.3, &mut draw);
-            shooter.save(&mut capture, "top-bar-390-menu", dark);
+            shooter.save(&mut capture, &format!("{prefix}-{width}"), dark);
+            if width == 390 {
+                capture.click(&ui::icons::DOTS.to_string(), &mut draw);
+                capture.idle(0.3, &mut draw);
+                shooter.save(&mut capture, &format!("{prefix}-390-menu"), dark);
+                if bar.away.is_some() {
+                    capture.click("While you were away…", &mut draw);
+                    capture.idle(0.3, &mut draw);
+                    shooter.save(&mut capture, &format!("{prefix}-390-popover"), dark);
+                }
+            }
         }
     }
 }
@@ -1408,8 +1438,8 @@ fn shell(shooter: &Shooter, dark: bool) {
     let needs = shell_needs();
     let bar = shell_bar();
     let status = shell_status();
-    shooter.still("shell", dark, [1728, 1080], 1.2, |ui| {
-        ui::top_bar::panel().show(ui, |ui| ui::top_bar::top_bar(ui, &bar, &needs));
+    let mut draw = |ui: &mut egui::Ui, bar: &ui::top_bar::TopBar| {
+        ui::top_bar::panel().show(ui, |ui| ui::top_bar::top_bar(ui, bar, &needs));
         ui::status_bar::panel().show(ui, |ui| {
             ui::status_bar::status_bar(ui, &status, &mut |_, _| {});
         });
@@ -1451,7 +1481,17 @@ fn shell(shooter: &Shooter, dark: bool) {
                 ui::chat::king_strip(ui, area, &SessionState::Ready, false, Some("claude-demo"));
             }
         }
-    });
+    };
+    shooter.still("shell", dark, [1728, 1080], 1.2, |ui| draw(ui, &bar));
+    let away = away_bar();
+    let ctx = context(dark);
+    let mut capture = shooter.capture(&ctx, [1728, 1080]);
+    let mut draw_away = |ui: &mut egui::Ui| draw(ui, &away);
+    capture.idle(1.2, &mut draw_away);
+    shooter.save(&mut capture, "shell-away", dark);
+    capture.click(SHELL_AWAY, &mut draw_away);
+    capture.idle(0.3, &mut draw_away);
+    shooter.save(&mut capture, "shell-away-open", dark);
 }
 
 // ---- The graveyard -------------------------------------------------------------------------

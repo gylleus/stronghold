@@ -34,6 +34,11 @@ impl StrongholdApp {
             TopBarAction::Whip => ActionId::WhipSettings,
             TopBarAction::Notifications => ActionId::ToggleNotifications,
             TopBarAction::Settings => ActionId::Settings,
+            TopBarAction::OpenChronicle => ActionId::OpenChronicle,
+            TopBarAction::DismissAway => {
+                self.chronicle.away.dismiss();
+                return;
+            }
             TopBarAction::King => {
                 self.toggle_chat();
                 return;
@@ -68,6 +73,7 @@ impl StrongholdApp {
             can_forward: self.history.can_forward(),
             files: self.files.focused,
             meters: ui::top_bar::meters(&self.quotas, now_ms),
+            away: self.away_pill(now_ms),
             bell: Bell {
                 unread: unread.len(),
                 tone: unread.iter().map(|e| e.severity).max().map(|s| match s {
