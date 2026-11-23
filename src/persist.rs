@@ -20,7 +20,9 @@ pub struct PersistedState {
     pub seen_gates: std::collections::BTreeSet<String>,
     /// ⌘J hid the King's chat shown when nothing is selected.
     pub chat_hidden: bool,
-    /// Global disclosure state for status summaries in the conversation pane.
+    /// Whether the dwarf pane's status box is collapsed to one row. A new key, so saves where
+    /// the box defaulted to open load collapsed.
+    #[serde(rename = "status_collapsed")]
     pub summary_collapsed: bool,
     pub filter: ClanFilter,
     /// The command palette's recently run actions, newest first.
@@ -59,7 +61,7 @@ impl Default for PersistedState {
             version: FORMAT_VERSION,
             seen_gates: Default::default(),
             chat_hidden: false,
-            summary_collapsed: false,
+            summary_collapsed: true,
             filter: ClanFilter::default(),
             recent_actions: Vec::new(),
             recent_files: Vec::new(),
@@ -129,7 +131,7 @@ mod tests {
             },
             seen_gates: BTreeSet::from(["gate_seen".into()]),
             chat_hidden: true,
-            summary_collapsed: true,
+            summary_collapsed: false,
             filter: ClanFilter {
                 repos: BTreeSet::from(["stronghold".to_owned()]),
                 states: BTreeSet::from([NodeState::NeedsInput, NodeState::Stalled]),
@@ -168,7 +170,7 @@ mod tests {
     }
 
     #[test]
-    fn summary_disclosure_survives_restart_and_leaves_details_expanded() {
+    fn status_box_disclosure_survives_restart_and_the_tooltip_shows_everything() {
         use crate::ui::test_util::{click_label, text_center};
         let mut snapshot = crate::model::ClanSnapshot::default();
         snapshot.add_king();
@@ -184,50 +186,42 @@ mod tests {
         });
         let mut storage = MemoryStorage::default();
         let mut state = PersistedState::default();
-        assert!(!state.summary_collapsed);
-        for (toggle, collapsed) in [
-            (crate::ui::icons::CARET_DOWN.to_string(), true),
-            (crate::ui::icons::CARET_RIGHT.to_string(), false),
-        ] {
-            click_label(&toggle, |ui| {
+        assert!(state.summary_collapsed);
+        for (row, collapsed) in [("Checking CI.", false), ("Status", true)] {
+            click_label(row, |ui| {
                 crate::status_summary::show_chat(ui, &node, 120_001, &mut state.summary_collapsed);
             });
             assert_eq!(state.summary_collapsed, collapsed);
             state.save(&mut storage);
             state = PersistedState::load(&storage).unwrap();
             assert_eq!(state.summary_collapsed, collapsed);
-            let ctx = eframe::egui::Context::default();
-            let mut output = ctx.run_ui(Default::default(), |ui| {
-                crate::status_summary::show_chat(ui, &node, 120_001, &mut state.summary_collapsed);
-            });
-            output.textures_delta.clear();
-            assert_eq!(
-                text_center(&output, "Checking CI. Next: handoff.").is_none(),
-                collapsed
-            );
-            assert!(text_center(&output, "updated 2 min ago · auto").is_some());
-            let mission = text_center(&output, "Adds merchant settings.").unwrap();
-            let status = text_center(&output, "Status").unwrap();
-            assert!(mission.y < status.y);
-            assert!(text_center(&output, "Mission · written 2m ago").is_some());
-            assert!(text_center(&output, "↻").is_some());
-            let mut output = ctx.run_ui(Default::default(), |ui| {
-                crate::status_summary::show(ui, &node, 120_001);
-            });
-            output.textures_delta.clear();
-            assert!(text_center(&output, "Checking CI. Next: handoff.").is_some());
-            assert!(
-                text_center(&output, "Adds merchant settings.").unwrap().y
-                    < text_center(&output, "Checking CI. Next: handoff.")
-                        .unwrap()
-                        .y
-            );
-            assert!(text_center(&output, "↻").is_none());
         }
-        storage
-            .0
-            .insert(STORAGE_KEY.into(), "(version:1,chat_hidden:false)".into());
-        assert!(!PersistedState::load(&storage).unwrap().summary_collapsed);
+        let mut output = eframe::egui::Context::default().run_ui(Default::default(), |ui| {
+            crate::status_summary::show(ui, &node, 120_001);
+        });
+        output.textures_delta.clear();
+        let mission = text_center(&output, "Adds merchant settings.").unwrap();
+        assert!(
+            mission.y
+                < text_center(&output, "Checking CI. Next: handoff.")
+                    .unwrap()
+                    .y
+        );
+        assert!(text_center(&output, "↻").is_none());
+    }
+
+    #[test]
+    fn status_box_starts_collapsed_even_for_saves_from_when_it_opened_by_default() {
+        let mut storage = MemoryStorage::default();
+        for saved in ["(version:1)", "(version:1,summary_collapsed:false)"] {
+            storage.set_string_for_test(saved);
+            assert!(
+                PersistedState::load(&storage).unwrap().summary_collapsed,
+                "{saved}"
+            );
+        }
+        sample().save(&mut storage);
+        assert!(storage.0[STORAGE_KEY].contains("status_collapsed"));
     }
 
     #[test]

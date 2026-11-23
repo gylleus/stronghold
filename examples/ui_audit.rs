@@ -60,6 +60,7 @@ const VIEWS: &[(&str, View)] = &[
     ("king-chat", king_chat),
     ("attention", attention),
     ("terminal", terminal),
+    ("details", details),
     ("notifications", notifications),
     ("search", search),
     ("settings", settings),
@@ -622,57 +623,85 @@ fn terminal(shooter: &Shooter, dark: bool) {
             read_at_ms: 100,
             error: None,
         };
-        let mut n = node(
-            "w-tax",
-            "Dvalin Copperkey",
-            NodeKind::Worker,
-            state,
-            "api-server",
-        );
-        n.last_output_ms = None;
-        n.status_summary = Some(stronghold::status_summary::Summary {
-            text: if prompting {
-                "Waiting for your answer on the sample color. Next: update the tax module."
-            } else {
-                "Rounding per order is in; running the tax tests. Next: open the PR."
-            }
-            .into(),
-            updated_at_ms: 100 - 2 * MINUTE,
-            source: "auto".into(),
-        });
-        // The output capture also shows the mission line above the status.
-        n.mission = (!prompting).then(|| Mission {
-            text: "Rounds tax per order instead of per line in the checkout API.".into(),
-            updated_at_ms: 100 - 40 * MINUTE,
-        });
+        let n = dvalin(prompting, state);
         let mut view = TranscriptView::new("fixture.jsonl".into());
         view.loaded = true;
         view.transcript.items = items;
         let clan = clan();
         let names = ui::chat::node_names(Some(&clan));
-        let mut input = InputPanelState::default();
-        shooter.still(name, dark, [560, 820], 1.2, |ui| {
-            egui::CentralPanel::default().show(ui, |ui| {
-                let response = ui::terminal::terminal_panel(
-                    ui,
-                    &n,
-                    Some(&screen),
-                    PanelInput {
-                        state: &mut input,
-                        review_rows: &[],
-                        terminal: Some(&terminal),
-                        sampled_prompt: None,
-                        sampled_pending: None,
-                        prompt_transcript: None,
-                        conversation: Some(&mut view),
-                        names: &names,
-                    },
-                    100,
-                );
-                assert!(response.requests.is_empty(), "capture never sends input");
+        for (shot, collapsed) in [(name.to_owned(), true), (format!("{name}-expanded"), false)] {
+            let mut input = InputPanelState::default();
+            input.summary_collapsed = collapsed;
+            shooter.still(&shot, dark, [560, 820], 1.2, |ui| {
+                egui::CentralPanel::default().show(ui, |ui| {
+                    let response = ui::terminal::terminal_panel(
+                        ui,
+                        &n,
+                        Some(&screen),
+                        PanelInput {
+                            state: &mut input,
+                            review_rows: &[],
+                            terminal: Some(&terminal),
+                            sampled_prompt: None,
+                            sampled_pending: None,
+                            prompt_transcript: None,
+                            conversation: Some(&mut view),
+                            names: &names,
+                        },
+                        100,
+                    );
+                    assert!(response.requests.is_empty(), "capture never sends input");
+                });
             });
-        });
+        }
     }
+}
+
+/// The dwarf the pane captures show: at a prompt (status only) or working (status and mission).
+fn dvalin(prompting: bool, state: NodeState) -> Node {
+    let mut n = node(
+        "w-tax",
+        "Dvalin Copperkey",
+        NodeKind::Worker,
+        state,
+        "api-server",
+    );
+    n.last_output_ms = None;
+    n.status_summary = Some(stronghold::status_summary::Summary {
+        text: if prompting {
+            "Waiting for your answer on the sample color. Next: update the tax module."
+        } else {
+            "Rounding per order is in; running the tax tests. Next: open the PR."
+        }
+        .into(),
+        updated_at_ms: 100 - 2 * MINUTE,
+        source: "auto".into(),
+    });
+    n.mission = (!prompting).then(|| Mission {
+        text: "Rounds tax per order instead of per line in the checkout API.".into(),
+        updated_at_ms: 100 - 40 * MINUTE,
+    });
+    n
+}
+
+/// The Details column for a working dwarf with a mission and a status, collapsed and expanded.
+fn details(shooter: &Shooter, dark: bool) {
+    let n = dvalin(false, NodeState::Working);
+    let ctx = context(dark);
+    let mut capture = shooter.capture(&ctx, [340, 520]);
+    let mut draw = |ui: &mut egui::Ui| {
+        egui::CentralPanel::default().show(ui, |ui| {
+            ui::terminal::details_panel(ui, &n, None, None, None, 100, &[]);
+        });
+    };
+    capture.idle(0.6, &mut draw);
+    shooter.save(&mut capture, "details", dark);
+    capture.click(
+        "Rounding per order is in; running the tax tests.",
+        &mut draw,
+    );
+    capture.idle(0.4, &mut draw);
+    shooter.save(&mut capture, "details-expanded", dark);
 }
 
 /// A finished stretch of agent work: a request, tool rows and a markdown summary.
