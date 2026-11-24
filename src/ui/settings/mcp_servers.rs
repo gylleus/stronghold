@@ -155,3 +155,6 @@ fn details(ui: &mut egui::Ui, name: &str, endpoints: &[EndpointView]) {
         }
     }
 }
+
+mod editor;
+pub use editor::Editor;

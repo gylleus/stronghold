@@ -16,10 +16,13 @@ enum Update {
     Imported(config::Inventory),
     Probed(String, EndpointView),
     Done,
+    Edited(super::manage::Report, Scope),
 }
 
 pub struct Runtime {
     pub snapshot: Snapshot,
+    pub edit_report: super::manage::Report,
+    editing: bool,
     paths: ConfigPaths,
     auth_headers: Option<super::AuthHeaders>,
     inventory: Option<config::Inventory>,
@@ -46,6 +49,8 @@ impl Runtime {
         let (tx, rx) = crossbeam_channel::unbounded();
         Self {
             snapshot: Snapshot::default(),
+            edit_report: super::manage::Report::default(),
+            editing: false,
             paths,
             auth_headers: None,
             inventory: None,
@@ -63,6 +68,30 @@ impl Runtime {
     }
     pub fn busy(&self) -> bool {
         self.busy
+    }
+    pub fn editing(&self) -> bool {
+        self.editing
+    }
+    pub fn edit(&mut self, operation: super::manage::Operation) {
+        if self.busy {
+            return;
+        }
+        self.busy = true;
+        self.editing = true;
+        self.edit_report = super::manage::Report::default();
+        let paths = self.paths.clone();
+        let tx = self.tx.clone();
+        std::thread::spawn(move || {
+            let scope = if operation.is_add() {
+                Scope::Server(operation.name().into())
+            } else {
+                Scope::Import
+            };
+            let report = super::manage::apply(&paths, &operation, |command| {
+                super::manage::run_cli(&paths, command)
+            });
+            let _ = tx.send(Update::Edited(report, scope));
+        });
     }
     pub fn refresh(&mut self) {
         self.start(Scope::All);
@@ -126,6 +155,12 @@ impl Runtime {
                     {
                         *target = view;
                     }
+                }
+                Update::Edited(report, scope) => {
+                    self.edit_report = report;
+                    self.editing = false;
+                    self.busy = false;
+                    self.pending = Some(scope);
                 }
                 Update::Done => {
                     self.busy = false;
