@@ -1041,3 +1041,70 @@ renewal; it does not inspect CLI login state.
 Missing configs are empty sources; unreadable or malformed configs produce safe source
 errors. Project/local configs and plugin-provided definitions are outside this inventory.
 Requires the running Stronghold app; there is no headless fallback.
+
+### Add and remove servers in Settings
+
+**Settings → MCP servers → Add server** writes the selected CLI user configs through
+`claude mcp add --scope user` and `codex mcp add`. **Both** is the default target;
+Claude-only and Codex-only are available. There is no Stronghold-owned server config.
+The worker pins the same `~/.claude.json` and `~/.codex/config.toml` paths the inventory
+reads, independently of inherited `CLAUDE_CONFIG_DIR`/`CODEX_HOME` overrides.
+
+For Cloudflare API, enter:
+
+- Name: `cloudflare-api`
+- Transport: **HTTP**
+- URL: `https://mcp.cloudflare.com/mcp`
+- Targets: **Both**; leave headers empty, then click **Add server**.
+
+The refreshed row shows presence in each CLI and probes the new server. For **OAuth
+required**, use `codex mcp login cloudflare-api` for Codex, and in Claude use **/mcp →
+cloudflare-api → Authenticate**. The existing Stronghold **Log in** button remains
+available; its login does not wire credentials into the CLIs (see
+[MCP logins](mcp-logins.md)). New sessions read the CLI configs; existing sessions may
+need to reconnect.
+
+For **stdio**, enter an executable and a JSON array of arguments, such as
+`["--flag", "two words"]`. Arguments are passed literally without a shell. Optional
+environment variables use separate name/value fields. HTTP has optional header
+fields. Values and arguments are masked. The installed Codex CLI has no custom
+header add flag: adding headers with Codex selected is refused **before either
+config changes**. Choose Claude for header-based setup, or leave headers empty for
+OAuth. CLI help was checked on 2026-11-24; no unsupported flags are invented.
+
+Existing names are refused across both configs unless **Replace existing server in
+selected targets** is explicitly checked. Claude replacement removes the old entry
+before adding; a failed add can leave it absent. Codex replaces in its add command.
+**Remove** on each server opens a confirmation with target selection, defaulting to
+where the server is present. Removal does not revoke saved logins.
+
+Each target has its own result. One failure does not undo another target's success.
+After every attempt the inventory is reread, including after timeouts or failures.
+Success requires both CLI exit success and the requested state in the config. A CLI
+that fails after saving is reported as failed **with the saved state visible**.
+Malformed/unreadable configs prevent add preflight. Concurrent external config
+edits can still race the CLIs; Stronghold does not claim a transaction across files.
+
+Commands run off the UI thread with no shell or terminal and a 30-second per-command
+limit. CLI stdout/stderr are discarded because they can echo secrets; diagnostics
+show safe exit codes and verified state. Codex's eager OAuth discovery is deferred
+by child-only loopback proxy overrides during config edits, so Add does not initiate
+a browser login. These overrides are not persisted to either config or server env.
+
+Tests use injected runners and scratch paths. The opt-in real CLI smoke test also
+uses a scratch HOME, clears inherited environment, and denies network/browser
+launches with macOS sandbox-exec:
+
+```sh
+cargo test --lib real_clis_cloudflare_scratch_home -- --ignored --nocapture
+```
+
+It covers Cloudflare add → import → duplicate refusal → explicit replacement →
+remove for both CLIs, plus stdio argument/environment parsing. No real user servers
+are added or removed. MCP/control API mutations are deferred to a follow-up bead;
+`mcp_status` remains read-only.
+
+The synthetic native UI interaction check renders without a window or browser:
+`cargo run --example mcp_manage -- --shot artifacts/mcp-manage/desktop.png`
+(and `--narrow` for 440 points). It submits Add, confirms Remove, and asserts the
+password value is absent from painted text. Captures live in `artifacts/mcp-manage/`.

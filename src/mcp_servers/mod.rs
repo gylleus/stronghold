@@ -1,5 +1,6 @@
 //! Live CLI configuration and bounded status probes. Connection material stays private.
 mod config;
+pub mod manage;
 mod probe;
 mod runtime;
 mod sanitize;
