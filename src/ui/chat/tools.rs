@@ -6,7 +6,6 @@ use eframe::egui::{
     self, Align, Color32, Galley, Id, Layout, Margin, Rect, Response, RichText, Sense, Ui,
     UiBuilder, Vec2, pos2, vec2,
 };
-use egui::collapsing_header::CollapsingState;
 use serde_json::Value;
 
 use crate::chat::permissions::{short_tool_name, truncate};
@@ -25,22 +24,18 @@ const DETAIL_INSET: i8 = 28;
 
 /// The height of `n` tool rows, folded details, before they are drawn.
 pub(super) fn estimate(n: usize) -> f32 {
-    let rows = n as f32 * ROW_HEIGHT;
     if n > 1 {
-        rows + HEADER_HEIGHT + 2.0 * GROUP_MARGIN
+        HEADER_HEIGHT + 2.0 * GROUP_MARGIN
     } else {
-        rows
+        ROW_HEIGHT
     }
 }
 
 /// A run of tool calls in one hairline container whose "N tool calls" header folds it.
-pub(super) fn tool_group(ui: &mut Ui, calls: &[&ToolCall]) {
+pub(super) fn tool_group(ui: &mut Ui, scope: Id, calls: &[&ToolCall]) {
     let t = tokens::of(ui);
-    let mut state = CollapsingState::load_with_default_open(
-        ui.ctx(),
-        Id::new(("chat_tools", &calls[0].id)),
-        true,
-    );
+    let id = scope.with(("chat_tools", &calls[0].id));
+    let mut open = expanded(ui, id);
     egui::Frame::new()
         .stroke(t.hairline())
         .corner_radius(radius::MD)
@@ -48,16 +43,43 @@ pub(super) fn tool_group(ui: &mut Ui, calls: &[&ToolCall]) {
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.spacing_mut().item_spacing.y = 0.0;
-            let label = format!("{} tool calls", calls.len());
-            let width = ui.available_width();
-            if disclosure(ui, &label, state.is_open(), vec2(width, HEADER_HEIGHT)).clicked() {
-                state.toggle(ui);
+            let errors = calls
+                .iter()
+                .filter(|c| c.result.as_ref().is_some_and(|r| r.is_error))
+                .count();
+            let running = calls.iter().filter(|c| c.result.is_none()).count();
+            let mut label = format!("{} tool calls", calls.len());
+            if errors > 0 {
+                label.push_str(&format!(" · {errors} failed"));
             }
-            state.show_body_unindented(ui, |ui| {
+            if running > 0 {
+                label.push_str(&format!(" · {running} running"));
+            }
+            let width = ui.available_width();
+            let response = disclosure(ui, &label, open, vec2(width - 22.0, HEADER_HEIGHT));
+            let (icon, color) = if errors > 0 {
+                (icons::X, t.p.danger)
+            } else if running > 0 {
+                (icons::HOURGLASS_HIGH, t.p.text_tertiary)
+            } else {
+                (icons::CHECK, t.p.success)
+            };
+            kit::paint_icon(
+                ui.painter(),
+                pos2(response.rect.right() + 11.0, response.rect.center().y),
+                icon,
+                14.0,
+                color,
+            );
+            if response.on_hover_text(&label).clicked() {
+                open = !open;
+                ui.data_mut(|data| data.insert_temp(id, open));
+            }
+            if open {
                 for call in calls {
-                    tool_row(ui, call);
+                    tool_row(ui, scope, call);
                 }
-            });
+            }
         });
 }
 
@@ -78,11 +100,12 @@ pub(super) fn disclosure(ui: &mut Ui, label: &str, open: bool, size: Vec2) -> Re
         12.0,
         t.p.text_tertiary,
     );
-    let g = kit::galley(
+    let g = elided(
         ui,
         label,
         ty::SMALL.weight(Weight::Medium),
         t.p.text_secondary,
+        size.x - 24.0,
     );
     ui.painter()
         .galley(pos2(rect.left() + 20.0, cy - g.size().y / 2.0), g, t.p.text);
@@ -90,18 +113,26 @@ pub(super) fn disclosure(ui: &mut Ui, label: &str, open: bool, size: Vec2) -> Re
 }
 
 /// One tool call; a click shows its input and result below it.
-pub(super) fn tool_row(ui: &mut Ui, call: &ToolCall) -> Response {
-    let mut state =
-        CollapsingState::load_with_default_open(ui.ctx(), Id::new(("chat_tool", &call.id)), false);
+pub(super) fn tool_row(ui: &mut Ui, scope: Id, call: &ToolCall) -> Response {
+    let id = scope.with(("chat_tool", &call.id));
+    let mut open = expanded(ui, id);
     let (rect, response) =
         ui.allocate_exact_size(vec2(ui.available_width(), ROW_HEIGHT), Sense::click());
     let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
     if response.clicked() {
-        state.toggle(ui);
+        open = !open;
+        ui.data_mut(|data| data.insert_temp(id, open));
     }
     paint_row(ui, rect, call, response.hovered());
-    state.show_body_unindented(ui, |ui| details(ui, call));
+    if open {
+        ui.push_id(id, |ui| details(ui, call));
+    }
     response
+}
+
+/// Temporary memory deliberately ignores egui's persisted collapsing-header state.
+fn expanded(ui: &Ui, id: Id) -> bool {
+    ui.data(|data| data.get_temp::<bool>(id).unwrap_or(false))
 }
 
 fn paint_row(ui: &mut Ui, rect: Rect, call: &ToolCall, hovered: bool) {
@@ -147,7 +178,9 @@ fn paint_row(ui: &mut Ui, rect: Rect, call: &ToolCall, hovered: bool) {
     let name = elided(ui, &title.name, ty::LABEL, t.p.text, max);
     let name_w = name.size().x;
     painter.galley(pos2(x, cy - name.size().y / 2.0), name, t.p.text);
-    if let Some(summary) = title.summary {
+    if let Some(summary) = title.summary
+        && right - space::MD > x + name_w + space::MD
+    {
         let x = x + name_w + space::MD;
         let (font, color) = if title.prose {
             (ty::SMALL, t.p.text_secondary)
@@ -294,13 +327,43 @@ fn title(call: &ToolCall) -> Title {
     }
     Title {
         name: short_tool_name(&call.name),
-        summary: call
-            .input
-            .as_ref()
-            .map(crate::claude::transcript::tool_summary)
-            .filter(|s| !s.is_empty()),
+        summary: summary(call),
         prose: false,
     }
+}
+
+/// Prefer the human subject over a tool's implementation details or long prompt.
+fn summary(call: &ToolCall) -> Option<String> {
+    let input = call.input.as_ref()?;
+    let summary = match bare_name(&call.name) {
+        "spawn_session" | "spawn_agent" | "Task" | "Agent" => ["name", "task_name", "description"]
+            .iter()
+            .find_map(|key| input[*key].as_str())
+            .map(str::to_owned),
+        "Read" | "Write" | "Edit" | "MultiEdit" => ["file_path", "path"]
+            .iter()
+            .find_map(|key| input[*key].as_str())
+            .and_then(|path| std::path::Path::new(path).file_name())
+            .map(|name| name.to_string_lossy().into_owned()),
+        "Grep" => call
+            .result
+            .as_ref()
+            .filter(|r| !r.is_error)
+            .and_then(|r| serde_json::from_str::<Value>(&r.text).ok())
+            .and_then(|v| {
+                v["numMatches"]
+                    .as_u64()
+                    .or_else(|| v["num_matches"].as_u64())
+            })
+            .map(|count| format!("{count} matches")),
+        "TodoWrite" | "update_plan" => input["todos"]
+            .as_array()
+            .or_else(|| input["plan"].as_array())
+            .map(|items| format!("{} steps", items.len())),
+        _ => None,
+    }
+    .unwrap_or_else(|| crate::claude::transcript::tool_summary(input));
+    (!summary.is_empty()).then_some(summary)
 }
 
 /// Reports and notifications read as a receipt; only a completed call claims success.
@@ -345,3 +408,6 @@ fn receipt(call: &ToolCall) -> Option<(String, String)> {
     );
     Some((crate::user::fill(label), summary))
 }
+
+#[cfg(test)]
+mod tests;

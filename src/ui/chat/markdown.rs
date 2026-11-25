@@ -858,6 +858,11 @@ fn span_ui(ui: &mut Ui, span: &Span, text: Text, marks: Marks, clicked: &mut Opt
         ui.add_space(space * leading as f32);
     }
     let s = s.trim_start_matches(' ');
+    // A space between styled spans is already allocated above. An empty Label's
+    // galley starts at x=0, which rewinds egui's wrapping cursor over the prior text.
+    if s.is_empty() {
+        return;
+    }
     let mut rich = RichText::new(s)
         .font(font.clone())
         .line_height(Some(line_height(text.size)));
@@ -1190,3 +1195,6 @@ mod tests {
         assert!(right <= 301.0, "content expanded to {right}");
     }
 }
+
+#[cfg(test)]
+mod layout_tests;

@@ -168,10 +168,13 @@ chat. See [Reporting to the user](#reporting-to-the-user). The caller
 and the PR URL, with no separate `notify`. A done report for a PR already in the review queue
 folds into Stronghold's “PR ready for review” notification, so the user gets one alert.
 
-Chat shows reports and notifications as collapsed, one-line tool rows (for example,
-“Reported to Karl: Research is done”). Click to inspect the input and response; errors use
-an error marker without expanding raw output. Questions and plan approvals keep their
-conversation presentation.
+Chat shows tools as collapsed, one-line rows with a short subject and outcome marker.
+Consecutive tools start folded into an “N tool calls” group; failed and running calls are
+marked even when the group is closed. Click the group to see its rows, then a row to inspect
+its input and response. Expansion lasts only in the current session, never across app restarts.
+Reports and notifications keep their readable receipt labels (for example, “Reported to Karl”).
+Internal task updates use these same rows; thinking content is omitted. Questions and plan
+approvals keep their conversation presentation, and user and assistant prose starts fully visible.
 
 Common write tools return a short text receipt and compact structured data:
 

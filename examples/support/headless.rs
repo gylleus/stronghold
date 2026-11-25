@@ -119,6 +119,11 @@ impl<'a> Capture<'a> {
         self
     }
 
+    /// Resize the offscreen target while preserving egui and renderer state.
+    pub fn resize(&mut self, size: [u32; 2]) {
+        self.size = size;
+    }
+
     pub fn frame(&mut self, input: egui::RawInput, draw: impl FnMut(&mut egui::Ui)) {
         self.frame_finding(input, draw, None);
     }
