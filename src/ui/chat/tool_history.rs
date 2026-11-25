@@ -13,7 +13,6 @@ pub(super) fn is_message(call: &ToolCall) -> bool {
             input["questions"].is_array()
         }
         "ExitPlanMode" | "ask_user" => true,
-        "TodoWrite" | "update_plan" => input["todos"].is_array() || input["plan"].is_array(),
         _ => false,
     }
 }
@@ -88,24 +87,6 @@ pub(super) fn text(call: &ToolCall) -> Option<String> {
                     }
                 }
             }
-        }
-        "TodoWrite" | "update_plan" => {
-            out.push_str("**Tasks**\n\n");
-            for item in input["todos"]
-                .as_array()
-                .or_else(|| input["plan"].as_array())?
-            {
-                let label = item["content"]
-                    .as_str()
-                    .or_else(|| item["step"].as_str())
-                    .unwrap_or("");
-                let status = item["status"].as_str().unwrap_or("pending");
-                out.push_str(&format!(
-                    "- {} {label} · {status}\n",
-                    if status == "completed" { "☑" } else { "☐" }
-                ));
-            }
-            return Some(out);
         }
         _ => return None,
     }
@@ -202,6 +183,23 @@ mod tests {
     use super::*;
     use crate::chat::transcript::ToolOutcome;
     use serde_json::json;
+
+    #[test]
+    fn internal_task_updates_use_the_same_collapsed_tool_rows() {
+        for name in ["TodoWrite", "functions.update_plan"] {
+            let call = ToolCall {
+                id: "tasks".into(),
+                name: name.into(),
+                input: Some(
+                    json!({"todos":[{"content":"Inspect","status":"pending"}], "plan":[{"step":"Inspect","status":"pending"}]}),
+                ),
+                result: None,
+                auto: false,
+            };
+            assert!(!is_message(&call));
+            assert!(text(&call).is_none());
+        }
+    }
 
     #[test]
     fn rejected_plans_and_questions_show_feedback_but_tool_failures_stay_errors() {

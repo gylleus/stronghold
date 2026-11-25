@@ -15,7 +15,7 @@ use crate::ui::kit::{self, Face, Kind};
 use crate::ui::message_list::MessageList;
 use crate::ui::tokens::{self, Tone, Weight, radius, space, ty};
 
-/// User messages longer than this many lines show collapsed, with "Show more".
+/// User messages longer than this many lines offer an optional "Show less".
 const COLLAPSED_LINES: usize = 12;
 /// …or longer than this many characters.
 const COLLAPSED_CHARS: usize = 1200;
@@ -327,7 +327,7 @@ fn conversation(
     actions: &mut Vec<ChatAction>,
 ) -> Option<NodeId> {
     let t = tokens::of(ui);
-    ui.scope(|ui| {
+    ui.push_id((&id_salt, &transcript.session_id), |ui| {
         let body = ty::BODY.resolve(ui.ctx());
         ui.style_mut().text_styles.insert(TextStyle::Body, body);
         ui.visuals_mut().widgets.noninteractive.fg_stroke.color = t.p.text;
@@ -367,7 +367,7 @@ fn conversation(
             estimate_row(&rows[i], width, &metrics) + if starts[i] { SPEAKER_LINE } else { 0.0 }
         };
         let mut clicked = None;
-        list.show(ui, id_salt, rows.len(), &estimate, &mut |ui, i| {
+        list.show(ui, &id_salt, rows.len(), &estimate, &mut |ui, i| {
             let row = &rows[i];
             // Times show where a turn begins and on rows outside turns.
             let when = (starts[i] || !row.in_turn())
@@ -387,9 +387,9 @@ fn conversation(
                         Row::Item(_, item) => item_ui(ui, item, None, cx, actions),
                         Row::Tools(calls, _) => {
                             if let [call] = calls.as_slice() {
-                                tools::tool_row(ui, call);
+                                tools::tool_row(ui, id, call);
                             } else {
-                                tools::tool_group(ui, calls);
+                                tools::tool_group(ui, id, calls);
                             }
                             None
                         }
@@ -565,15 +565,7 @@ fn estimate_row(row: &Row, width: f32, m: &TextMetrics) -> f32 {
 fn estimate_height(item: &ChatItem, width: f32, m: &TextMetrics) -> f32 {
     match item {
         ChatItem::User(text) | ChatItem::VoiceUser(text) => {
-            let shown: String = if is_long(text) {
-                text.lines()
-                    .take(COLLAPSED_LINES)
-                    .collect::<Vec<_>>()
-                    .join("\n")
-            } else {
-                text.clone()
-            };
-            m.text_height(&shown, width * 0.82 - 28.0) + 20.0
+            m.text_height(text, width * 0.82 - 28.0) + 20.0
         }
         ChatItem::Inbox(message) => m.text_height(&message.message, width) + m.row * 3.0,
         ChatItem::Assistant { text, .. } => {
@@ -747,7 +739,7 @@ pub fn voice_bubble_text(text: &str) -> String {
     format!("{} {text}", icons::MIC)
 }
 
-/// Whether a user message is long enough to show collapsed.
+/// Whether a user message is long enough to offer a collapse toggle.
 fn is_long(text: &str) -> bool {
     text.len() > COLLAPSED_CHARS || text.lines().count() > COLLAPSED_LINES
 }
@@ -775,7 +767,7 @@ fn user_bubble(ui: &mut Ui, text: &str, when: Option<String>) {
     let t = tokens::of(ui);
     let long = is_long(text);
     let id = ui.id().with("expanded");
-    let mut expanded = long && ui.data(|d| d.get_temp::<bool>(id).unwrap_or(false));
+    let mut expanded = long && ui.data(|d| d.get_temp::<bool>(id).unwrap_or(true));
     ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
         let max = (ui.available_width() * 0.82).max(120.0);
         let frame = egui::Frame::new()
@@ -857,6 +849,22 @@ mod tests {
             id: NodeId(id.into()),
             name: id.into(),
         }
+    }
+
+    #[test]
+    fn long_user_prose_is_visible_by_default() {
+        let message = format!(
+            "{}Last line stays visible.",
+            "A line of Karl's prose.\n".repeat(20)
+        );
+        let ctx = egui::Context::default();
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            user_bubble(ui, &message, None)
+        });
+        out.textures_delta.clear();
+        let text = crate::ui::test_util::texts(&out).join("\n");
+        assert!(text.contains("Last line stays visible."));
+        assert!(text.contains("Show less"));
     }
 
     #[test]
@@ -1423,7 +1431,7 @@ mod tests {
                             ..Default::default()
                         },
                         |ui| {
-                            header = tools::tool_row(ui, &call).rect;
+                            header = tools::tool_row(ui, egui::Id::new("test"), &call).rect;
                         },
                     );
                     output.textures_delta.clear();
@@ -1642,7 +1650,7 @@ mod tests {
     }
 
     #[test]
-    fn a_tool_group_folds_from_its_header() {
+    fn tool_groups_start_folded_and_toggle_from_the_header() {
         let mut t = Transcript::default();
         t.push_user("Status?");
         for (id, name) in [("a", "Read"), ("b", "Bash")] {
@@ -1685,9 +1693,10 @@ mod tests {
             output
         };
         frame(vec![]);
-        let open = frame(vec![]);
-        assert!(crate::ui::test_util::text_center(&open, "Bash").is_some());
-        let at = crate::ui::test_util::text_center(&open, "2 tool calls").expect("group header");
+        let folded = frame(vec![]);
+        assert!(crate::ui::test_util::text_center(&folded, "Bash").is_none());
+        let at = crate::ui::test_util::text_center(&folded, "2 tool calls · 2 running")
+            .expect("group header");
         frame(vec![egui::Event::PointerMoved(at)]);
         for pressed in [true, false] {
             frame(vec![egui::Event::PointerButton {
@@ -1697,9 +1706,18 @@ mod tests {
                 modifiers: Default::default(),
             }]);
         }
-        let folded = frame(vec![]);
-        assert!(crate::ui::test_util::text_center(&folded, "2 tool calls").is_some());
-        assert!(crate::ui::test_util::text_center(&folded, "Bash").is_none());
+        let open = frame(vec![]);
+        assert!(crate::ui::test_util::text_center(&open, "2 tool calls · 2 running").is_some());
+        assert!(crate::ui::test_util::text_center(&open, "Bash").is_some());
+        for pressed in [true, false] {
+            frame(vec![egui::Event::PointerButton {
+                pos: at,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: Default::default(),
+            }]);
+        }
+        assert!(crate::ui::test_util::text_center(&frame(vec![]), "Bash").is_none());
     }
 
     #[test]
