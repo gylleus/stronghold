@@ -492,6 +492,24 @@ pub fn definitions() -> Vec<Value> {
             DASHBOARD,
         ),
         tool(
+            "open_line",
+            "Open a voice call with a dwarf",
+            "King only. Puts {user} through to a dwarf on a 1:1 voice call: from then on \
+             {user}'s talk hotkey speaks straight into that dwarf's session and its replies are \
+             read aloud in its own voice, until {user} hangs up (\"that's all\", \"back to the \
+             King\"). Use it when {user} asks to talk to, or be put through to, a dwarf: find the \
+             dwarf first, say in your <say> line who it is and where it stands, then call this. \
+             Only live Claude or Codex dwarves can take a call.",
+            object(
+                json!({
+                    "id": id_prop(),
+                    "note": { "type": "string", "description": "Optional: one line on why, for the log." },
+                }),
+                &["id"],
+            ),
+            DASHBOARD,
+        ),
+        tool(
             "set_filter",
             "Set dashboard filter",
             "Changes which nodes the dashboard shows. Omitted fields stay as they are; \
@@ -616,6 +634,7 @@ pub fn call(
         "whip_agents" => whip_agents(control, &p),
         "spawn_session" => spawn_session(control, args),
         "focus_agent" => focus_agent(control, &p),
+        "open_line" => open_line(control, origin, &p),
         "set_filter" => set_filter(control, args),
         "open_whip_settings" => simple(
             control,
@@ -2053,6 +2072,30 @@ fn focus_agent(control: &mut dyn Control, p: &Params) -> ToolResult {
         );
     }
     Ok(ToolOutput::ok(text, result))
+}
+
+fn open_line(control: &mut dyn Control, origin: &Origin, p: &Params) -> ToolResult {
+    if std::env::var_os(crate::chat::config::KING_ENV).is_none() {
+        return Err(Error::Args(
+            "open_line is only for the King's chat; ask Karl to open a call from Stronghold".into(),
+        ));
+    }
+    let id = p.required_str("id")?;
+    let note = p.str("note")?;
+    let result = control.call(
+        "open_line",
+        json!({ "id": id, "note": note, "origin": origin, "king": true }),
+    )?;
+    let name = result
+        .get("connected")
+        .and_then(Value::as_str)
+        .unwrap_or(id);
+    Ok(ToolOutput::ok(
+        crate::user::fill(&format!(
+            "{{user}} is on the line with {name}. Their next words go to {name}, not you, until they hang up."
+        )),
+        result,
+    ))
 }
 
 fn set_filter(control: &mut dyn Control, args: &Value) -> ToolResult {

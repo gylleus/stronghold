@@ -376,6 +376,36 @@ impl StrongholdApp {
                     }
                     json!({ "selected": id, "hidden_by_filter": hidden })
                 }),
+            ControlCommand::OpenLine {
+                agent,
+                note,
+                origin,
+                king,
+            } => {
+                // Only the King's chat: its MCP server says so, and it has no Orca terminal.
+                if !king || origin.terminal_handle.is_some() || origin.pane_key.is_some() {
+                    Err(ControlError::new(
+                        ErrorCode::Refused,
+                        "only the King can open a voice call",
+                    ))
+                } else {
+                    self.control_node(&agent)
+                        .map(|node| node.id.clone())
+                        .and_then(|id| {
+                            self.open_call(&id)
+                                .map(|name| {
+                                    log::info!(
+                                        "call: the King put the user through to {name}{}",
+                                        note.as_deref()
+                                            .map(|n| format!(" ({n})"))
+                                            .unwrap_or_default()
+                                    );
+                                    json!({ "connected": name, "id": id })
+                                })
+                                .map_err(|e| ControlError::new(ErrorCode::Refused, e))
+                        })
+                }
+            }
             ControlCommand::Filter(change) => {
                 change.apply(&mut self.filter);
                 if let Some(snapshot) = &self.snapshot {

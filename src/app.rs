@@ -6,6 +6,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use eframe::egui;
 
 mod attention;
+mod call;
 mod chat;
 mod chronicle;
 mod control;
@@ -683,6 +684,9 @@ impl StrongholdApp {
         }
         if response.close_session {
             self.request_close(vec![id.clone()]);
+        }
+        if response.call {
+            self.connect(&id, None);
         }
         if response.whip {
             self.request_whip(vec![id]);

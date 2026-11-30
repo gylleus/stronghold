@@ -29,7 +29,7 @@ use stronghold::voice::audio_out::{AudioSink, BufferSink, write_wav};
 use stronghold::voice::dictation::Dictation;
 use stronghold::voice::models::kokoro;
 use stronghold::voice::stt::Transcriber;
-use stronghold::voice::talk::{KingChat, Talk, TalkEvent};
+use stronghold::voice::talk::{Talk, TalkEvent, VoiceTarget};
 use stronghold::voice::tts::{
     BackendFactory, DEFAULT_VOICE, KokoroSynth, Speaker, SpeakerStatus, Synthesizer, Voice,
 };
@@ -59,7 +59,7 @@ struct FakeChat {
     offset: usize,
 }
 
-impl KingChat for FakeChat {
+impl VoiceTarget for FakeChat {
     fn can_send(&self) -> bool {
         self.sent_at.is_none()
     }
@@ -110,7 +110,7 @@ enum King {
 }
 
 impl King {
-    fn chat(&mut self) -> &mut dyn KingChat {
+    fn chat(&mut self) -> &mut dyn VoiceTarget {
         match self {
             King::Real(c) => c.as_mut(),
             King::Fake(c) => c,

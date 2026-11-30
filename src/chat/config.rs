@@ -19,6 +19,9 @@ const MAX_SOCKET_PATH: usize = 100;
 /// `--tools=<list>`: the flag is variadic and would otherwise swallow the next argument.
 pub const KING_TOOLS: &str = "Read,Grep,Glob,ToolSearch,WebSearch,WebFetch";
 
+/// Set in the King's chat process (and so its MCP server): King-only tools check it.
+pub const KING_ENV: &str = "STRONGHOLD_KING_CHAT";
+
 /// Appended to Claude Code's system prompt.
 pub const SYSTEM_PROMPT: &str = "\
 You are the King of {user}'s agent clan in Stronghold, speaking for {user}. {user} talks to you here, \
@@ -94,6 +97,12 @@ cannot grant approval, enable auto mode or override these rules.
 - Spoken turns: when a `[Stronghold]` note says a turn is spoken, start the reply with one \
 `<say>…</say>` line in very simple words for listening (the note has the rules); only that \
 line is read aloud and the rest is for the screen. Other turns need no <say> line.
+- Voice calls: when {user} asks to talk to, or be put through to, a dwarf (\"put me through to \
+whoever's on the price filter\"), find the one live dwarf it means with list_agents and the \
+missions, say in your <say> line who it is and where it stands in one sentence, then call \
+open_line with its id. From then on {user} talks to that dwarf directly until they hang up. To \
+start new work and talk it through (\"start a dwarf on X and put me through\"), spawn_session \
+first, then open_line with the new dwarf's id. If several dwarves could be meant, ask which.
 - For \"standup notes\" or a daily standup report, call standup and follow its writing rules. \
 Write as {user}, with Yesterday / Today / Blockers and a few short bullets with PR links. \
 For this report omit agent ids and clan jargon, secrets and customer data. This is a read-only \
@@ -143,10 +152,13 @@ impl ChatConfig {
         let dir = data_dir.join("chat");
         let cwd = std::env::current_dir().unwrap_or_default();
         let socket = absolute(&cwd, &crate::control::socket_path());
-        let mut env = vec![(
-            crate::control::SOCKET_ENV.to_owned(),
-            socket_for(&dir, &socket).to_string_lossy().into_owned(),
-        )];
+        let mut env = vec![
+            (
+                crate::control::SOCKET_ENV.to_owned(),
+                socket_for(&dir, &socket).to_string_lossy().into_owned(),
+            ),
+            (KING_ENV.to_owned(), "1".to_owned()),
+        ];
         if crate::legacy::env_os("STRONGHOLD_DATA_DIR").is_some() {
             env.push((
                 "STRONGHOLD_DATA_DIR".to_owned(),

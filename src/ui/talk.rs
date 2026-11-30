@@ -1,6 +1,8 @@
 //! Talk-to-the-King UI: the pill inside the window (with buttons) and the small always-on-top
 //! overlay window shown while Stronghold is in the background ("● Listening…" with a level
 //! meter, then transcribing, thinking and speaking). The overlay never takes focus or clicks.
+//! During a voice call with a dwarf both show the call instead ("📞 Sir Quill is working…"),
+//! and the pill has a hang-up button.
 
 use std::time::Duration;
 
@@ -8,6 +10,7 @@ use eframe::egui::{self, Color32, RichText};
 
 use super::dictation::level_meter;
 use super::settings::voice::{speech_download_label, voice_download_label};
+use crate::voice::call::CallPhase;
 use crate::voice::talk::TalkPhase;
 
 /// Size of the overlay window, in points.
@@ -44,12 +47,32 @@ pub struct TalkView<'a> {
     /// The talk hotkey's label, e.g. `⌘⇧E`.
     pub hotkey: &'a str,
     pub notice: Option<TalkNotice<'a>>,
+    /// The open voice call, if any.
+    pub call: Option<CallView<'a>>,
+}
+
+/// The open call as the pill shows it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CallView<'a> {
+    /// The dwarf's name.
+    pub name: &'a str,
+    pub phase: CallPhase,
 }
 
 impl TalkView<'_> {
     /// Whether there is anything to show.
     pub fn visible(&self) -> bool {
-        self.phase != TalkPhase::Idle || self.notice.is_some()
+        self.phase != TalkPhase::Idle || self.notice.is_some() || self.call.is_some()
+    }
+
+    /// The call's state is shown (the talk machine is not recording or transcribing).
+    fn call_shown(&self) -> Option<CallView<'_>> {
+        self.call.filter(|_| {
+            !matches!(
+                self.phase,
+                TalkPhase::Listening { .. } | TalkPhase::Transcribing
+            )
+        })
     }
 }
 
@@ -63,10 +86,27 @@ pub enum TalkAction {
     DownloadSpeechModel,
     DownloadVoice,
     Dismiss,
+    /// End the voice call.
+    HangUp,
+}
+
+fn call_status(call: CallView<'_>) -> String {
+    let name = call.name;
+    match call.phase {
+        CallPhase::Ready => format!("On the line with {name}"),
+        CallPhase::Sending => format!("Telling {name}…"),
+        CallPhase::Working => format!("{name} is working…"),
+        CallPhase::Narrating => format!("{name} is about to answer…"),
+        CallPhase::Speaking => format!("{name} is speaking"),
+        CallPhase::NeedsOk => format!("{name} needs your OK on screen"),
+    }
 }
 
 /// The main line of text for `view`, as both the pill and the overlay say it.
 pub fn status_text(view: &TalkView<'_>) -> String {
+    if let Some(call) = view.call_shown() {
+        return call_status(call);
+    }
     match view.phase {
         TalkPhase::Listening { .. } => "Listening…".into(),
         TalkPhase::Transcribing => "Transcribing…".into(),
@@ -99,6 +139,13 @@ pub fn status_text(view: &TalkView<'_>) -> String {
 /// The hint after the status, e.g. how to send or stop.
 pub fn hint_text(view: &TalkView<'_>) -> Option<String> {
     let key = view.hotkey;
+    if let Some(call) = view.call_shown() {
+        return match call.phase {
+            CallPhase::Ready => Some(format!("hold {key} to talk · \"that's all\" hangs up")),
+            CallPhase::Speaking => Some(format!("{key} or Esc stops")),
+            _ => None,
+        };
+    }
     match view.phase {
         TalkPhase::Listening { latched: false } => Some(format!("release {key} to send")),
         TalkPhase::Listening { latched: true } => Some(format!("{key} sends · Esc cancels")),
@@ -113,6 +160,24 @@ fn red() -> Color32 {
 
 /// The leading mark and status line, shared by pill and overlay.
 fn status_line(ui: &mut egui::Ui, view: &TalkView<'_>) {
+    if let Some(call) = view.call_shown() {
+        match call.phase {
+            CallPhase::Ready => {
+                ui.label("📞");
+            }
+            CallPhase::Sending | CallPhase::Working | CallPhase::Narrating => {
+                ui.spinner();
+            }
+            CallPhase::Speaking => {
+                ui.label("🔊");
+            }
+            CallPhase::NeedsOk => {
+                ui.label(RichText::new("⚠").color(red()));
+            }
+        }
+        ui.label(RichText::new(status_text(view)).strong());
+        return;
+    }
     match view.phase {
         TalkPhase::Listening { .. } => {
             ui.label(RichText::new("●").color(red()));
@@ -153,10 +218,27 @@ pub fn pill_contents(ui: &mut egui::Ui, view: &TalkView<'_>) -> Option<TalkActio
             action = Some(a);
         }
     };
-    ui.label(RichText::new("King").small().weak());
+    let who = match view.call {
+        Some(call) => format!("📞 {}", call.name),
+        None => "King".into(),
+    };
+    ui.label(RichText::new(who).small().weak());
     status_line(ui, view);
     if let Some(hint) = hint_text(view) {
         ui.weak(hint);
+    }
+    if view.call.is_some() {
+        if view
+            .call_shown()
+            .is_some_and(|c| c.phase == CallPhase::Speaking)
+        {
+            button(ui, "⏹ Stop", TalkAction::StopSpeaking);
+        }
+        if matches!(view.phase, TalkPhase::Listening { latched: true }) {
+            button(ui, "Send", TalkAction::Send);
+        }
+        button(ui, "✕ Hang up", TalkAction::HangUp);
+        return action;
     }
     match (view.phase, &view.notice) {
         (TalkPhase::Listening { latched: true }, _) => {
@@ -278,6 +360,7 @@ mod tests {
             elapsed: Duration::from_secs(3),
             hotkey: "⌘⇧E",
             notice,
+            call: None,
         }
     }
 
@@ -345,6 +428,35 @@ mod tests {
         let v = view(TalkPhase::Listening { latched: true }, None);
         let action = click_label("Send", |ui| pill(ui.ctx(), &v));
         assert_eq!(action, Some(TalkAction::Send));
+    }
+
+    #[test]
+    fn calls_show_the_dwarf_and_hang_up() {
+        let mut v = view(TalkPhase::Idle, None);
+        v.call = Some(CallView {
+            name: "Sir Quill",
+            phase: CallPhase::Working,
+        });
+        assert!(v.visible());
+        assert_eq!(status_text(&v), "Sir Quill is working…");
+        let (_, out) = render(|ctx| overlay(ctx, &v));
+        assert!(text_center(&out, "Sir Quill is working…").is_some());
+        let action = click_label("✕ Hang up", |ui| pill(ui.ctx(), &v));
+        assert_eq!(action, Some(TalkAction::HangUp));
+
+        // Recording and transcribing show over the call.
+        v.phase = TalkPhase::Listening { latched: false };
+        assert_eq!(status_text(&v), "Listening…");
+        v.phase = TalkPhase::Idle;
+        v.call = Some(CallView {
+            name: "Sir Quill",
+            phase: CallPhase::Ready,
+        });
+        assert_eq!(status_text(&v), "On the line with Sir Quill");
+        assert_eq!(
+            hint_text(&v).as_deref(),
+            Some("hold ⌘⇧E to talk · \"that's all\" hangs up")
+        );
     }
 
     #[test]

@@ -78,6 +78,7 @@ pub const ACTION_METHODS: &[&str] = &[
     "whip_settings",
     "select",
     "focus",
+    "open_line",
     "filter",
     "open_whip_settings",
     "close",
