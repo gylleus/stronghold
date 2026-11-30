@@ -17,7 +17,7 @@ use self::narrator::{Narrate, NarratorEvent};
 use self::phrases::Intent;
 use self::turns::TurnEvent;
 use super::tts::{SentenceStream, Voice, speakable_sentences};
-use crate::model::NodeId;
+use crate::model::{Node, NodeId, NodeKind};
 
 /// A narration with no words after this long is replaced by the reply's first sentences.
 pub const FALLBACK_AFTER: Duration = Duration::from_secs(5);
@@ -102,6 +102,7 @@ pub struct Call<N> {
     narration: Option<Narration>,
     needs_ok: bool,
     last_activity: Instant,
+    opened: Instant,
 }
 
 impl<N: Narrate> Call<N> {
@@ -116,7 +117,13 @@ impl<N: Narrate> Call<N> {
             narration: None,
             needs_ok: false,
             last_activity: now,
+            opened: now,
         }
+    }
+
+    /// When the call opened.
+    pub fn opened(&self) -> Instant {
+        self.opened
     }
 
     /// The user said `text` on the call.
@@ -284,6 +291,17 @@ fn fallback(n: Narration, out: &mut Vec<Step>) {
             .take(FALLBACK_SENTENCES)
             .map(Step::Speak),
     );
+}
+
+/// Whether the user can call `node`: a live Claude or Codex dwarf with a terminal.
+pub fn callable(node: &Node) -> bool {
+    matches!(
+        node.kind,
+        NodeKind::Coordinator | NodeKind::Attendant | NodeKind::Worker | NodeKind::Terminal
+    ) && node.live
+        && node.released_at_ms.is_none()
+        && node.terminal_handle.is_some()
+        && node.agent.is_some()
 }
 
 /// The voice a dwarf speaks with: an English voice picked by a stable hash of its name, never

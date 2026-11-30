@@ -52,6 +52,7 @@ pub const READ_ONLY_TOOLS: &[&str] = &[
     "attendant_brief",
     "kickoff",
     "focus_agent",
+    "open_line",
     "set_filter",
     "open_whip_settings",
     "graveyard",

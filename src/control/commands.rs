@@ -124,6 +124,14 @@ pub enum ControlCommand {
         agent: String,
         raise: bool,
     },
+    /// The King puts the user through to `agent` on a voice call.
+    OpenLine {
+        agent: String,
+        note: Option<String>,
+        origin: crate::review::mark::Origin,
+        /// The caller's MCP server runs in the King's chat.
+        king: bool,
+    },
     Filter(FilterChange),
     OpenWhipSettings,
     /// Close (kill) the agents' sessions: worker-stop for active dispatches, then
@@ -308,6 +316,14 @@ impl ControlCommand {
                 Ok(Self::Focus {
                     agent: agent()?,
                     raise: p.bool("raise")?.unwrap_or(false),
+                })
+            })(),
+            "open_line" => (|| {
+                Ok(Self::OpenLine {
+                    agent: agent()?,
+                    note: p.str("note")?.map(str::to_owned),
+                    origin: crate::finish::origin_of(params)?,
+                    king: p.bool("king")?.unwrap_or(false),
                 })
             })(),
             "filter" => parse_filter(&p).map(Self::Filter),

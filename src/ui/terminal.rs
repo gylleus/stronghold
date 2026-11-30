@@ -39,6 +39,8 @@ pub struct TerminalPanelResponse {
     pub close_session: bool,
     /// "Whip" was clicked: nudge the node now.
     pub whip: bool,
+    /// "📞 Talk" was clicked: open a voice call with the node.
+    pub call: bool,
     /// Actions to run; the caller submits each and reports the id via
     /// [`InputPanelState::submitted`].
     pub requests: Vec<ActionRequest>,
@@ -419,14 +421,27 @@ pub fn details_panel(
             });
         });
     });
-    if node.kind != NodeKind::Subagent
-        && ui
-            .button(egui::RichText::new("Close…").color(ui.visuals().error_fg_color))
-            .on_hover_text("Kill this session in Orca (asks first) — x")
-            .clicked()
-    {
-        response.close_session = true;
-    }
+    ui.horizontal(|ui| {
+        if node.kind != NodeKind::Subagent
+            && ui
+                .button(egui::RichText::new("Close…").color(ui.visuals().error_fg_color))
+                .on_hover_text("Kill this session in Orca (asks first) — x")
+                .clicked()
+        {
+            response.close_session = true;
+        }
+        if crate::voice::call::callable(node)
+            && ui
+                .button("📞 Talk")
+                .on_hover_text(
+                    "Voice call: the talk hotkey speaks to this dwarf, and its replies are read \
+                     aloud in its own voice until you hang up",
+                )
+                .clicked()
+        {
+            response.call = true;
+        }
+    });
     ui.add_space(4.0);
     if !earlier_attempts.is_empty() {
         ui.menu_button(

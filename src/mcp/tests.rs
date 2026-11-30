@@ -446,6 +446,7 @@ fn tools_list_has_every_tool_with_schemas_and_annotations() {
         "whip_agents",
         "spawn_session",
         "focus_agent",
+        "open_line",
         "set_filter",
         "open_whip_settings",
         "alerts",
@@ -927,6 +928,18 @@ fn control_errors_map_to_readable_tool_errors() {
     let mut server = McpServer::new(control);
     let r = call(&mut server, "focus_agent", json!({"id": "x"}));
     assert_eq!(text(&r), "Couldn't talk to Stronghold: broken pipe");
+}
+
+#[test]
+fn open_line_is_refused_outside_the_kings_chat() {
+    // Tests never run inside the King's chat, so the marker is absent.
+    assert!(std::env::var_os(crate::chat::config::KING_ENV).is_none());
+    let control = FakeControl::default().reply("open_line", Ok(json!({"connected": "Sir Quill"})));
+    let mut server = McpServer::new(control);
+    let r = call(&mut server, "open_line", json!({"id": "term:t1"}));
+    assert!(is_error(&r));
+    assert!(text(&r).contains("only for the King"), "{}", text(&r));
+    assert!(server.control().calls.is_empty(), "nothing reached the app");
 }
 
 // ---------------------------------------------------------------------------

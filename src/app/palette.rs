@@ -32,6 +32,10 @@ impl StrongholdApp {
             chat_ready: self.chat_ready(),
             talk_hotkey: self.talk_hotkey_label(),
             speaking: self.is_speaking(),
+            selected_callable: current
+                .and_then(|id| self.snapshot.as_ref()?.node(id))
+                .is_some_and(super::call::callable),
+            on_call: self.talk.call.is_open(),
             speak_replies: self.speak_replies(),
             can_back: self.history.can_back(current),
             can_forward: self.history.can_forward(),
@@ -54,6 +58,12 @@ impl StrongholdApp {
             Dispatch::OpenLinear => self.open_linear(None),
             Dispatch::Dictate => self.start_dictation(),
             Dispatch::TalkToKing => self.start_talk(),
+            Dispatch::CallSelected => {
+                if let Some(id) = self.selected.clone() {
+                    self.connect(&id, None);
+                }
+            }
+            Dispatch::HangUp => self.hang_up(None),
             Dispatch::StopSpeaking => self.stop_speaking(),
             Dispatch::ToggleSpeakReplies => self.toggle_speak_replies(),
             Dispatch::StatusReport => self.status_report(),

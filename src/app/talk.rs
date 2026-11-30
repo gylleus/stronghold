@@ -1,6 +1,8 @@
 //! The app side of talking to the King: the global hold-to-talk hotkey, sending transcripts
 //! to his chat as voice messages, speaking his replies, the pill and the background overlay,
 //! and the two speech models (downloaded only when the user clicks, prepared at start once there).
+//! While a voice call with a dwarf is open ([`super::call`]), the hotkey's transcripts go to
+//! that dwarf instead.
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -11,12 +13,12 @@ use super::{StrongholdApp, repaint_once};
 use crate::hotkey::{Hotkey, TalkKey};
 use crate::ui::settings::voice::TEST_SENTENCE;
 use crate::ui::settings::{ModelStatus, VoiceModel, VoiceStatus};
-use crate::ui::talk::{self as ui_talk, TalkAction, TalkNotice, TalkView};
+use crate::ui::talk::{self as ui_talk, CallView, TalkAction, TalkNotice, TalkView};
 use crate::voice::dictation::DictationError;
 use crate::voice::models::{self, Download, DownloadStatus, kokoro};
 use crate::voice::settings::VoiceSettings;
 use crate::voice::talk::{Talk, TalkEvent, TalkPhase};
-use crate::voice::tts::{DEFAULT_VOICE, Speaker, SpeakerConfig, SpeakerStatus};
+use crate::voice::tts::{DEFAULT_VOICE, Speaker, SpeakerConfig, SpeakerStatus, Voice};
 
 /// How long an info or error notice stays up.
 const NOTICE_TIME: Duration = Duration::from_secs(6);
@@ -52,6 +54,8 @@ pub(super) struct AppTalk {
     /// Bring the window forward on the next frame (a prompt needs a click).
     bring_forward: bool,
     repaint: Arc<dyn Fn() + Send + Sync>,
+    /// The voice call with a dwarf, if one is open.
+    pub(super) call: super::call::AppCall,
 }
 
 fn speaker_config() -> SpeakerConfig {
@@ -91,6 +95,7 @@ impl AppTalk {
             sent_at: None,
             bring_forward: false,
             repaint: repaint_once(ctx).into(),
+            call: super::call::AppCall::default(),
         };
         this.apply_to_speaker(settings);
         this.talk.set_speak_replies(settings.speak_replies);
@@ -112,6 +117,38 @@ impl AppTalk {
 
     fn notify(&mut self, notice: Notice) {
         self.notice = Some((notice, Instant::now()));
+    }
+
+    pub(super) fn repaint(&self) -> Arc<dyn Fn() + Send + Sync> {
+        self.repaint.clone()
+    }
+
+    pub(super) fn voices(&self) -> &[Voice] {
+        self.talk.speaker().voices()
+    }
+
+    /// The King's voice (the saved one).
+    pub(super) fn king_voice(&self) -> &str {
+        &self.settings.voice
+    }
+
+    /// Speaks `text` with `voice` (the current one when `None`); false without the voice
+    /// model.
+    pub(super) fn speak_as(&mut self, voice: Option<&str>, text: &str) -> bool {
+        if !self.voice_installed {
+            self.notify(Notice::VoiceMissing);
+            return false;
+        }
+        if let Some(voice) = voice {
+            self.talk.speaker().set_voice_by_name(voice);
+        }
+        self.talk.speaker().enqueue(text);
+        true
+    }
+
+    /// Back to the saved voice, speed and volume.
+    pub(super) fn restore_voice(&self) {
+        self.apply_to_speaker(&self.settings);
     }
 
     pub(super) fn owns_dictation(&self) -> bool {
@@ -346,6 +383,7 @@ impl StrongholdApp {
 
     pub(super) fn stop_speaking(&mut self) {
         self.talk.talk.stop_speaking();
+        self.talk.call.mute();
     }
 
     /// Flips "Speak replies", saving it like the King section's switch.
@@ -366,6 +404,19 @@ impl StrongholdApp {
     /// Esc while talk owns the dictation machine.
     pub(super) fn cancel_talk(&mut self) {
         self.talk.talk.cancel(self.dictation.machine_mut());
+    }
+
+    pub(super) fn talk_info(&mut self, text: String) {
+        self.talk.notify(Notice::Info(text));
+    }
+
+    pub(super) fn talk_error(&mut self, text: String) {
+        self.talk.notify(Notice::Error(text));
+    }
+
+    /// Hands an utterance said on a call to the King, as a voice message.
+    pub(super) fn send_to_king_by_voice(&mut self, text: &str) {
+        self.talk.talk.send_said(text.to_owned());
     }
 
     fn talk_failed(&mut self, err: &DictationError, focused: bool) {
@@ -400,6 +451,7 @@ impl StrongholdApp {
             match key {
                 TalkKey::Press => {
                     self.talk.notice = None;
+                    self.talk.call.mute();
                     let result = self.talk.talk.press(self.dictation.machine_mut());
                     if let Err(err) = result {
                         self.talk_failed(&err, focused);
@@ -408,24 +460,44 @@ impl StrongholdApp {
                 TalkKey::Release => self.talk.talk.release(self.dictation.machine_mut()),
             }
         }
+        let dwarves = if self.talk.call.is_open() {
+            Vec::new()
+        } else {
+            self.callable_dwarves()
+        };
         let events = {
             let machine = self.dictation.machine_mut();
-            // Split borrows: the dictation machine and the chat session are separate fields.
-            let chat = self.chat.session_mut();
-            self.talk.talk.tick(machine, chat)
+            // Split borrows: the dictation machine, the chat session and the call are separate
+            // fields.
+            let open = self.talk.call.is_open();
+            let routed = &mut self.talk.call.routed;
+            if open {
+                self.talk
+                    .talk
+                    .tick(machine, &mut super::call::CallTarget { routed })
+            } else {
+                let mut desk = super::call::FrontDesk {
+                    chat: self.chat.session_mut(),
+                    dwarves: &dwarves,
+                    routed,
+                };
+                self.talk.talk.tick(machine, &mut desk)
+            }
         };
         for event in events {
             self.talk_event(event, focused);
         }
+        self.call_logic();
         let speak_replies = self.talk.talk.speak_replies();
         self.chat.session_mut().set_speak_replies(speak_replies);
         for speech in self.chat.session_mut().take_speech() {
-            if let crate::chat::SpeechEvent::TurnStart { .. } = speech
-                && self.talk.testing
-            {
-                self.talk.testing = false;
-                let settings = self.talk.settings.clone();
-                self.talk.apply_to_speaker(&settings);
+            if let crate::chat::SpeechEvent::TurnStart { .. } = speech {
+                if self.talk.testing {
+                    self.talk.testing = false;
+                    let settings = self.talk.settings.clone();
+                    self.talk.apply_to_speaker(&settings);
+                }
+                self.restore_king_voice();
             }
             if let crate::chat::SpeechEvent::Text(_) = speech
                 && let Some(at) = self.talk.sent_at.take()
@@ -455,7 +527,8 @@ impl StrongholdApp {
         }
         match self.talk.talk.phase(self.dictation.machine()) {
             TalkPhase::Listening { .. } => ctx.request_repaint_after(METER_REPAINT),
-            TalkPhase::Idle => {}
+            TalkPhase::Idle if !self.talk.call.is_open() => {}
+            // A call reads the dwarf's session file and waits on the narrator.
             _ => ctx.request_repaint_after(BUSY_REPAINT),
         }
         if std::mem::take(&mut self.talk.bring_forward) {
@@ -495,6 +568,8 @@ impl StrongholdApp {
                 ));
             }
             TalkEvent::VoiceMissing => self.talk.notify(Notice::VoiceMissing),
+            // The call (or the desk) took it; see `call_logic`.
+            TalkEvent::Local(_) => {}
         }
     }
 
@@ -511,7 +586,7 @@ impl StrongholdApp {
                 (key, click, i.key_pressed(egui::Key::Escape))
             });
             if key || click {
-                self.talk.talk.stop_speaking();
+                self.stop_speaking();
                 if escape {
                     // Esc only stops him; it does not also close panels.
                     ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
@@ -522,12 +597,18 @@ impl StrongholdApp {
         let machine = self.dictation.machine();
         let phase = self.talk.talk.phase(machine);
         let hotkey = self.talk.settings.talk_hotkey_label();
+        let speaking = self.talk.talk.is_speaking();
         let view = TalkView {
             phase,
             level: machine.level(),
             elapsed: machine.elapsed(),
             hotkey: &hotkey,
             notice: self.talk.notice_view(),
+            call: self
+                .talk
+                .call
+                .view(speaking)
+                .map(|(name, phase)| CallView { name, phase }),
         };
         if !view.visible() {
             return;
@@ -536,6 +617,7 @@ impl StrongholdApp {
             // Only live phases and short notices float over other apps; prompts that need a
             // click wait in the window.
             let floats = phase != TalkPhase::Idle
+                || view.call.is_some()
                 || matches!(
                     view.notice,
                     Some(TalkNotice::Info(_) | TalkNotice::Error(_))
@@ -555,6 +637,7 @@ impl StrongholdApp {
             TalkAction::DownloadSpeechModel => self.talk.start_speech_download(),
             TalkAction::DownloadVoice => self.talk.start_voice_download(),
             TalkAction::Dismiss => self.talk.notice = None,
+            TalkAction::HangUp => self.hang_up(None),
         }
     }
 }

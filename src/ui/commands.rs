@@ -16,6 +16,8 @@ pub enum ActionId {
     Automations,
     Dictate,
     TalkToKing,
+    CallSelected,
+    HangUp,
     StopSpeaking,
     ToggleSpeakReplies,
     StatusReport,
@@ -133,6 +135,20 @@ pub const ACTIONS: &[Action] = &[
         "talk_to_king",
         "Talk to the King",
         "voice speak ask microphone hold hotkey conversation",
+        None,
+    ),
+    action(
+        ActionId::CallSelected,
+        "call_selected",
+        "Voice call with the selected dwarf",
+        "voice talk call phone speak conversation one on one dwarf",
+        None,
+    ),
+    action(
+        ActionId::HangUp,
+        "hang_up",
+        "Hang up the voice call",
+        "voice call end stop phone dwarf",
         None,
     ),
     action(
@@ -434,6 +450,10 @@ pub struct ActionContext {
     pub talk_hotkey: String,
     /// The King is speaking.
     pub speaking: bool,
+    /// The selected node is a dwarf that can take a voice call.
+    pub selected_callable: bool,
+    /// A voice call is open.
+    pub on_call: bool,
     /// Every reply is spoken.
     pub speak_replies: bool,
     /// The selection history has an entry to go back or forward to.
@@ -458,6 +478,8 @@ impl Default for ActionContext {
             chat_ready: false,
             talk_hotkey: "⌘⇧E".into(),
             speaking: false,
+            selected_callable: false,
+            on_call: false,
             speak_replies: false,
             can_back: false,
             can_forward: false,
@@ -537,6 +559,8 @@ pub fn disabled_reason(id: ActionId, cx: &ActionContext) -> Option<&'static str>
         }
         StatusReport if !cx.chat_ready => "The King's chat is busy or not ready",
         StopSpeaking if !cx.speaking => "The King is not speaking",
+        CallSelected if !cx.selected_callable => "Select a live Claude or Codex dwarf first",
+        HangUp if !cx.on_call => "No voice call is open",
         ClearFilters if !cx.filters_active => "No filters are set",
         HistoryBack if !cx.can_back => "No earlier selection",
         HistoryForward if !cx.can_forward => "No later selection",
@@ -569,6 +593,9 @@ pub enum Dispatch {
     Dictate,
     /// Record until the talk hotkey or Send, then send it to the King as a voice message.
     TalkToKing,
+    /// Open a voice call with the selected dwarf.
+    CallSelected,
+    HangUp,
     StopSpeaking,
     ToggleSpeakReplies,
     /// Open the chat and send the Status report prompt, like its button.
@@ -607,6 +634,8 @@ pub fn dispatch(id: ActionId) -> Dispatch {
         A::Automations => Dispatch::Automations,
         A::Dictate => Dispatch::Dictate,
         A::TalkToKing => Dispatch::TalkToKing,
+        A::CallSelected => Dispatch::CallSelected,
+        A::HangUp => Dispatch::HangUp,
         A::StopSpeaking => Dispatch::StopSpeaking,
         A::ToggleSpeakReplies => Dispatch::ToggleSpeakReplies,
         A::StatusReport => Dispatch::StatusReport,
@@ -774,6 +803,8 @@ mod tests {
             (A::Automations, Dispatch::Automations),
             (A::Dictate, Dispatch::Dictate),
             (A::TalkToKing, Dispatch::TalkToKing),
+            (A::CallSelected, Dispatch::CallSelected),
+            (A::HangUp, Dispatch::HangUp),
             (A::StopSpeaking, Dispatch::StopSpeaking),
             (A::ToggleSpeakReplies, Dispatch::ToggleSpeakReplies),
             (A::StatusReport, Dispatch::StatusReport),
