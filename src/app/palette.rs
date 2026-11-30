@@ -39,6 +39,7 @@ impl StrongholdApp {
             speak_replies: self.speak_replies(),
             can_back: self.history.can_back(current),
             can_forward: self.history.can_forward(),
+            envoy: self.envoy_status().session,
         }
     }
 
@@ -110,6 +111,26 @@ impl StrongholdApp {
                 self.filter.show_released = !self.filter.show_released;
                 self.apply_filter();
             }
+            Dispatch::Refresh => self.poller.send(crate::poller::PollerCommand::RefreshNow),
+            Dispatch::OpenChronicle => self.panes.open_chronicle(),
+            Dispatch::ToggleEnvoy => self.toggle_envoy(ctx),
+            Dispatch::OpenEnvoy => self.envoy_core.open_request = true,
+            Dispatch::OpenReports => self.reports_panel.open(),
+        }
+    }
+
+    /// Starts the Envoy's session, or asks to close its terminal, as its Start/Stop button does.
+    fn toggle_envoy(&mut self, ctx: &egui::Context) {
+        if self.envoy_status().session == crate::envoy::SessionState::Stopped {
+            if let Err(error) = self
+                .envoy_session
+                .start(self.whip_window.envoy(), super::repaint_once(ctx))
+            {
+                self.envoy_session.error = Some(error);
+            }
+            self.overlays_changed = true;
+        } else if let Some(handle) = self.envoy_session.handle() {
+            self.request_close(vec![crate::model::NodeId::terminal(handle)]);
         }
     }
 

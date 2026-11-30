@@ -1,7 +1,7 @@
 //! Plan quota per provider account, from `orca account list`, polled slowly off the UI thread.
 //!
-//! The top bar shows one chip per provider with its most constrained window, e.g.
-//! "Claude 5h 62%". Keep the last reported percentage after a reset time passes, clearly
+//! The top bar shows one meter per provider with its most constrained window, e.g.
+//! "Claude 62%". Keep the last reported percentage after a reset time passes, clearly
 //! marked as awaiting refresh: a clock tick is not evidence that usage actually reset.
 
 pub mod alerts;
@@ -64,7 +64,7 @@ impl ProviderQuota {
             .max_by(|a, b| a.used_percent.total_cmp(&b.used_percent))
     }
 
-    /// The top-bar chip, if any window was reported.
+    /// The King details' chip, if any window was reported.
     pub fn chip(&self, now_ms: i64) -> Option<Chip> {
         let window = self.most_constrained()?;
         Some(Chip {
@@ -115,7 +115,7 @@ impl ProviderQuota {
     }
 }
 
-/// A top-bar chip.
+/// One provider's chip in the King details.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Chip {
     pub text: String,
@@ -227,7 +227,7 @@ fn window_summary(window: &RateWindow, now_ms: i64) -> String {
 }
 
 /// True when the window's reset time has passed, so its percentage is out of date.
-fn is_stale(window: &RateWindow, now_ms: i64) -> bool {
+pub fn is_stale(window: &RateWindow, now_ms: i64) -> bool {
     window.resets_at_ms.is_some_and(|at| at <= now_ms)
 }
 
@@ -255,7 +255,7 @@ fn format_window_minutes(minutes: u64) -> String {
     }
 }
 
-fn format_percent(p: f64) -> String {
+pub fn format_percent(p: f64) -> String {
     format!("{:.0}%", p.clamp(0.0, 999.0))
 }
 

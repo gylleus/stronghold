@@ -2,6 +2,10 @@
 
 use eframe::egui;
 
+use crate::ui::tokens::{self, Tone, space, ty};
+use crate::ui::widgets::{self, hint};
+use crate::ui::{icons, kit};
+
 use crate::linear::Cache;
 
 #[derive(Debug, PartialEq, Eq)]
@@ -35,44 +39,45 @@ impl LinearPane {
         error: Option<&str>,
         now_ms: i64,
     ) -> Option<Action> {
+        let t = tokens::of(ui);
         let mut action = None;
+        ui.spacing_mut().item_spacing.y = space::SM;
         ui.horizontal(|ui| {
-            ui.heading("Linear issues");
-            if ui.button("Refresh").clicked() {
+            ui.spacing_mut().item_spacing.x = space::SM;
+            kit::text_line(ui, "Linear issues", ty::TITLE, t.p.text);
+            if kit::button(kit::Kind::Ghost, "Refresh")
+                .small()
+                .show(ui)
+                .clicked()
+            {
                 action = Some(Action::Refresh);
             }
         });
-        match cache.fetched_at_ms {
-            Some(at) => {
-                ui.weak(format!(
-                    "Assigned to you · updated {} min ago",
-                    now_ms.saturating_sub(at).max(0) / 60_000
-                ));
-            }
-            None if error.is_some() => {
-                ui.weak("No cached issues");
-            }
-            None => {
-                ui.weak("Loading assigned issues from Orca…");
-            }
-        }
+        let status = match cache.fetched_at_ms {
+            Some(at) => format!(
+                "Assigned to you · updated {} min ago",
+                now_ms.saturating_sub(at).max(0) / 60_000
+            ),
+            None if error.is_some() => "No cached issues".to_owned(),
+            None => "Loading assigned issues from Orca…".to_owned(),
+        };
+        hint(ui, &status);
         if let Some(error) = error {
-            ui.colored_label(ui.visuals().warn_fg_color, error);
+            widgets::callout_text(ui, Tone::Warning, error);
         }
         if let Some(notice) = &self.notice {
-            ui.label(notice);
+            kit::text(ui, notice, ty::UI, t.p.text);
         }
-        ui.add(
-            egui::TextEdit::singleline(&mut self.filter)
-                .hint_text("Filter by key, title or project…")
-                .desired_width(f32::INFINITY),
-        );
+        kit::field(&mut self.filter, "Filter by key, title or project…")
+            .icon(icons::SEARCH)
+            .show(ui);
         let query = self.filter.to_lowercase();
         let mut shown = 0;
         egui::ScrollArea::vertical()
             .id_salt("linear-issues")
             .auto_shrink([false, false])
             .show(ui, |ui| {
+                ui.spacing_mut().item_spacing.y = space::SM;
                 for issue in &cache.issues {
                     let fields = format!(
                         "{} {} {}",
@@ -86,43 +91,65 @@ impl LinearPane {
                     }
                     shown += 1;
                     let selected = self.selected.as_ref() == Some(&issue.identifier);
+                    let mut frame = kit::card_frame(ui.ctx());
+                    if selected {
+                        frame = frame.stroke(egui::Stroke::new(1.0, t.p.accent));
+                    }
                     let row = ui
                         .push_id(&issue.identifier, |ui| {
-                            egui::Frame::new()
-                                .inner_margin(8.0)
-                                .fill(if selected {
-                                    ui.visuals().selection.bg_fill.gamma_multiply(0.4)
-                                } else {
-                                    ui.visuals().faint_bg_color
-                                })
+                            frame
                                 .show(ui, |ui| {
                                     ui.set_width(ui.available_width());
-                                    let key_clicked = ui.link(&issue.identifier).clicked();
-                                    let title_clicked = ui.link(&issue.title).clicked();
-                                    if key_clicked || title_clicked {
+                                    ui.spacing_mut().item_spacing.y = space::XS;
+                                    let key = link(
+                                        ui,
+                                        &issue.identifier,
+                                        ty::MONO_SMALL,
+                                        t.p.text_tertiary,
+                                    );
+                                    let title = link(ui, &issue.title, ty::LABEL, t.p.text);
+                                    if key.clicked() || title.clicked() {
                                         action = Some(Action::Open(issue.url.clone()));
                                     }
                                     ui.horizontal_wrapped(|ui| {
+                                        ui.spacing_mut().item_spacing.x = space::SM;
                                         if let Some(color) = issue
                                             .state
                                             .color
                                             .as_deref()
                                             .and_then(|c| egui::Color32::from_hex(c).ok())
                                         {
-                                            ui.colored_label(color, "●");
+                                            kit::tint_dot(ui, color);
                                         }
-                                        ui.label(&issue.state.name);
-                                        ui.weak(&issue.priority_label);
+                                        kit::text_line(
+                                            ui,
+                                            &issue.state.name,
+                                            ty::SMALL,
+                                            t.p.text_secondary,
+                                        );
+                                        let dim = |ui: &mut egui::Ui, text: &str| {
+                                            kit::text_line(ui, text, ty::SMALL, t.p.text_tertiary);
+                                        };
+                                        dim(ui, &issue.priority_label);
                                         if let Some(project) = &issue.project {
-                                            ui.weak(&project.name);
+                                            dim(ui, &project.name);
                                         }
                                     });
                                     ui.horizontal_wrapped(|ui| {
-                                        if ui.button("Send to King").clicked() {
+                                        ui.spacing_mut().item_spacing.x = space::SM;
+                                        if kit::button(kit::Kind::Ghost, "Send to King")
+                                            .small()
+                                            .show(ui)
+                                            .clicked()
+                                        {
                                             action =
                                                 Some(Action::SendToKing(issue.identifier.clone()));
                                         }
-                                        if ui.button("Start dwarf").clicked() {
+                                        if kit::button(kit::Kind::Secondary, "Start dwarf")
+                                            .small()
+                                            .show(ui)
+                                            .clicked()
+                                        {
                                             action =
                                                 Some(Action::StartDwarf(issue.identifier.clone()));
                                         }
@@ -135,18 +162,27 @@ impl LinearPane {
                         row.scroll_to_me(Some(egui::Align::Center));
                         self.scroll_to_selected = false;
                     }
-                    ui.add_space(6.0);
                 }
                 if shown == 0 && cache.fetched_at_ms.is_some() {
-                    ui.weak(if cache.issues.is_empty() {
-                        "No active issues assigned to you"
-                    } else {
-                        "No matching issues"
-                    });
+                    hint(
+                        ui,
+                        if cache.issues.is_empty() {
+                            "No active issues assigned to you"
+                        } else {
+                            "No matching issues"
+                        },
+                    );
                 }
             });
         action
     }
+}
+
+/// Clickable text with a pointing-hand cursor.
+fn link(ui: &mut egui::Ui, text: &str, font: tokens::Font, color: egui::Color32) -> egui::Response {
+    let job = kit::job(ui.ctx(), text, font, color, ui.available_width());
+    ui.add(egui::Label::new(job).sense(egui::Sense::click()))
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
 #[cfg(test)]

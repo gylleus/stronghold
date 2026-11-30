@@ -204,15 +204,17 @@ pub fn definitions() -> Vec<Value> {
             "Attention queue",
             "Read separate slots and reports sections: slots are {user}'s keybind-assigned Audience \
              entries; reports never assign Audience membership. Reports include summaries and links, \
-             with questions/blockers first, then done. Envoy items expose item_id, kind, thread, severity, queued answer, draft ids/destinations/first lines and stuck fixes; urgent items sort first. Closed reports stay until acknowledged. \
+             with questions/blockers first, then done. Envoy items expose item_id, kind, thread, severity, queued answer, draft ids/destinations/first lines and stuck fixes; urgent items sort first. \
              Every report shows its age, recent activity and any deadline. Envoy asks that expired (deadline passed, idle, \
-             superseded) leave the queue; they are counted, and listed with include_expired. Works from saved data while Stronghold is down.",
+             superseded) leave the queue; they are counted, and listed with include_expired. Archived reports (closed dwarves'; run failures, the Envoy's own reports and done reports 3+ days old) also leave the queue; they are counted, and listed with include_archived. Works from saved data while Stronghold is down.",
             object(
                 json!({
                     "sort": {"type": "string", "enum": ["priority", "newest", "oldest"], "default": "priority",
                         "description": "priority: questions and blockers first (default). newest/oldest: by last activity."},
                     "include_expired": {"type": "boolean", "default": false,
                         "description": "Also list expired Envoy asks (kept 30 days)."},
+                    "include_archived": {"type": "boolean", "default": false,
+                        "description": "Also list archived reports."},
                 }),
                 &[],
             ),
@@ -566,11 +568,21 @@ pub fn definitions() -> Vec<Value> {
             READ,
         ),
     ];
+    tools.push(tool(
+        "mcp_status",
+        "MCP server status",
+        "Read the running app's MCP server inventory and last probe results from Claude and Codex \
+         user configs. Returns loading on first import; never starts servers or reads OAuth stores. \
+         Open Settings → MCP servers to test connections. Results include presence, per-source \
+         transport/status/reason/tools count/last checked; connection details and stderr are omitted.",
+        object(json!({}), &[]),
+        READ,
+    ));
     tools.extend(crate::lorekeeper::mcp::definitions());
     tools.push(tool(
         "run_lorekeeper",
         "Run Lorekeeper now",
-        "Start one Lorekeeper run using the saved model and mode, even when its schedule is off. Confirm with {user} first unless the King is in auto mode. Optional dry_run overrides the mode for this run only (false means live). Live runs retain the pre-run snapshot; concurrent runs are refused. The next scheduled deadline is unchanged. Requires the running Stronghold app; returns starting, not a completed report. See Settings → Lorekeeper for the last time and result.",
+        "Start one Lorekeeper drain with the saved settings, even when its schedule is off. Confirm with {user} first unless the King is in auto mode. Optional dry_run overrides the mode for this drain only (false means live). One snapshot is taken first; concurrent drains are refused. The next scheduled deadline is unchanged. Requires the running Stronghold app; returns starting, not a completed report. Progress and the last result are in Settings → Lorekeeper.",
         object(json!({"dry_run":{"type":"boolean"}}), &[]),
         ACTS,
     ));
@@ -603,6 +615,10 @@ pub fn call(
                 result,
             ))
         })(),
+        "mcp_status" => control
+            .call("mcp_status", json!({}))
+            .map(|result| ToolOutput::ok(serde_json::to_string_pretty(&result).unwrap(), result))
+            .map_err(Into::into),
         "clan_status" => clan_status(control),
         "attention_queue" => attention_queue(control, &p),
         "list_agents" => list_agents(control, &p),
@@ -772,6 +788,7 @@ enum Sort {
 struct AttentionOptions {
     sort: Sort,
     include_expired: bool,
+    include_archived: bool,
 }
 
 fn attention_queue(control: &mut dyn Control, p: &Params) -> ToolResult {
@@ -788,6 +805,7 @@ fn attention_queue(control: &mut dyn Control, p: &Params) -> ToolResult {
     let options = AttentionOptions {
         sort,
         include_expired: p.bool("include_expired")?.unwrap_or(false),
+        include_archived: p.bool("include_archived")?.unwrap_or(false),
     };
     let (queue, fallback) = with_fallback(control, |c| c.call("attention_queue", Value::Null))?;
     attention_output(&queue, fallback, now_ms(), options)
@@ -831,17 +849,23 @@ fn attention_output(
         AttentionQueueView {
             slots,
             reports,
-            expired: Vec::new(),
+            ..Default::default()
         }
     } else {
         parse(queue)?
     };
     match options.sort {
         Sort::Priority => {}
-        Sort::Newest => sections
-            .reports
-            .sort_by_key(|e| std::cmp::Reverse(last_activity(e))),
-        Sort::Oldest => sections.reports.sort_by_key(last_activity),
+        Sort::Newest => {
+            for list in [&mut sections.reports, &mut sections.archived] {
+                list.sort_by_key(|e| std::cmp::Reverse(last_activity(e)));
+            }
+        }
+        Sort::Oldest => {
+            for list in [&mut sections.reports, &mut sections.archived] {
+                list.sort_by_key(last_activity);
+            }
+        }
     }
     let mut lines = vec![if fallback {
         "Attention queue (saved; Stronghold isn't running, membership may be stale):".to_owned()
@@ -899,20 +923,29 @@ fn attention_output(
                 }
                 continue;
             }
-            lines.push(format!(
-                "- {} {} `{}` · {} · {}{}",
-                report.kind,
-                e.label,
-                e.node_id,
-                timing(e, report, now),
-                report.summary,
-                report
-                    .url
-                    .as_ref()
-                    .map(|u| format!(" · {u}"))
-                    .unwrap_or_default()
-            ));
+            lines.push(report_line(e, report, None, now));
         }
+    }
+    let archived = &sections.archived;
+    if options.include_archived {
+        lines.push("Archived reports (restore from Reports → Archived):".into());
+        if archived.is_empty() {
+            lines.push("Empty.".into());
+        }
+        for (e, report) in archived
+            .iter()
+            .filter_map(|e| Some((e, e.report.as_ref()?)))
+        {
+            let reason = report
+                .archive_reason
+                .unwrap_or(crate::attention::needs::ArchiveReason::Other);
+            lines.push(report_line(e, report, Some(reason.label()), now));
+        }
+    } else if !archived.is_empty() {
+        lines.push(format!(
+            "Archived reports: {} (Reports → Archived)",
+            archived.len()
+        ));
     }
     let expired = &sections.expired;
     if options.include_expired {
@@ -947,11 +980,39 @@ fn attention_output(
         ));
     }
     let mut structured = json!({"source": if fallback { "saved" } else { "live" }, "fallback": fallback,
-        "slots": sections.slots, "reports": sections.reports, "expired_count": expired.len()});
+        "slots": sections.slots, "reports": sections.reports, "expired_count": expired.len(),
+        "archived_count": archived.len()});
     if options.include_expired {
         structured["expired"] = json!(expired);
     }
+    if options.include_archived {
+        structured["archived"] = json!(archived);
+    }
     Ok(ToolOutput::ok(lines.join("\n"), structured))
+}
+
+/// A plain report's line; `reason` says why it is archived.
+fn report_line(
+    e: &AttentionEntryView,
+    report: &ReportView,
+    reason: Option<&str>,
+    now: i64,
+) -> String {
+    format!(
+        "- {} {} `{}` · {}{} · {}{}{}",
+        report.kind,
+        e.label,
+        e.node_id,
+        reason.map(|r| format!("{r} · ")).unwrap_or_default(),
+        timing(e, report, now),
+        report.summary,
+        report
+            .url
+            .as_ref()
+            .map(|u| format!(" · {u}"))
+            .unwrap_or_default(),
+        if e.parked { " · parked" } else { "" }
+    )
 }
 
 /// Live review evidence embedded in a status report.

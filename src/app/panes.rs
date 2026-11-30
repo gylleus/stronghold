@@ -1,12 +1,13 @@
 //! Shared pane drawing and the main window's dock viewer.
 
 use eframe::egui;
-use egui_dock::tab_viewer::OnCloseResponse;
-use egui_dock::{DockArea, TabViewer};
+use egui_dock::TabViewer;
 
 use super::StrongholdApp;
 use crate::ui;
-use crate::ui::dock::Pane;
+use crate::ui::commands::{self, ActionContext, ActionId};
+use crate::ui::dock::{Pane, TabChrome};
+use crate::ui::tokens::space;
 
 /// Draws the panes for one frame.
 struct Panes<'a> {
@@ -14,6 +15,15 @@ struct Panes<'a> {
     now_ms: i64,
     can_remove: bool,
     pop_request: &'a mut Option<Pane>,
+    chrome: &'a mut TabChrome,
+    /// Each tab's rect, to find the room left in a strip.
+    tab_rects: &'a mut Vec<(Pane, egui::Rect)>,
+}
+
+/// What a pane's `···` menu picked.
+enum MenuPick {
+    Run(ActionId),
+    PopOut(Pane),
 }
 
 impl TabViewer for Panes<'_> {
@@ -28,10 +38,13 @@ impl TabViewer for Panes<'_> {
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, tab: &mut Pane) {
-        if *tab == Pane::Conversation {
-            self.app.conversation_left = Some(ui.max_rect().left());
-        }
         self.app.pane_contents(ui, *tab, self.now_ms);
+    }
+
+    fn on_tab_button(&mut self, tab: &mut Pane, response: &egui::Response) {
+        let closeable = self.is_closeable(tab);
+        self.chrome.on_tab(*tab, response, closeable);
+        self.tab_rects.push((*tab, response.rect));
     }
 
     fn context_menu(&mut self, ui: &mut egui::Ui, tab: &mut Pane, _path: egui_dock::NodePath) {
@@ -45,6 +58,10 @@ impl TabViewer for Panes<'_> {
             *self.pop_request = Some(*tab);
             ui.close();
         }
+        if self.is_closeable(tab) && ui.button("Close").clicked() {
+            self.chrome.request_close(*tab);
+            ui.close();
+        }
     }
 
     fn is_closeable(&self, tab: &Pane) -> bool {
@@ -53,22 +70,12 @@ impl TabViewer for Panes<'_> {
                 tab,
                 Pane::Conversation
                     | Pane::Notifications
-                    | Pane::Envoy
                     | Pane::Ledger
                     | Pane::Linear
                     | Pane::Reviews
                     | Pane::Chronicle
                     | Pane::Files
             )
-    }
-
-    /// Closing the conversation hides it as ⌘J does; it returns with the next selection.
-    /// Closing the notifications collapses their panel to its strip.
-    fn on_close(&mut self, tab: &mut Pane) -> OnCloseResponse {
-        if *tab == Pane::Conversation {
-            self.app.hide_conversation();
-        }
-        OnCloseResponse::Close
     }
 
     fn allowed_in_windows(&self, tab: &mut Pane) -> bool {
@@ -81,7 +88,58 @@ impl TabViewer for Panes<'_> {
     }
 }
 
+/// One palette action as a menu item, with its shortcut and disabled reason; true when picked.
+fn menu_item(ui: &mut egui::Ui, id: ActionId, cx: &ActionContext) -> bool {
+    let mut button = egui::Button::new(commands::title(id, cx));
+    if let Some(shortcut) = commands::shortcut(id, cx) {
+        button = button.shortcut_text(shortcut);
+    }
+    let reason = commands::disabled_reason(id, cx);
+    ui.add_enabled(reason.is_none(), button)
+        .on_disabled_hover_text(reason.unwrap_or_default())
+        .clicked()
+}
+
+/// The palette actions a pane's `···` menu offers.
+fn pane_actions(pane: Pane, king_chat: bool) -> &'static [ActionId] {
+    use ActionId::*;
+    match pane {
+        Pane::Farm => &[FitFarm, ToggleRestingArea, Refresh],
+        Pane::Sidebar => &[NewSession, ClearFilters, OpenReports, OpenGraveyard],
+        Pane::Conversation if king_chat => &[StatusReport, Automations, OpenChronicle],
+        Pane::Conversation => &[OpenInOrca, CloseSelected],
+        Pane::Envoy => &[ToggleEnvoy],
+        _ => &[],
+    }
+}
+
 impl StrongholdApp {
+    /// A pane's `···` menu: its palette actions, then the dock's own.
+    fn pane_menu(&self, ui: &mut egui::Ui, pane: Pane, can_pop: bool) -> Option<MenuPick> {
+        let cx = self.palette_context();
+        ui.set_min_width(220.0);
+        let actions = pane_actions(pane, self.shows_chat());
+        let mut pick = None;
+        for &id in actions {
+            if menu_item(ui, id, &cx) {
+                pick = Some(MenuPick::Run(id));
+            }
+        }
+        if !actions.is_empty() {
+            ui.separator();
+        }
+        if ui
+            .add_enabled(can_pop, egui::Button::new("Pop out to window"))
+            .clicked()
+        {
+            pick = Some(MenuPick::PopOut(pane));
+        }
+        if menu_item(ui, ActionId::ResetPanes, &cx) {
+            pick = Some(MenuPick::Run(ActionId::ResetPanes));
+        }
+        pick
+    }
+
     pub(super) fn pane_title(&self, pane: Pane) -> String {
         match pane {
             Pane::Sidebar => "Clan".into(),
@@ -112,7 +170,13 @@ impl StrongholdApp {
                 self.conversation_contents(ui, now_ms);
             }
             Pane::Notifications => self.notifications_pane(ui, now_ms),
-            Pane::Envoy => self.envoy_pane(ui),
+            Pane::Envoy => {
+                ui.horizontal(|ui| self.envoy_quick_actions(ui));
+                ui.add_space(ui::tokens::space::SM);
+                ui::kit::hairline(ui);
+                ui.add_space(ui::tokens::space::SM);
+                self.envoy_pane(ui);
+            }
             Pane::Reviews => self.reviews_pane(ui, now_ms),
             Pane::Chronicle => self.chronicle_pane(ui),
             Pane::Files => self.files.show(ui),
@@ -124,8 +188,7 @@ impl StrongholdApp {
     /// The dock filling the window below the top bar.
     pub(super) fn panes(&mut self, ui: &mut egui::Ui, now_ms: i64) {
         if std::mem::take(&mut self.envoy_core.open_request) {
-            self.envoy_panel.set_requests(self.envoy_core.requests());
-            self.envoy_panel.open(self.envoy_core.drafts());
+            self.envoy_panel.open();
             self.panes.open_envoy();
         }
         if std::mem::take(&mut self.review_open_requested) {
@@ -139,27 +202,86 @@ impl StrongholdApp {
         if let Some(pane) = self.bring_forward.take() {
             self.panes.activate(pane);
         }
-        self.conversation_left = None;
         let mut dock = std::mem::take(&mut self.panes);
         let before = dock.clone();
-        let style = egui_dock::Style::from_egui(ui.style());
+        let style = ui::dock::style(ui);
         let can_remove = dock.docked_count() > 1;
         let mut pop_request = None;
-        DockArea::new(dock.dock_mut())
-            .id(egui::Id::new("panes"))
-            .style(style)
-            .show_leaf_collapse_buttons(false)
-            .show_leaf_close_all_buttons(false)
-            .show_close_buttons(true)
-            .show_inside(
-                ui,
-                &mut Panes {
-                    app: self,
-                    now_ms,
-                    can_remove,
-                    pop_request: &mut pop_request,
-                },
-            );
+        let mut chrome = TabChrome::default();
+        let mut tab_rects = Vec::new();
+        // In the main dock with its tab strip, the King's state, New chat and menu sit there.
+        let king_tabs = dock
+            .dock()
+            .iter_leaves()
+            .find(|(path, leaf)| {
+                path.surface.is_main()
+                    && !leaf.tab_bar_hidden
+                    && leaf.tabs.contains(&Pane::Conversation)
+            })
+            .map(|(_, leaf)| leaf.tabs.clone());
+        self.chat.set_docked(king_tabs.is_some());
+        ui::dock::area(dock.dock_mut(), style.clone()).show_inside(
+            ui,
+            &mut Panes {
+                app: self,
+                now_ms,
+                can_remove,
+                pop_request: &mut pop_request,
+                chrome: &mut chrome,
+                tab_rects: &mut tab_rects,
+            },
+        );
+        let chrome = chrome.show(ui, dock.dock(), &style);
+        let mut menu_pick = None;
+        for (pane, button) in &chrome.menus {
+            let can_pop = can_remove && *pane != Pane::Ledger;
+            // The selection may have changed while the dock drew.
+            let king = king_tabs
+                .as_deref()
+                .filter(|_| *pane == Pane::Conversation && self.shows_chat());
+            // A leaf too small to draw records no tabs; it gets no strip.
+            if let Some(tabs_right) = king.and_then(|tabs| {
+                tab_rects
+                    .iter()
+                    .filter(|(tab, _)| tabs.contains(tab))
+                    .map(|(_, rect)| rect.right())
+                    .reduce(f32::max)
+            }) {
+                let area = egui::Rect::from_min_max(
+                    egui::pos2(tabs_right + space::LG, button.rect.top()),
+                    egui::pos2(button.rect.left() - space::XS, button.rect.bottom()),
+                );
+                self.chat.strip(ui, area);
+            }
+            let king = king.is_some();
+            if let Some(pick) = egui::Popup::menu(button)
+                .show(|ui| {
+                    if king && self.chat.menu(ui) {
+                        return None;
+                    }
+                    if king {
+                        ui.separator();
+                    }
+                    self.pane_menu(ui, *pane, can_pop)
+                })
+                .and_then(|menu| menu.inner)
+            {
+                match pick {
+                    MenuPick::Run(id) => menu_pick = Some(id),
+                    MenuPick::PopOut(pane) => pop_request = Some(pane),
+                }
+            }
+        }
+        if let Some(pane) = chrome.close
+            && let Some(path) = dock.dock().find_tab(&pane)
+        {
+            // Closing the conversation hides it as ⌘J does; it returns with the next selection.
+            // Closing the notifications collapses their panel to its strip, below.
+            if pane == Pane::Conversation {
+                self.hide_conversation();
+            }
+            dock.dock_mut().remove_tab(path);
+        }
         let drop_position = ui.input(|input| {
             input
                 .pointer
@@ -187,7 +309,11 @@ impl StrongholdApp {
             dock.pop_out(pane);
         }
         self.panes = dock;
+        self.chat.set_docked(false);
         self.apply_panel_layout();
+        if let Some(id) = menu_pick {
+            self.run_palette_action(ui.ctx(), id);
+        }
     }
 
     /// Restores the default pane arrangement.
@@ -235,22 +361,9 @@ impl StrongholdApp {
             ui.weak("Waiting for the first clan poll…");
             return;
         };
-        ui.strong("Reports & attention");
         if let Some(error) = &self.reports_panel.error {
             ui.colored_label(ui.visuals().error_fg_color, error);
         }
-        let report_response = egui::ScrollArea::vertical()
-            .id_salt("agent_reports")
-            .max_height(260.0)
-            .show(ui, |ui| {
-                crate::ui::agent_reports::rows(
-                    ui,
-                    self.attention.ordered_entries(),
-                    self.attention.asks(),
-                    snapshot,
-                )
-            })
-            .inner;
         let mut whip_pick = None;
         let filter = &mut self.filter;
         let (whip_log, whip_status) = (&mut self.whip_log, &self.whip_status);
@@ -259,13 +372,21 @@ impl StrongholdApp {
         let mut open_graveyard = false;
         let response = egui::Frame::side_top_panel(ui.style())
             .show(ui, |ui| {
-                ui::sidebar::sidebar_cached(ui, snapshot, cache, filter, |ui| {
-                    open_graveyard = ui
-                        .link(format!("Graveyard ({dead})"))
-                        .on_hover_text("The dead dwarves and their eulogies")
-                        .clicked();
-                    whip_pick = whip_log.section(ui, whip_status, snapshot, now_ms);
-                })
+                ui::sidebar::sidebar_selected(
+                    ui,
+                    snapshot,
+                    cache,
+                    filter,
+                    self.selected.as_ref(),
+                    Some(&self.needs.summary),
+                    |ui| {
+                        open_graveyard = ui
+                            .link(format!("Graveyard ({dead})"))
+                            .on_hover_text("The dead dwarves and their eulogies")
+                            .clicked();
+                        whip_pick = whip_log.section(ui, whip_status, snapshot, now_ms);
+                    },
+                )
             })
             .inner;
         if open_graveyard {
@@ -294,10 +415,15 @@ impl StrongholdApp {
         if let Some(repo) = &response.new_session_repo {
             self.open_spawn_dialog(Some(repo));
         }
+        if let Some(target) = response.needs {
+            self.open_needs(target);
+        }
+        if response.open_reports {
+            self.reports_panel.open();
+        }
         if let Some(id) = whip_pick {
             self.select_and_focus(id);
         }
-        self.report_actions(ui.ctx(), report_response);
     }
 
     /// The farm with its hidden-selection notice.

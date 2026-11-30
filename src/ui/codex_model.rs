@@ -2,6 +2,8 @@
 use eframe::egui;
 
 use crate::codex::models::{Model, catalog};
+use crate::ui::kit;
+use crate::ui::tokens::{self, space, ty};
 
 fn label(model: Option<&str>, models: &[Model]) -> String {
     match model.filter(|m| !m.trim().is_empty()) {
@@ -18,6 +20,16 @@ fn label(model: Option<&str>, models: &[Model]) -> String {
         ),
     }
 }
+
+/// A choice in the model list; the custom id lives in `model`.
+#[derive(Clone, PartialEq)]
+enum Pick {
+    Default,
+    Listed(String),
+    Custom,
+}
+
+const WIDTH: f32 = 220.0;
 
 pub fn picker(
     ui: &mut egui::Ui,
@@ -37,48 +49,45 @@ pub fn picker(
         });
     let before = model.clone();
     ui.vertical(|ui| {
-        egui::ComboBox::from_id_salt((id, "codex_model"))
-            .width(220.0)
-            .selected_text(if custom {
-                "Custom…".into()
-            } else {
-                label(model.as_deref(), &models)
-            })
-            .show_ui(ui, |ui| {
-                if ui
-                    .selectable_label(!custom && model.is_none(), "Codex default")
-                    .clicked()
-                {
+        ui.spacing_mut().item_spacing.y = space::SM;
+        let mut pick = match (custom, model.as_deref()) {
+            (true, _) => Pick::Custom,
+            (false, None) => Pick::Default,
+            (false, Some(m)) => Pick::Listed(m.to_owned()),
+        };
+        let labels: Vec<String> = models
+            .iter()
+            .map(|m| label(Some(&m.model), &models))
+            .collect();
+        let listed: Vec<(Pick, &str)> = models
+            .iter()
+            .zip(&labels)
+            .map(|(m, l)| (Pick::Listed(m.model.clone()), l.as_str()))
+            .collect();
+        let groups: [(&str, &[(Pick, &str)]); 3] = [
+            ("", &[(Pick::Default, "Codex default")]),
+            ("", &listed),
+            ("", &[(Pick::Custom, "Custom…")]),
+        ];
+        if kit::select_groups(ui, (id, "codex_model"), WIDTH, &mut pick, &groups, "") {
+            match pick {
+                Pick::Default => {
                     *model = None;
                     *effort = None;
                     custom = false;
                 }
-                for item in &models {
-                    if ui
-                        .selectable_label(
-                            !custom && model.as_deref() == Some(&item.model),
-                            label(Some(&item.model), &models),
-                        )
-                        .on_hover_text(&item.model)
-                        .clicked()
-                    {
-                        *model = Some(item.model.clone());
-                        custom = false;
-                    }
+                Pick::Listed(m) => {
+                    *model = Some(m);
+                    custom = false;
                 }
-                ui.separator();
-                if ui.selectable_label(custom, "Custom…").clicked() {
-                    custom = true;
-                }
-            });
+                Pick::Custom => custom = true,
+            }
+        }
         if custom {
             let mut text = model.clone().unwrap_or_default();
-            if ui
-                .add(
-                    egui::TextEdit::singleline(&mut text)
-                        .hint_text("Custom model id")
-                        .desired_width(220.0),
-                )
+            if kit::field(&mut text, "Custom model id")
+                .width(WIDTH)
+                .show(ui)
                 .changed()
             {
                 *model = (!text.trim().is_empty()).then_some(text);
@@ -92,23 +101,19 @@ pub fn picker(
             .iter()
             .find(|m| Some(m.model.as_str()) == model.as_deref());
         if selected.is_some_and(|m| !m.supported_reasoning_efforts.is_empty()) || effort.is_some() {
+            let mut options = vec![(None, "Codex default")];
+            if let Some(m) = selected {
+                options.extend(m.supported_reasoning_efforts.iter().map(|level| {
+                    (
+                        Some(level.reasoning_effort.clone()),
+                        level.reasoning_effort.as_str(),
+                    )
+                }));
+            }
             ui.horizontal(|ui| {
-                ui.label("Reasoning");
-                egui::ComboBox::from_id_salt((id, "codex_effort"))
-                    .selected_text(effort.as_deref().unwrap_or("Codex default"))
-                    .show_ui(ui, |ui| {
-                        ui.selectable_value(effort, None, "Codex default");
-                        if let Some(m) = selected {
-                            for level in &m.supported_reasoning_efforts {
-                                ui.selectable_value(
-                                    effort,
-                                    Some(level.reasoning_effort.clone()),
-                                    &level.reasoning_effort,
-                                )
-                                .on_hover_text(&level.description);
-                            }
-                        }
-                    });
+                let t = tokens::of(ui);
+                kit::text_line(ui, "Reasoning", ty::UI, t.p.text_secondary);
+                kit::select(ui, (id, "codex_effort"), 140.0, effort, &options);
             });
         }
     });

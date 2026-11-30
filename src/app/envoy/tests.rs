@@ -289,7 +289,7 @@ fn fixture_to_mcp_to_panel_approval_dry_live_and_secret_block() {
             "I checked the build; it is ready."
         };
         panel.set_edit(&id, edited);
-        let action = crate::ui::test_util::click_label("Send", |ui| {
+        let action = crate::ui::test_util::click_label("Send to Avery", |ui| {
             panel.show(
                 ui,
                 core.drafts(),
@@ -511,6 +511,7 @@ fn receipt_event(ts: &str) -> InboundEvent {
         text: "Fixture message".into(),
         kind: crate::envoy::channel::EventKind::AgentComms,
         permalink: None,
+        email: None,
     }
 }
 
@@ -1446,6 +1447,7 @@ fn events_waiting_too_long_turn_the_status_stuck_and_warn_once_per_half_hour() {
         stuck_events: 0,
         poll_stale: false,
         fact_finders: 0,
+        gmail: crate::envoy::gmail::GmailHealth::Off,
     };
     core.pending_since_ms = Some(now - STUCK_AFTER_MS);
     core.apply_status(&mut status);
@@ -1504,6 +1506,7 @@ fn a_silent_poll_loop_turns_the_status_stale_until_the_next_result() {
         stuck_events: 0,
         poll_stale: false,
         fact_finders: 0,
+        gmail: crate::envoy::gmail::GmailHealth::Off,
     };
     core.last_polled_ms = Some(now - POLL_STALE_MS);
     core.apply_status(&mut status);
@@ -1766,6 +1769,7 @@ fn envoy_asks_karl_then_delivers_a_new_event_before_the_answer() {
             stuck_events: 0,
             poll_stale: false,
             fact_finders: 0,
+            gmail: crate::envoy::gmail::GmailHealth::Off,
         },
     );
     let mut asks = Asks::new();
@@ -1936,6 +1940,7 @@ fn envoy_asks_karl_then_delivers_a_new_event_before_the_answer() {
             stuck_events: 0,
             poll_stale: false,
             fact_finders: 0,
+            gmail: crate::envoy::gmail::GmailHealth::Off,
         },
     );
     assert_eq!(
@@ -2644,6 +2649,7 @@ fn classified_reply(
         text: "What is the PR status?".into(),
         kind: crate::envoy::channel::EventKind::AgentComms,
         permalink: None,
+        email: None,
     };
     core.inbox.insert(event.clone());
     let mut args = json!({"in_reply_to":{"conversation":conversation,"ts":event.ts},"text":text,"rationale":"Source: fixture PR #123"});
@@ -2941,4 +2947,190 @@ fn draft_alert_names_destination_links_to_draft_and_keeps_envoy_attribution() {
     let ledger = core.draft_notice(&json!({"id":"envoy-draft-8", "text":"Finding",
         "ledger":{"directory":"stronghold", "title":"Release review"}}));
     assert!(ledger.message.contains("Ledger") && ledger.message.contains("Release review"));
+}
+
+#[test]
+fn slack_write_off_refuses_approval_and_revision_but_keeps_proposals_notes_and_their_feedback() {
+    use crate::envoy::settings::Source;
+    for dry_run in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let mut core = AppEnvoy::load(dir.path().into());
+        let (worker, commands, _updates) = Worker::test_pair();
+        core.worker = Some(worker);
+        core.handle = Some("envoy".into());
+        core.settings.dry_run = dry_run;
+        let call = |core: &mut AppEnvoy, method: &str, args: Value| {
+            core.request(&EnvoyCommand {
+                origin: crate::review::mark::Origin {
+                    terminal_handle: Some("envoy".into()),
+                    ..Default::default()
+                },
+                method: method.into(),
+                args,
+            })
+        };
+        let draft = classified_reply(
+            &mut core,
+            "C123",
+            "CI passed",
+            Some("factual"),
+            json!({"manual_approval":true}),
+        );
+        let proposal: Draft = serde_json::from_value(
+            call(&mut core, "envoy_propose_task", json!({"summary":"Rerun the e2e suite","why":"Asked in the thread","slack_link":"https://example.slack.com/archives/C123/p100000001"})).unwrap()["draft"].clone(),
+        )
+        .unwrap();
+        let on = core.settings.clone();
+        let mut off = on.clone();
+        off.sources.slack.write = false;
+        core.configure(off).unwrap();
+        let find =
+            |core: &AppEnvoy, id: &str| core.drafts().iter().find(|d| d.id == id).unwrap().clone();
+        let held = find(&core, &draft.id);
+        assert_eq!(held.hold.as_deref(), Some(Source::Slack.held()));
+        assert_eq!(
+            find(&core, &proposal.id),
+            proposal,
+            "proposals are not writes"
+        );
+
+        let approve = |core: &mut AppEnvoy| {
+            core.panel_action(
+                crate::ui::envoy::DraftAction::Approve {
+                    id: held.id.clone(),
+                    revision: held.revision,
+                    text: held.text.clone(),
+                },
+                false,
+                |_| panic!("not a task proposal"),
+            )
+            .1
+        };
+        assert_eq!(
+            approve(&mut core),
+            Err(Source::Slack.approval_refused().into())
+        );
+        assert_eq!(
+            find(&core, &draft.id),
+            held,
+            "a refused click changes nothing"
+        );
+        assert_eq!(
+            call(
+                &mut core,
+                "envoy_revise",
+                json!({"id":draft.id,"revision":held.revision,"text":"CI passed again","rationale":"Rechecked"})
+            ),
+            Err(Source::Slack.refusal())
+        );
+        call(
+            &mut core,
+            "envoy_note",
+            json!({"conversation":"C123","text":"Waiting on CI"}),
+        )
+        .unwrap();
+        call(&mut core, "envoy_propose_task", json!({"summary":"Bump the cache","why":"Asked","slack_link":"https://example.slack.com/archives/C123/p100000002"}))
+            .unwrap();
+
+        // Feedback on a held Slack draft waits; feedback on a proposal still reaches the Envoy.
+        for id in [&draft.id, &proposal.id] {
+            let revision = find(&core, id).revision;
+            core.panel_action(
+                crate::ui::envoy::DraftAction::Feedback {
+                    id: id.clone(),
+                    revision,
+                    text: "Shorter, please".into(),
+                },
+                false,
+                |_| false,
+            )
+            .1
+            .unwrap();
+        }
+        let (_, typed_for, _) = core.next_feedback(now_ms()).unwrap();
+        assert_eq!(typed_for, proposal.id);
+        core.queue().unwrap().delete(&proposal.id).unwrap();
+        assert!(core.next_feedback(now_ms()).is_none(), "no retry loop");
+        assert!(!commands.try_iter().any(|w| matches!(w, Work::Send { .. })));
+
+        core.configure(on).unwrap();
+        let (_, typed_for, _) = core.next_feedback(now_ms()).unwrap();
+        assert_eq!(
+            typed_for, draft.id,
+            "the waiting feedback goes out once write is back"
+        );
+    }
+}
+
+#[test]
+fn the_send_guard_refuses_a_read_only_destination() {
+    use crate::envoy::settings::Source;
+    let (worker, commands, _updates) = Worker::test_pair();
+    let draft = Draft::reply(
+        ReplyTo {
+            conversation: "C123".into(),
+            ts: "100.000001".into(),
+        },
+        None,
+        "CI passed".into(),
+        "Fixture".into(),
+        0,
+    );
+    let mut settings = EnvoySettings::default();
+    settings.sources.slack.write = false;
+    assert_eq!(
+        submit_send(&settings, Some(&worker), "draft-1", &draft),
+        Err(Source::Slack.held().into())
+    );
+    assert!(commands.try_iter().next().is_none());
+    settings.sources.slack.write = true;
+    submit_send(&settings, Some(&worker), "draft-1", &draft).unwrap();
+    assert!(matches!(
+        commands.try_iter().next(),
+        Some(Work::Send { .. })
+    ));
+}
+
+#[test]
+fn batch_lines_mark_read_only_sources_before_the_note() {
+    let typed_with = |write: bool| {
+        let dir = tempfile::tempdir().unwrap();
+        let mut core = AppEnvoy::load(dir.path().into());
+        core.handle = Some("term_envoy".into());
+        core.settings.sources.slack.write = write;
+        core.request(&envoy_command(
+            "envoy_note",
+            json!({"conversation":"C123","thread_ts":"1791299900.000001","text":"Waiting on CI"}),
+        ))
+        .unwrap();
+        let slack = receipt_event("1791299900.000001");
+        let mut gmail = receipt_event("1791299901.000001");
+        gmail.conversation = "gmail_18c0ffee".into();
+        let mut inbox = Inbox::default();
+        let batch = vec![slack, gmail];
+        for event in &batch {
+            inbox.insert(event.clone());
+        }
+        core.merge_polled(inbox, batch);
+        let (action, _) = core.next_forward(1_791_300_000_000, &[]).expect("batch");
+        typed(&action)
+    };
+    let on = typed_with(true);
+    let lines: Vec<&str> = on.split(" | ").collect();
+    assert_eq!(lines.len(), 2, "{on}");
+    assert!(!lines[0].contains("read-only source"), "{}", lines[0]);
+    assert!(lines[0].ends_with(" — note: Waiting on CI"), "{}", lines[0]);
+    assert!(
+        lines[1].ends_with(" — read-only source"),
+        "Gmail never writes: {}",
+        lines[1]
+    );
+    let off = typed_with(false);
+    let lines: Vec<&str> = off.split(" | ").collect();
+    assert!(
+        lines[0].ends_with(" — read-only source — note: Waiting on CI"),
+        "{}",
+        lines[0]
+    );
+    assert!(lines[1].ends_with(" — read-only source"), "{}", lines[1]);
 }

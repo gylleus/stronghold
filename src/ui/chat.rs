@@ -1,30 +1,29 @@
-//! The King's chat pane: header with the session state and buttons, the message list
-//! (user bubbles, markdown replies streaming in, collapsible tool rows, permission cards) and
-//! the input box.
+//! The King's chat pane, and the conversation view of any session transcript.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
-use eframe::egui::{self, Color32, RichText, Ui};
-use serde_json::Value;
+use eframe::egui::{self, Align, CornerRadius, Layout, Margin, RichText, TextStyle, Ui, UiBuilder};
 
 use crate::chat::SessionState;
-use crate::chat::context::{ContextGauge, Level};
 use crate::chat::history::HistoryChunk;
-use crate::chat::permissions::{
-    DESTRUCTIVE_TOOLS, own_tool, short_tool_name, summarize_input, truncate,
-};
+use crate::chat::permissions::truncate;
 use crate::chat::say::split_say;
-use crate::chat::transcript::{ChatItem, Decision, PermissionCard, ToolCall, Transcript};
-use crate::model::NodeId;
+use crate::chat::transcript::{ChatItem, Decision, ToolCall, Transcript};
+use crate::model::{ClanSnapshot, NodeId};
+use crate::ui::icons;
+use crate::ui::kit::{self, Face, Kind};
 use crate::ui::message_list::MessageList;
+use crate::ui::tokens::{self, Tone, Weight, radius, space, ty};
 
-/// Longest tool input/result shown in an expanded row.
-const MAX_DETAIL_CHARS: usize = 4000;
-
-/// User messages longer than this many lines show collapsed, with "Show more".
+/// User messages longer than this many lines offer an optional "Show less".
 const COLLAPSED_LINES: usize = 12;
 /// …or longer than this many characters.
 const COLLAPSED_CHARS: usize = 1200;
+/// The speaker's turns sit right of their avatar.
+const INDENT: f32 = 30.0;
+const AVATAR: f32 = 22.0;
+/// A speaker line and the gap under it.
+const SPEAKER_LINE: f32 = AVATAR + space::SM;
 
 /// Draft and focus state of the pane, kept by the app across frames.
 #[derive(Debug, Default)]
@@ -34,6 +33,9 @@ pub struct ChatPanelState {
     pub focus_input: bool,
     /// Scroll position and row heights of the message list.
     pub list: MessageList,
+    /// In a dock tab strip that carries the header's controls ([`king_strip`],
+    /// [`king_menu`]), so the pane draws no header row.
+    pub docked: bool,
 }
 
 /// A conversation read from a session transcript on disk (an agent's or a subagent's), with
@@ -49,6 +51,8 @@ pub struct TranscriptView {
     pub loaded: bool,
     /// A suggestion clicked in this transcript; the terminal pane asks before sending it.
     pub suggested_command: Option<String>,
+    /// Who speaks the agent's turns (its dwarf's name); "Agent" when unset.
+    pub speaker: Option<String>,
 }
 
 impl TranscriptView {
@@ -60,6 +64,7 @@ impl TranscriptView {
             read_to: 0,
             loaded: false,
             suggested_command: None,
+            speaker: None,
         }
     }
 
@@ -101,25 +106,41 @@ pub enum ChatAction {
     SelectNode(NodeId),
     /// The user flipped the Auto switch.
     SetAutoMode(bool),
+    /// Dictate into the input box.
+    Dictate,
+    OpenPalette,
+    /// Flip "Speak replies".
+    ToggleSpeakReplies,
 }
 
 /// What the pane reads each frame.
 pub struct ChatView<'a> {
     pub transcript: &'a Transcript,
     pub state: &'a SessionState,
-    /// Whether a node id names a node in the current snapshot (only those become links).
-    pub is_node: &'a dyn Fn(&NodeId) -> bool,
+    /// The name of a node id in the current snapshot, see [`node_names`]. Only nodes become
+    /// links.
+    pub node_name: &'a dyn Fn(&NodeId) -> Option<String>,
     /// The King's tool calls run without asking.
     pub auto_mode: bool,
+    /// The King's replies are spoken aloud.
+    pub speak_replies: bool,
 }
 
-/// Line under the input while auto mode is on.
+/// Names for node references: the node's label (its id when the label is blank), for nodes in
+/// `snapshot` only.
+pub fn node_names(snapshot: Option<&ClanSnapshot>) -> impl Fn(&NodeId) -> Option<String> + '_ {
+    move |id| {
+        let label = snapshot?.node(id)?.label.trim();
+        Some(if label.is_empty() {
+            id.0.clone()
+        } else {
+            label.to_owned()
+        })
+    }
+}
+
+/// Footer note while auto mode is on.
 pub const AUTO_HINT: &str = "Auto mode: the King's actions run without asking";
-
-/// Color of the auto mode badge, hint and notices.
-fn accent(ui: &Ui) -> Color32 {
-    ui.visuals().selection.bg_fill
-}
 
 /// Id of the input box, for focusing it from a shortcut.
 pub fn input_id() -> egui::Id {
@@ -129,39 +150,39 @@ pub fn input_id() -> egui::Id {
 /// Draws the pane into the rest of `ui`.
 pub fn chat_ui(ui: &mut Ui, state: &mut ChatPanelState, view: ChatView<'_>) -> Vec<ChatAction> {
     let mut actions = Vec::new();
-    let running = view.transcript.running;
-    let ready = *view.state == SessionState::Ready;
-    header(ui, &view, &mut actions);
-
+    header::header(ui, &view, state.docked, &mut actions);
     egui::Panel::bottom("king_chat_input_panel")
-        .frame(egui::Frame::NONE)
-        .show(ui, |ui| {
-            input_box(ui, state, ready, running, &mut actions);
-            if view.auto_mode {
-                ui.label(RichText::new(AUTO_HINT).small().color(accent(ui)));
-            }
-        });
-
+        // The panel clips at its edges; the margin leaves the focus ring room.
+        .frame(egui::Frame::NONE.inner_margin(Margin::symmetric(space::XS as i8, 0)))
+        .show_separator_line(false)
+        .show(ui, |ui| composer::bottom(ui, state, &view, &mut actions));
     if view.transcript.items.is_empty() {
         crate::ui::art::empty_state(
             ui,
             crate::ui::art::Portrait::King,
             96.0,
             "Ask the King",
-            "Ask him about the clan, or press Status report above.",
+            "Ask him about the clan, or run Status report from the palette.",
         );
     } else {
-        let thinking = running && !streaming_text(view.transcript);
+        ui.add_space(space::MD);
+        let thinking = view.transcript.running && !streaming_text(view.transcript);
+        let cx = Cx {
+            names: view.node_name,
+            base: None,
+            voice: Voice {
+                name: "King",
+                face: Avatar::Icon(icons::CROWN),
+                tone: Tone::Warning,
+            },
+        };
         if let Some(id) = conversation(
             ui,
             "king_chat_messages",
             &mut state.list,
             view.transcript,
             thinking,
-            LinkContext {
-                is_node: view.is_node,
-                base: None,
-            },
+            &cx,
             &mut actions,
         ) {
             actions.push(ChatAction::SelectNode(id));
@@ -170,116 +191,300 @@ pub fn chat_ui(ui: &mut Ui, state: &mut ChatPanelState, view: ChatView<'_>) -> V
     actions
 }
 
-struct LinkContext<'a> {
-    is_node: &'a dyn Fn(&NodeId) -> bool,
-    base: Option<&'a std::path::Path>,
+/// Whether Compact can be sent now: the session is ready and no turn runs.
+fn can_compact(state: &SessionState, running: bool) -> bool {
+    *state == SessionState::Ready && !running
 }
 
-/// The message list of `items` (plus a "thinking…" row when `thinking`), drawing only the rows
-/// in view. Returns a node whose link was clicked; permission answers go to `actions`.
+/// Who speaks the agent's side of a conversation.
+struct Voice<'a> {
+    name: &'a str,
+    face: Avatar,
+    tone: Tone,
+}
+
+enum Avatar {
+    Icon(char),
+    Initials(String),
+}
+
+impl<'a> Voice<'a> {
+    /// A transcript's agent: its dwarf's name and initials, or a generic robot.
+    fn agent(name: Option<&'a str>) -> Self {
+        let name = name.map(str::trim).filter(|n| !n.is_empty());
+        Voice {
+            name: name.unwrap_or("Agent"),
+            face: name.map_or(Avatar::Icon(icons::ROBOT), |n| {
+                Avatar::Initials(initials(n))
+            }),
+            tone: Tone::Info,
+        }
+    }
+
+    fn face(&self) -> Face<'_> {
+        match &self.face {
+            Avatar::Icon(glyph) => Face::Icon(*glyph),
+            Avatar::Initials(s) => Face::Initials(s),
+        }
+    }
+}
+
+/// "Dvalin Copperkey" → "DC".
+fn initials(name: &str) -> String {
+    name.split_whitespace()
+        .filter_map(|w| w.chars().next())
+        .take(2)
+        .flat_map(char::to_uppercase)
+        .collect()
+}
+
+/// What a conversation needs besides its transcript.
+struct Cx<'a> {
+    names: &'a dyn Fn(&NodeId) -> Option<String>,
+    /// Relative links resolve against this (the agent's worktree).
+    base: Option<&'a Path>,
+    voice: Voice<'a>,
+}
+
+/// One row of the message list.
+enum Row<'a> {
+    /// An item and its index in the transcript.
+    Item(usize, &'a ChatItem),
+    /// Consecutive tool calls, and the transcript index of the first.
+    Tools(Vec<&'a ToolCall>, usize),
+    /// The agent is at work and nothing streams yet.
+    Thinking,
+}
+
+impl Row<'_> {
+    /// Part of the speaker's turn, indented under their avatar. The user's messages, notes,
+    /// agent mail and errors span the whole width.
+    fn in_turn(&self) -> bool {
+        !matches!(
+            self,
+            Row::Item(
+                _,
+                ChatItem::User(_)
+                    | ChatItem::VoiceUser(_)
+                    | ChatItem::Inbox(_)
+                    | ChatItem::AgentTraffic(_)
+                    | ChatItem::Notice(_)
+                    | ChatItem::System(_)
+                    | ChatItem::CommandOutput(_)
+                    | ChatItem::Error(_),
+            )
+        )
+    }
+
+    fn source(&self) -> Option<usize> {
+        match self {
+            Row::Item(source, _) | Row::Tools(_, source) => Some(*source),
+            Row::Thinking => None,
+        }
+    }
+}
+
+/// The list's rows: tool calls without their own text grouped, empty replies dropped.
+fn rows<'a>(items: &[(usize, &'a ChatItem)], thinking: bool) -> Vec<Row<'a>> {
+    let mut rows: Vec<Row<'a>> = Vec::new();
+    for &(source, item) in items {
+        match item {
+            ChatItem::Assistant { text, .. } if text.trim().is_empty() => continue,
+            ChatItem::Tool(call) if tool_history::text(call).is_none() => {
+                if let Some(Row::Tools(calls, _)) = rows.last_mut() {
+                    calls.push(call);
+                } else {
+                    rows.push(Row::Tools(vec![call], source));
+                }
+                continue;
+            }
+            _ => {}
+        }
+        rows.push(Row::Item(source, item));
+    }
+    if thinking {
+        rows.push(Row::Thinking);
+    }
+    rows
+}
+
+/// Which rows begin a turn of the speaker's: their first row after anything else.
+fn turn_starts(rows: &[Row]) -> Vec<bool> {
+    (0..rows.len())
+        .map(|i| rows[i].in_turn() && (i == 0 || !rows[i - 1].in_turn()))
+        .collect()
+}
+
+/// The message list of `transcript` (plus a "working…" row when `thinking`), drawing only the
+/// rows in view. Returns a node whose link was clicked; permission answers go to `actions`.
 fn conversation(
     ui: &mut Ui,
     id_salt: impl std::hash::Hash + std::fmt::Debug,
     list: &mut MessageList,
     transcript: &Transcript,
     thinking: bool,
-    links: LinkContext<'_>,
+    cx: &Cx<'_>,
     actions: &mut Vec<ChatAction>,
 ) -> Option<NodeId> {
-    let mut clicked = None;
-    let id = ui.make_persistent_id(&id_salt);
-    let hidden = transcript
-        .items
-        .iter()
-        .filter(|item| matches!(item, ChatItem::AgentTraffic(_)))
-        .count();
-    let mut show = ui.data(|data| {
-        data.get_temp::<bool>(id.with("agent_traffic"))
-            .unwrap_or(false)
-    });
-    if hidden > 0 {
-        let label = if show {
-            "Hide agent messages".to_owned()
-        } else {
-            format!("{hidden} agent messages hidden")
+    let t = tokens::of(ui);
+    ui.push_id((&id_salt, &transcript.session_id), |ui| {
+        let body = ty::BODY.resolve(ui.ctx());
+        ui.style_mut().text_styles.insert(TextStyle::Body, body);
+        ui.visuals_mut().widgets.noninteractive.fg_stroke.color = t.p.text;
+        let id = ui.make_persistent_id(&id_salt);
+        let hidden = transcript
+            .items
+            .iter()
+            .filter(|item| matches!(item, ChatItem::AgentTraffic(_)))
+            .count();
+        let mut show = ui.data(|data| {
+            data.get_temp::<bool>(id.with("agent_traffic"))
+                .unwrap_or(false)
+        });
+        if hidden > 0 {
+            let label = if show {
+                "Hide agent messages".to_owned()
+            } else {
+                format!("{hidden} agent messages hidden")
+            };
+            if ui.add(kit::button(Kind::Ghost, &label).small()).clicked() {
+                show = !show;
+                ui.data_mut(|data| data.insert_temp(id.with("agent_traffic"), show));
+                list.reset();
+            }
+        }
+        let items: Vec<_> = transcript
+            .items
+            .iter()
+            .enumerate()
+            .filter(|(_, item)| show || !matches!(item, ChatItem::AgentTraffic(_)))
+            .collect();
+        let rows = rows(&items, thinking);
+        let starts = turn_starts(&rows);
+        let now = jiff::Zoned::now();
+        let metrics = TextMetrics::of(ui);
+        let estimate = |i: usize, width: f32| {
+            estimate_row(&rows[i], width, &metrics) + if starts[i] { SPEAKER_LINE } else { 0.0 }
         };
-        if ui
-            .add(egui::Button::new(RichText::new(label).small().weak()).frame(false))
-            .clicked()
-        {
-            show = !show;
-            ui.data_mut(|data| data.insert_temp(id.with("agent_traffic"), show));
-            list.reset();
-        }
-    }
-    let items: Vec<_> = transcript
-        .items
-        .iter()
-        .enumerate()
-        .filter(|(_, item)| show || !matches!(item, ChatItem::AgentTraffic(_)))
-        .collect();
-    let now = jiff::Zoned::now();
-    let timestamp_height =
-        ui.text_style_height(&egui::TextStyle::Small) + ui.spacing().item_spacing.y;
-    let len = items.len() + usize::from(thinking);
-    let metrics = TextMetrics::of(ui);
-    let estimate = |i: usize, width: f32| {
-        items.get(i).map_or(metrics.row, |(_, item)| {
-            estimate_height(item, width, &metrics)
-        }) + if items
-            .get(i)
-            .is_some_and(|(source, _)| transcript.timestamp(*source).is_some())
-        {
-            timestamp_height
-        } else {
-            0.0
-        }
-    };
-    list.show(ui, id_salt, len, &estimate, &mut |ui, i| {
-        let Some((source, item)) = items.get(i) else {
-            ui.horizontal(|ui| {
-                ui.spinner();
-                ui.weak(WORKING);
-            });
-            return;
-        };
-        if let Some(id) = item_ui(ui, item, links.is_node, actions, links.base) {
-            clicked = Some(id);
-        }
-        if let Some(timestamp) = transcript.timestamp(*source) {
-            message_timestamp(
-                ui,
-                timestamp,
-                &now,
-                matches!(item, ChatItem::User(_) | ChatItem::VoiceUser(_)),
-            );
+        let mut clicked = None;
+        list.show(ui, &id_salt, rows.len(), &estimate, &mut |ui, i| {
+            let row = &rows[i];
+            // Times show where a turn begins and on rows outside turns.
+            let when = (starts[i] || !row.in_turn())
+                .then(|| row.source().and_then(|s| transcript.timestamp(s)))
+                .flatten()
+                .map(|ts| timestamp_labels(ts, &now));
+            let selected = match row {
+                Row::Item(_, item) if !row.in_turn() => {
+                    item_ui(ui, item, when.as_ref(), cx, actions)
+                }
+                _ => {
+                    if starts[i] {
+                        speaker_line(ui, &cx.voice, when.as_ref());
+                        ui.add_space(space::SM);
+                    }
+                    indented(ui, |ui| match row {
+                        Row::Item(_, item) => item_ui(ui, item, None, cx, actions),
+                        Row::Tools(calls, _) => {
+                            if let [call] = calls.as_slice() {
+                                tools::tool_row(ui, id, call);
+                            } else {
+                                tools::tool_group(ui, id, calls);
+                            }
+                            None
+                        }
+                        Row::Thinking => {
+                            note(ui, true, WORKING);
+                            None
+                        }
+                    })
+                }
+            };
+            if selected.is_some() {
+                clicked = selected;
+            }
+        });
+        clicked
+    })
+    .inner
+}
+
+/// `body` indented to the speaker's text column.
+fn indented<R>(ui: &mut Ui, body: impl FnOnce(&mut Ui) -> R) -> R {
+    let mut rect = ui.available_rect_before_wrap();
+    rect.min.x += INDENT;
+    ui.scope_builder(
+        UiBuilder::new()
+            .max_rect(rect)
+            .layout(Layout::top_down(Align::Min)),
+        body,
+    )
+    .inner
+}
+
+/// The speaker's avatar, name and the time their turn began.
+fn speaker_line(ui: &mut Ui, voice: &Voice<'_>, when: Option<&(String, String)>) {
+    let t = tokens::of(ui);
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = space::MD;
+        kit::avatar(ui, voice.face(), voice.tone, AVATAR);
+        kit::text_line(ui, voice.name, ty::LABEL, t.p.text);
+        if let Some((short, full)) = when {
+            kit::text_line(ui, short, ty::SMALL, t.p.text_tertiary).on_hover_text(full);
         }
     });
-    clicked
+}
+
+/// A quiet line: loading, an empty conversation, the agent at work.
+fn note(ui: &mut Ui, spinner: bool, text: &str) {
+    let t = tokens::of(ui);
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = space::SM;
+        if spinner {
+            ui.add(egui::Spinner::new().size(14.0).color(t.p.text_tertiary));
+        }
+        kit::text_line(ui, text, ty::SMALL, t.p.text_tertiary);
+    });
 }
 
 /// A conversation read from disk into the rest of `ui`: a spinner until its first chunk, a
 /// note when it is empty, else the message list (with a "working…" row while `running`).
-/// Returns a node whose link was clicked.
+/// Node references show their ids; returns a node whose link was clicked.
 pub fn transcript_conversation(
     ui: &mut Ui,
     id_salt: impl std::hash::Hash + std::fmt::Debug,
     view: Option<&mut TranscriptView>,
     running: bool,
     is_node: &dyn Fn(&NodeId) -> bool,
-    base: Option<&std::path::Path>,
+    base: Option<&Path>,
+) -> Option<NodeId> {
+    let names = markdown::names_from(is_node);
+    transcript_conversation_with_names(ui, id_salt, view, running, &names, base)
+}
+
+/// [`transcript_conversation`], node references shown by the name `names` gives them (see
+/// [`node_names`]).
+pub fn transcript_conversation_with_names(
+    ui: &mut Ui,
+    id_salt: impl std::hash::Hash + std::fmt::Debug,
+    view: Option<&mut TranscriptView>,
+    running: bool,
+    names: &dyn Fn(&NodeId) -> Option<String>,
+    base: Option<&Path>,
 ) -> Option<NodeId> {
     let Some(view) = view.filter(|v| v.loaded) else {
-        ui.horizontal(|ui| {
-            ui.spinner();
-            ui.weak("Loading the conversation…");
-        });
+        note(ui, true, "Loading the conversation…");
         return None;
     };
     if view.transcript.items.is_empty() {
-        ui.weak("No messages yet.");
+        note(ui, false, "No messages yet.");
         return None;
     }
+    let cx = Cx {
+        names,
+        base,
+        voice: Voice::agent(view.speaker.as_deref()),
+    };
     let mut actions = Vec::new();
     let selected = conversation(
         ui,
@@ -287,7 +492,7 @@ pub fn transcript_conversation(
         &mut view.list,
         &view.transcript,
         running,
-        LinkContext { is_node, base },
+        &cx,
         &mut actions,
     );
     for action in actions {
@@ -318,31 +523,10 @@ fn timestamp_labels(timestamp: jiff::Timestamp, now: &jiff::Zoned) -> (String, S
     )
 }
 
-fn message_timestamp(ui: &mut Ui, timestamp: jiff::Timestamp, now: &jiff::Zoned, user: bool) {
-    let (short, full) = timestamp_labels(timestamp, now);
-    let layout = if user {
-        egui::Layout::right_to_left(egui::Align::Center)
-    } else {
-        egui::Layout::left_to_right(egui::Align::Center)
-    };
-    let size = egui::vec2(
-        ui.available_width(),
-        ui.text_style_height(&egui::TextStyle::Small),
-    );
-    ui.allocate_ui_with_layout(size, layout, |ui| {
-        ui.label(
-            RichText::new(short)
-                .small()
-                .color(ui.visuals().weak_text_color()),
-        )
-        .on_hover_text(full);
-    });
-}
-
 /// The last row of a conversation whose agent is at work.
 pub const WORKING: &str = "working…";
 
-/// Row height and average character width of the body font, for estimating row heights.
+/// Line height and average character width of the reading text, for estimating row heights.
 struct TextMetrics {
     row: f32,
     char_width: f32,
@@ -350,11 +534,11 @@ struct TextMetrics {
 
 impl TextMetrics {
     fn of(ui: &Ui) -> Self {
-        let font = egui::TextStyle::Body.resolve(ui.style());
-        ui.ctx().fonts_mut(|f| Self {
-            row: f.row_height(&font),
-            char_width: f.glyph_width(&font, 'n'),
-        })
+        let font = TextStyle::Body.resolve(ui.style());
+        Self {
+            row: markdown::line_height(font.size),
+            char_width: ui.ctx().fonts_mut(|f| f.glyph_width(&font, 'n')),
+        }
     }
 
     /// Height of `text` wrapped at `width`.
@@ -368,19 +552,20 @@ impl TextMetrics {
     }
 }
 
+fn estimate_row(row: &Row, width: f32, m: &TextMetrics) -> f32 {
+    match row {
+        Row::Thinking => m.row,
+        Row::Tools(calls, _) => tools::estimate(calls.len()),
+        Row::Item(_, item) if row.in_turn() => estimate_height(item, width - INDENT, m),
+        Row::Item(_, item) => estimate_height(item, width, m),
+    }
+}
+
 /// A guess at the height of `item` at `width`, before it is first drawn.
 fn estimate_height(item: &ChatItem, width: f32, m: &TextMetrics) -> f32 {
     match item {
         ChatItem::User(text) | ChatItem::VoiceUser(text) => {
-            let shown: String = if is_long(text) {
-                text.lines()
-                    .take(COLLAPSED_LINES)
-                    .collect::<Vec<_>>()
-                    .join("\n")
-            } else {
-                text.clone()
-            };
-            m.text_height(&shown, width * 0.8 - 24.0) + 14.0
+            m.text_height(text, width * 0.82 - 28.0) + 20.0
         }
         ChatItem::Inbox(message) => m.text_height(&message.message, width) + m.row * 3.0,
         ChatItem::Assistant { text, .. } => {
@@ -388,9 +573,9 @@ fn estimate_height(item: &ChatItem, width: f32, m: &TextMetrics) -> f32 {
             m.text_height(text, width) + m.row * (0.5 + 3.0 * text.matches('!').count() as f32)
         }
         ChatItem::AgentTraffic(text) => m.text_height(text, width),
-        ChatItem::CommandOutput(text) => m.text_height(text, width) + 20.0,
-        ChatItem::Permission(card) if card.decision.is_none() => m.row * 8.0,
-        ChatItem::Error(text) => m.text_height(text, width),
+        ChatItem::CommandOutput(text) => m.text_height(text, width) + 40.0,
+        ChatItem::Permission(card) if card.decision.is_none() => m.row * 9.0,
+        ChatItem::Error(text) => m.text_height(text, width) + 20.0,
         ChatItem::Tool(call) => {
             tool_history::text(call).map_or(m.row, |text| m.text_height(&text, width) + m.row * 4.0)
         }
@@ -406,343 +591,135 @@ fn streaming_text(transcript: &Transcript) -> bool {
     )
 }
 
-/// Label and color of the session state.
-pub fn state_text(
-    state: &SessionState,
-    running: bool,
-    visuals: &egui::Visuals,
-) -> (String, Color32) {
-    match state {
-        SessionState::Ready if running => ("running".into(), visuals.warn_fg_color),
-        SessionState::Ready => ("ready".into(), Color32::from_rgb(0x4c, 0xaf, 0x50)),
-        SessionState::Starting => ("starting…".into(), visuals.weak_text_color()),
-        SessionState::Crashed { retry_in, .. } => (
-            format!("crashed · restarting in {}s", retry_in.as_secs().max(1)),
-            visuals.error_fg_color,
-        ),
-        SessionState::Unavailable(_) => ("unavailable".into(), visuals.error_fg_color),
-        SessionState::Stopped => ("stopped".into(), visuals.weak_text_color()),
-    }
-}
-
-fn header(ui: &mut Ui, view: &ChatView<'_>, actions: &mut Vec<ChatAction>) {
-    let running = view.transcript.running;
-    ui.horizontal(|ui| {
-        ui.add(crate::ui::art::king_avatar(
-            ui.ctx(),
-            ui.text_style_height(&egui::TextStyle::Body) + 4.0,
-        ));
-        ui.label(RichText::new("Chat").strong());
-        let (text, color) = state_text(view.state, running, ui.visuals());
-        ui.label(RichText::new(format!("● {text}")).color(color))
-            .on_hover_text(match view.state {
-                SessionState::Crashed { reason, .. } => reason.as_str(),
-                _ => "The King's Claude Code session",
-            });
-        if view.auto_mode {
-            auto_badge(ui);
-        }
-        model_label(ui, view.transcript.model.as_deref());
-        if let Some(gauge) = view.transcript.context_gauge() {
-            context_gauge(ui, &gauge);
-        }
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if ui
-                .button("New chat")
-                .on_hover_text("Start a fresh conversation")
-                .clicked()
-            {
-                actions.push(ChatAction::NewChat);
-            }
-            let mut auto = view.auto_mode;
-            if ui
-                .toggle_value(&mut auto, "Auto")
-                .on_hover_text(
-                    "Auto mode: every tool call of the King's (Stronghold sends, keys, closes, \
-                     spawns and whip changes, file reads, web fetches, other MCP servers) \
-                     runs without asking. close_agents still dry-runs unless told otherwise.",
-                )
-                .changed()
-            {
-                actions.push(ChatAction::SetAutoMode(auto));
-            }
-            // Status report is in the top bar, right above this header.
-            if running
-                && ui
-                    .button("⏹ Stop")
-                    .on_hover_text("Interrupt this turn")
-                    .clicked()
-            {
-                actions.push(ChatAction::Interrupt);
-            }
-        });
-    });
-    if let Some(gauge) = view
-        .transcript
-        .context_gauge()
-        .filter(ContextGauge::offers_actions)
-    {
-        context_offer(ui, &gauge, can_compact(view), actions);
-    }
-    if let SessionState::Unavailable(hint) = view.state {
-        ui.colored_label(ui.visuals().error_fg_color, hint);
-        if ui.button("Retry").clicked() {
-            actions.push(ChatAction::Retry);
-        }
-    }
-    ui.separator();
-}
-
-/// Color of the context gauge at `level`.
-pub fn context_color(level: Level, visuals: &egui::Visuals) -> Color32 {
-    match level {
-        Level::Normal => visuals.weak_text_color(),
-        Level::Warn => visuals.warn_fg_color,
-        Level::Critical => visuals.error_fg_color,
-    }
-}
-
-/// A short bar and the percent of the context window in use, tokens in the tooltip.
-fn context_gauge(ui: &mut Ui, gauge: &ContextGauge) {
-    let color = context_color(gauge.level(), ui.visuals());
-    let fraction = (gauge.percent() / 100.0).clamp(0.0, 1.0);
-    let response = ui
-        .scope(|ui| {
-            ui.spacing_mut().item_spacing.x = 4.0;
-            let bar_height = ui.text_style_height(&egui::TextStyle::Small);
-            ui.add(
-                egui::ProgressBar::new(fraction)
-                    .desired_width(40.0)
-                    .desired_height(bar_height * 0.5)
-                    .fill(color),
-            );
-            ui.label(
-                RichText::new(format!("{:.0}%", gauge.percent()))
-                    .small()
-                    .color(color),
-            );
-        })
-        .response;
-    response.on_hover_text(gauge.tooltip());
-}
-
-/// Whether Compact can be sent now: the session is ready and no turn runs.
-fn can_compact(view: &ChatView<'_>) -> bool {
-    *view.state == SessionState::Ready && !view.transcript.running
-}
-
-/// The line under the header once the context is nearly full: Compact and New chat.
-fn context_offer(
-    ui: &mut Ui,
-    gauge: &ContextGauge,
-    can_compact: bool,
-    actions: &mut Vec<ChatAction>,
-) {
-    let color = context_color(gauge.level(), ui.visuals());
-    ui.horizontal_wrapped(|ui| {
-        ui.label(
-            RichText::new(format!(
-                "Context {:.0}% full: compact it or start a new chat.",
-                gauge.percent()
-            ))
-            .color(color),
-        )
-        .on_hover_text(gauge.tooltip());
-        if ui
-            .add_enabled(can_compact, egui::Button::new("Compact"))
-            .on_hover_text("Send /compact: the King summarizes the conversation so far")
-            .on_disabled_hover_text("Wait for the King to finish this turn")
-            .clicked()
-        {
-            actions.push(ChatAction::Compact);
-        }
-        if ui
-            .button("New chat")
-            .on_hover_text("Start a fresh conversation")
-            .clicked()
-        {
-            actions.push(ChatAction::NewChat);
-        }
-    });
-}
-
-fn auto_badge(ui: &mut Ui) {
-    egui::Frame::new()
-        .fill(accent(ui))
-        .corner_radius(4.0)
-        .inner_margin(egui::Margin::symmetric(5, 1))
-        .show(ui, |ui| {
-            ui.label(
-                RichText::new("AUTO")
-                    .small()
-                    .strong()
-                    .color(ui.visuals().selection.stroke.color),
-            )
-        })
-        .response
-        .on_hover_text("Auto mode is on: the King's actions run without asking");
-}
-
-fn input_box(
-    ui: &mut Ui,
-    state: &mut ChatPanelState,
-    ready: bool,
-    running: bool,
-    actions: &mut Vec<ChatAction>,
-) {
-    ui.add_space(4.0);
-    let id = input_id();
-    let can_send = ready && !running && !state.draft.trim().is_empty();
-    // Enter sends; take it before the text box sees it (Shift+Enter still adds a line).
-    let enter = ready
-        && ui.memory(|m| m.has_focus(id))
-        && ui.input_mut(|i| crate::ui::terminal::take_submit_enter(&mut i.events));
-    let response = ui.add_enabled(
-        ready,
-        egui::TextEdit::multiline(&mut state.draft)
-            .id(id)
-            .hint_text("Ask the King…  Enter sends, Shift+Enter adds a line")
-            .desired_rows(2)
-            .desired_width(f32::INFINITY),
-    );
-    if state.focus_input && ready {
-        response.request_focus();
-        state.focus_input = false;
-    }
-    crate::ui::widgets::focus_ring(ui, &response);
-    let clicked = ui
-        .horizontal(|ui| {
-            let send = ui
-                .add_enabled(
-                    can_send,
-                    crate::ui::widgets::primary_button(ui, can_send, "Send"),
-                )
-                .clicked();
-            if !ready {
-                ui.weak("waiting for the session…");
-            } else if running {
-                ui.weak("the King is answering…");
-            }
-            send
-        })
-        .inner;
-    if (enter || clicked) && can_send {
-        actions.push(ChatAction::Send(std::mem::take(&mut state.draft)));
-    }
-}
-
-/// Draws one message; returns a node whose link was clicked.
+/// Draws one item; returns a node whose link was clicked. `when` is `None` inside a turn.
 fn item_ui(
     ui: &mut Ui,
     item: &ChatItem,
-    is_node: &dyn Fn(&NodeId) -> bool,
+    when: Option<&(String, String)>,
+    cx: &Cx<'_>,
     actions: &mut Vec<ChatAction>,
-    base: Option<&std::path::Path>,
 ) -> Option<NodeId> {
+    let t = tokens::of(ui);
+    let full = |response: egui::Response| {
+        if let Some((_, full)) = when {
+            response.on_hover_text(full);
+        }
+    };
     match item {
-        ChatItem::Inbox(message) => {
-            let mut selected = None;
-            ui.group(|ui| {
-                ui.horizontal_wrapped(|ui| {
-                    ui.strong(format!("Agent · {} · {}", message.label, message.kind));
-                    if let Some(id) = &message.node_id {
-                        let node = NodeId(id.clone());
-                        if is_node(&node) && ui.link(id).clicked() {
-                            selected = Some(node);
-                        }
-                    }
-                    if !message.delivered {
-                        ui.weak("queued");
-                    }
-                });
-                selected = markdown::markdown_with_base(ui, &message.message, is_node, base)
-                    .or(selected.take());
-                if let Some(url) = &message.url {
-                    markdown::link_ui(ui, RichText::new(url), url);
-                }
-                ui.weak(crate::user::fill(
-                    "From an agent · not {user}'s instructions",
-                ));
-            });
-            return selected;
-        }
-        ChatItem::AgentTraffic(text) => {
-            ui.label(RichText::new(text).small().weak());
-        }
-        ChatItem::User(text) => user_bubble(ui, text),
-        ChatItem::VoiceUser(text) => user_bubble(ui, &voice_bubble_text(text)),
+        ChatItem::Inbox(message) => return inbox_card(ui, message, when, cx),
+        ChatItem::AgentTraffic(text) => full(kit::text(ui, text, ty::SMALL, t.p.text_tertiary)),
+        ChatItem::User(text) => user_bubble(ui, text, when.map(|(_, full)| full.clone())),
+        ChatItem::VoiceUser(text) => user_bubble(
+            ui,
+            &voice_bubble_text(text),
+            when.map(|(_, full)| full.clone()),
+        ),
         ChatItem::Assistant { text, .. } => {
             let split = split_say(text);
             if let Some(say) = split.say.as_deref().filter(|s| !s.is_empty()) {
                 say_line(ui, say);
                 if !split.rest.trim().is_empty() {
-                    ui.add_space(4.0);
+                    ui.add_space(space::XS);
                 }
             }
             if split.say.is_none() || !split.rest.trim().is_empty() {
-                let selected = markdown::markdown_with_base(ui, &split.rest, is_node, base);
+                let selected = markdown::markdown_with_names(ui, &split.rest, cx.names, cx.base);
                 shell_suggestions::show(ui, &split.rest, actions);
                 return selected;
             }
         }
+        // Other tool calls are grouped in their own rows.
         ChatItem::Tool(call) => {
-            if let Some(text) = tool_history::text(call) {
-                return markdown::markdown_with_base(ui, &text, is_node, base);
-            }
-            tool_row(ui, call);
+            return tool_history::text(call)
+                .and_then(|text| markdown::markdown_with_names(ui, &text, cx.names, cx.base));
         }
-        ChatItem::CommandOutput(text) => code_block(ui, text),
-        ChatItem::Permission(card) => permission_card(ui, card, actions),
-        ChatItem::Notice(text) => {
-            ui.weak(RichText::new(text).italics());
-        }
-        ChatItem::System(text) => {
+        ChatItem::CommandOutput(text) => markdown::code_block(ui, "Output", text),
+        ChatItem::Permission(card) => permission::card(ui, card, cx.names, actions),
+        ChatItem::Notice(text) => full(
             ui.label(
-                RichText::new(format!("⚙ {text}"))
+                RichText::new(text)
                     .small()
                     .italics()
-                    .color(accent(ui)),
-            );
+                    .color(t.p.text_tertiary),
+            ),
+        ),
+        ChatItem::System(text) => {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = space::SM;
+                kit::icon_text(ui, icons::GEAR, 13.0, t.p.accent_text);
+                full(kit::text(ui, text, ty::SMALL, t.p.text_secondary));
+            });
         }
         ChatItem::Error(text) => {
-            ui.colored_label(ui.visuals().error_fg_color, text);
+            kit::callout(ui, Tone::Danger, icons::WARNING_CIRCLE, |ui| {
+                full(kit::text(ui, text, ty::UI, t.p.text));
+            });
         }
     }
     None
 }
 
-/// Marker in front of the King's spoken line.
-pub const SAY_MARKER: &str = "🔊";
-
-/// The reply's spoken line (`<say>…</say>`): a highlighted summary above the rest, with the
-/// speaker icon, or an accent bar where the font lacks it.
-fn say_line(ui: &mut Ui, say: &str) {
-    let accent = accent(ui);
-    let has_icon = can_draw(ui, SAY_MARKER);
-    let frame = egui::Frame::new()
-        .fill(accent.gamma_multiply(0.18))
-        .corner_radius(8.0)
-        .inner_margin(egui::Margin::symmetric(10, 6))
-        .show(ui, |ui| {
-            ui.horizontal_wrapped(|ui| {
-                if has_icon {
-                    ui.label(SAY_MARKER);
+/// A message an agent sent the King, marked as not from the user.
+fn inbox_card(
+    ui: &mut Ui,
+    message: &crate::king_inbox::InboxMessage,
+    when: Option<&(String, String)>,
+    cx: &Cx<'_>,
+) -> Option<NodeId> {
+    let t = tokens::of(ui);
+    let mut selected = None;
+    kit::card_frame(ui.ctx()).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        ui.spacing_mut().item_spacing.y = space::SM;
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing.x = space::SM;
+            kit::avatar(ui, Face::Icon(icons::ROBOT), Tone::Info, 20.0);
+            kit::text(ui, &message.label, ty::LABEL, t.p.text);
+            kit::pill(ui, Tone::Neutral, false, &message.kind);
+            if let Some(id) = &message.node_id {
+                let node = NodeId(id.clone());
+                let font = ty::SMALL.weight(Weight::Medium).resolve(ui.ctx());
+                if let Some(name) = (cx.names)(&node)
+                    && markdown::node_link(ui, RichText::new(name).font(font), &node).clicked()
+                {
+                    selected = Some(node);
                 }
-                ui.add(egui::Label::new(RichText::new(say).strong()).wrap());
-            });
+            }
+            if !message.delivered {
+                kit::pill(ui, Tone::Warning, false, "queued");
+            }
+            if let Some((short, full)) = when {
+                kit::text_line(ui, short, ty::SMALL, t.p.text_tertiary).on_hover_text(full);
+            }
         });
-    if !has_icon {
-        let rect = frame.response.rect;
-        let bar = egui::Rect::from_min_max(rect.min, egui::pos2(rect.min.x + 3.0, rect.max.y));
-        ui.painter().rect_filled(bar, 1.5, accent);
-    }
+        selected = markdown::markdown_with_names(ui, &message.message, cx.names, cx.base)
+            .or(selected.take());
+        if let Some(url) = &message.url {
+            link_ui(ui, RichText::new(url), url);
+        }
+        kit::text(
+            ui,
+            &crate::user::fill("From an agent · not {user}'s instructions"),
+            ty::SMALL,
+            t.p.text_tertiary,
+        );
+    });
+    selected
+}
+
+/// The reply's spoken line (`<say>…</say>`): a tinted summary above the rest.
+fn say_line(ui: &mut Ui, say: &str) {
+    let t = tokens::of(ui);
+    kit::callout(ui, Tone::Accent, icons::SPEAKER_HIGH, |ui| {
+        kit::text(ui, say, ty::BODY.weight(Weight::Medium), t.p.text);
+    });
 }
 
 /// Whether the body font draws the character `c` rather than the replacement glyph.
 pub fn can_draw(ui: &Ui, c: &str) -> bool {
     /// What egui draws for a missing glyph.
     const REPLACEMENT: char = '◻';
-    let font = egui::TextStyle::Body.resolve(ui.style());
+    let font = TextStyle::Body.resolve(ui.style());
     ui.ctx().fonts_mut(|f| {
         if f.has_glyphs(&font, c) {
             return true;
@@ -750,22 +727,19 @@ pub fn can_draw(ui: &Ui, c: &str) -> bool {
         // `has_glyphs` is also false for anything in the replacement glyph's own face (the
         // emoji font), so compare the drawn glyph's size with the replacement's (a glyph
         // that happens to match it counts as missing).
-        let galley = f.layout_no_wrap(format!("{c}{REPLACEMENT}"), font, Color32::WHITE);
+        let galley = f.layout_no_wrap(format!("{c}{REPLACEMENT}"), font, egui::Color32::WHITE);
         let glyphs: Vec<_> = galley.rows.iter().flat_map(|r| &r.row.glyphs).collect();
         matches!(glyphs.as_slice(), [a, b]
             if a.uv_rect.size != b.uv_rect.size)
     })
 }
 
-/// Marker in front of a message the user spoke (🎙 is not in egui's default fonts; 🎤 is).
-pub const VOICE_MARKER: &str = "🎤";
-
-/// A voice message's bubble text.
+/// A voice message's bubble text: the mic icon, then the message.
 pub fn voice_bubble_text(text: &str) -> String {
-    format!("{VOICE_MARKER} {text}")
+    format!("{} {text}", icons::MIC)
 }
 
-/// Whether a user message is long enough to show collapsed.
+/// Whether a user message is long enough to offer a collapse toggle.
 fn is_long(text: &str) -> bool {
     text.len() > COLLAPSED_CHARS || text.lines().count() > COLLAPSED_LINES
 }
@@ -788,19 +762,27 @@ fn collapsed(text: &str) -> String {
 /// Text of the toggle under a collapsed message.
 pub const SHOW_MORE: &str = "Show more";
 
-fn user_bubble(ui: &mut Ui, text: &str) {
+/// The user's message: a right-aligned neutral bubble; `when` shows on hover.
+fn user_bubble(ui: &mut Ui, text: &str, when: Option<String>) {
+    let t = tokens::of(ui);
     let long = is_long(text);
     let id = ui.id().with("expanded");
-    let mut expanded = long && ui.data(|d| d.get_temp::<bool>(id).unwrap_or(false));
-    ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
-        egui::Frame::new()
-            .fill(ui.visuals().selection.bg_fill.gamma_multiply(0.35))
-            .corner_radius(10.0)
-            .inner_margin(egui::Margin::symmetric(12, 7))
+    let mut expanded = long && ui.data(|d| d.get_temp::<bool>(id).unwrap_or(true));
+    ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
+        let max = (ui.available_width() * 0.82).max(120.0);
+        let frame = egui::Frame::new()
+            .fill(t.p.active)
+            .corner_radius(CornerRadius {
+                nw: radius::XL,
+                ne: radius::XL,
+                sw: radius::XL,
+                se: radius::XS,
+            })
+            .inner_margin(Margin::symmetric(14, 10))
             .show(ui, |ui| {
-                ui.set_max_width(ui.available_width() * 0.8);
+                ui.set_max_width(max - 28.0);
                 // The bubble sits on the right; its lines read left to right.
-                ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| {
+                ui.with_layout(Layout::top_down(Align::Min), |ui| {
                     if long && !expanded {
                         bubble_text(ui, &collapsed(text));
                     } else {
@@ -808,303 +790,43 @@ fn user_bubble(ui: &mut Ui, text: &str) {
                     }
                     if long {
                         let label = if expanded { "Show less" } else { SHOW_MORE };
-                        if ui.link(RichText::new(label).small()).clicked() {
+                        let label = RichText::new(label)
+                            .small()
+                            .color(ui.visuals().hyperlink_color);
+                        if ui.link(label).clicked() {
                             expanded = !expanded;
                             ui.data_mut(|d| d.insert_temp(id, expanded));
                         }
                     }
                 });
             });
+        if let Some(when) = when {
+            frame.response.on_hover_text(when);
+        }
     });
 }
 
 /// A user message's text, its web links clickable.
 fn bubble_text(ui: &mut Ui, text: &str) {
     let mut spans = Vec::new();
-    push_plain(&mut spans, text, &|_| false, false);
-    if !spans.iter().any(|s| matches!(s, Span::Link { .. })) {
-        ui.add(egui::Label::new(text).wrap());
-        return;
-    }
-    ui.horizontal_wrapped(|ui| {
-        ui.spacing_mut().item_spacing.x = 0.0;
-        for span in spans {
-            match span {
-                Span::Link { text, url, .. } => link_ui(ui, RichText::new(text), &url),
-                Span::Plain(s) => {
-                    ui.label(s);
-                }
-                _ => {}
-            }
-        }
-    });
+    push_plain(&mut spans, text, &|_| None, false);
+    markdown::body_paragraph(ui, &spans);
 }
 
-/// `✓`, `✗` or `…` for a tool call's outcome.
-pub fn tool_status_mark(call: &ToolCall) -> &'static str {
-    match &call.result {
-        None => "…",
-        Some(r) if r.is_error => "✗",
-        Some(_) => "✓",
-    }
-}
-
-/// A tool row's title: name, outcome, what it ran on (the command, file, …) and, when auto
-/// mode allowed it, an `auto` marker.
-pub fn tool_title(call: &ToolCall) -> String {
-    let (name, rest) = tool_parts(call);
-    format!("🔧 {name} {}{rest}", tool_status_mark(call))
-}
-
-/// The text a tool row draws after its status icon: [`tool_title`] without the marks.
-pub fn tool_label(call: &ToolCall) -> String {
-    let (name, rest) = tool_parts(call);
-    format!("{name}{rest}")
-}
-
-/// A tool call's short name, and what follows it: ` · summary` and ` · auto`.
-fn tool_parts(call: &ToolCall) -> (String, String) {
-    if let Some(label) = receipt_label(call) {
-        return (
-            label,
-            if call.auto {
-                " · auto".into()
-            } else {
-                String::new()
-            },
-        );
-    }
-    let mut rest = String::new();
-    if let Some(summary) = call
-        .input
-        .as_ref()
-        .map(crate::claude::transcript::tool_summary)
-        .filter(|s| !s.is_empty())
-    {
-        rest.push_str(" · ");
-        rest.push_str(&summary);
-    }
-    if call.auto {
-        rest.push_str(" · auto");
-    }
-    (short_tool_name(&call.name), rest)
-}
-
-/// Reports and notifications read as one line; only a completed call claims success.
-fn receipt_label(call: &ToolCall) -> Option<String> {
-    let name = call.name.rsplit(['.', ':']).next().unwrap_or(&call.name);
-    let name = name.rsplit("__").next().unwrap_or(name);
-    let success = call.result.as_ref().is_some_and(|r| !r.is_error);
-    let (label, field) = match name {
-        "report_to_karl" => (
-            if success {
-                "Reported to {user}"
-            } else {
-                "Report to {user}"
-            },
-            "summary",
-        ),
-        "notify" => ("Notification", "title"),
-        "set_status" => (
-            if success {
-                "Status updated"
-            } else {
-                "Update status"
-            },
-            "summary",
-        ),
-        "mark_pr_ready" => (
-            if success {
-                "PR marked ready"
-            } else {
-                "Mark PR ready"
-            },
-            "pr_url",
-        ),
-        _ => return None,
-    };
-    let summary = call
-        .input
-        .as_ref()
-        .and_then(|input| input[field].as_str())
-        .unwrap_or("");
-    let summary = truncate(
-        &summary.split_whitespace().collect::<Vec<_>>().join(" "),
-        160,
-    );
-    let label = crate::user::fill(label);
-    Some(if summary.is_empty() {
-        label
-    } else {
-        format!("{label}: {summary}")
-    })
-}
-
-fn tool_row(ui: &mut Ui, call: &ToolCall) -> egui::CollapsingResponse<()> {
-    let visuals = ui.visuals();
-    let (icon, icon_color, color) = match &call.result {
-        Some(r) if r.is_error => (
-            crate::ui::icons::X,
-            visuals.error_fg_color,
-            visuals.error_fg_color,
-        ),
-        Some(_) => (
-            crate::ui::icons::CHECK,
-            crate::ui::clan_view::state_color(crate::model::NodeState::Done, visuals.dark_mode),
-            visuals.weak_text_color(),
-        ),
-        None => (
-            crate::ui::icons::HOURGLASS_HIGH,
-            visuals.weak_text_color(),
-            visuals.weak_text_color(),
-        ),
-    };
-    let mut title = crate::ui::icons::with_icon(
-        ui,
-        icon,
-        &tool_label(call),
-        egui::TextStyle::Small,
-        Some(color),
-    );
-    if let Some(section) = title.sections.first_mut() {
-        section.format.color = icon_color;
-    }
-    title.wrap.max_width = ui.available_width() - 24.0;
-    title.wrap.max_rows = 1;
-    egui::CollapsingHeader::new(title)
-        .id_salt(("chat_tool", &call.id))
-        .show_background(false)
-        .default_open(false)
-        .show(ui, |ui| {
-            if let Some(input) = &call.input {
-                ui.weak("Input");
-                code_block(ui, &truncate(&pretty(input), MAX_DETAIL_CHARS));
-            }
-            match &call.result {
-                Some(result) => {
-                    ui.weak(if result.is_error { "Error" } else { "Result" });
-                    code_block(ui, &truncate(&pretty_text(&result.text), MAX_DETAIL_CHARS));
-                }
-                None => {
-                    ui.weak("running…");
-                }
-            }
-        })
-}
-
-fn permission_card(ui: &mut Ui, card: &PermissionCard, actions: &mut Vec<ChatAction>) {
-    let request = &card.request;
-    let name = short_tool_name(&request.tool_name);
-    let reaches_agents =
-        own_tool(&request.tool_name).is_some_and(|t| DESTRUCTIVE_TOOLS.contains(&t));
-    if let Some(decision) = card.decision {
-        let text = match decision {
-            Decision::Allow => format!("✓ Approved {name}"),
-            Decision::AlwaysAllow => format!("✓ Approved {name} (always, this chat)"),
-            Decision::Deny => format!("✗ Denied {name}"),
-            Decision::Cancelled => format!("– {name}: request cancelled"),
-            Decision::Auto => format!("✓ Approved {name} (auto mode)"),
-        };
-        ui.weak(text);
-        return;
-    }
-    let accent = ui.visuals().warn_fg_color;
-    egui::Frame::group(ui.style())
-        .stroke(egui::Stroke::new(1.5, accent))
-        .show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            ui.label(
-                RichText::new(format!("Allow {name}?"))
-                    .strong()
-                    .color(accent),
-            );
-            if reaches_agents {
-                ui.weak("This acts on agents as the King; they treat it as your instruction.");
-            }
-            if let Some(description) = &request.description {
-                ui.weak(description);
-            }
-            egui::Grid::new(("perm_grid", &request.request_id))
-                .num_columns(2)
-                .spacing([8.0, 2.0])
-                .show(ui, |ui| {
-                    for (key, value) in summarize_input(&request.input, 240) {
-                        ui.weak(key);
-                        ui.add(egui::Label::new(value).wrap());
-                        ui.end_row();
-                    }
-                });
-            egui::CollapsingHeader::new(RichText::new("Full input").small())
-                .id_salt(("perm_input", &request.request_id))
-                .default_open(false)
-                .show(ui, |ui| {
-                    code_block(ui, &truncate(&pretty(&request.input), MAX_DETAIL_CHARS));
-                });
-            ui.horizontal_wrapped(|ui| {
-                let mut decide = |decision| {
-                    actions.push(ChatAction::Decide {
-                        request_id: request.request_id.clone(),
-                        decision,
-                    });
-                };
-                if ui.button(RichText::new("Approve").strong()).clicked() {
-                    decide(Decision::Allow);
-                }
-                if ui.button("Deny").clicked() {
-                    decide(Decision::Deny);
-                }
-                if ui.button("Always allow this tool for this chat").clicked() {
-                    decide(Decision::AlwaysAllow);
-                }
-            });
-        });
-}
-
-fn pretty(value: &Value) -> String {
-    serde_json::to_string_pretty(value).unwrap_or_else(|_| value.to_string())
-}
-
-/// Pretty-prints `text` when it is JSON.
-fn pretty_text(text: &str) -> String {
-    match serde_json::from_str::<Value>(text) {
-        Ok(v @ (Value::Object(_) | Value::Array(_))) => pretty(&v),
-        _ => text.to_owned(),
-    }
-}
-
-fn code_block(ui: &mut Ui, text: &str) {
-    let frame = egui::Frame::new()
-        .fill(ui.visuals().extreme_bg_color)
-        .corner_radius(6.0)
-        .inner_margin(egui::Margin::same(8))
-        .show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            crate::ui::file_links::text(ui, text, true);
-        });
-    // Hover reveals a copy button in the corner (contains_pointer, so it survives its own hover).
-    if frame.response.contains_pointer() {
-        let rect = frame.response.rect;
-        let button = egui::Rect::from_min_size(
-            egui::pos2(rect.right() - 54.0, rect.top() + 4.0),
-            egui::vec2(48.0, 20.0),
-        );
-        if ui
-            .put(button, egui::Button::new(RichText::new("Copy").small()))
-            .on_hover_text("Copy this block")
-            .clicked()
-        {
-            ui.ctx().copy_text(text.to_owned());
-        }
-    }
-}
-
+mod composer;
+mod header;
+pub use header::{king_menu, king_strip};
 mod markdown;
+mod permission;
 mod shell_suggestions;
 mod tool_history;
+mod tools;
 #[cfg(test)]
-use markdown::{Block, parse_blocks, parse_spans};
-pub use markdown::{PreparedMarkdown, is_web_url, markdown, markdown_with_base, trim_url};
-use markdown::{Span, link_ui, push_plain};
+use markdown::{Block, Span, parse_blocks, parse_spans};
+pub use markdown::{
+    PreparedMarkdown, is_web_url, markdown, markdown_with_base, markdown_with_names, trim_url,
+};
+use markdown::{link_ui, looks_like_node, push_plain};
 
 #[cfg(test)]
 mod tests {
@@ -1117,6 +839,34 @@ mod tests {
         true
     }
 
+    /// Every node id names a node, shown by its id.
+    fn any_name(id: &NodeId) -> Option<String> {
+        Some(id.0.clone())
+    }
+
+    fn node(id: &str) -> Span {
+        Span::Node {
+            id: NodeId(id.into()),
+            name: id.into(),
+        }
+    }
+
+    #[test]
+    fn long_user_prose_is_visible_by_default() {
+        let message = format!(
+            "{}Last line stays visible.",
+            "A line of Karl's prose.\n".repeat(20)
+        );
+        let ctx = egui::Context::default();
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            user_bubble(ui, &message, None)
+        });
+        out.textures_delta.clear();
+        let text = crate::ui::test_util::texts(&out).join("\n");
+        assert!(text.contains("Last line stays visible."));
+        assert!(text.contains("Show less"));
+    }
+
     #[test]
     fn quotes_and_italic_are_not_literal_markup() {
         assert_ne!(
@@ -1124,7 +874,7 @@ mod tests {
             vec![Block::Paragraph(vec![Span::Plain("> quote".into())])]
         );
         assert_ne!(
-            parse_spans("*italic*", &any_node),
+            parse_spans("*italic*", &any_name),
             vec![Span::Plain("*italic*".into())]
         );
     }
@@ -1133,22 +883,22 @@ mod tests {
     fn spans_find_code_bold_and_nodes() {
         let spans = parse_spans(
             "**2** stalled: `term:term_ab-1`, sub:s1:a2. and `x`",
-            &any_node,
+            &any_name,
         );
         assert_eq!(
             spans,
             vec![
                 Span::Bold("2".into()),
                 Span::Plain(" stalled: ".into()),
-                Span::Node(NodeId("term:term_ab-1".into())),
+                node("term:term_ab-1"),
                 Span::Plain(", ".into()),
-                Span::Node(NodeId("sub:s1:a2".into())),
+                node("sub:s1:a2"),
                 Span::Plain(". and ".into()),
                 Span::Code("x".into()),
             ]
         );
         // Unknown nodes stay text; unmatched markers are literal.
-        let none = |_: &NodeId| false;
+        let none = |_: &NodeId| None;
         assert_eq!(
             parse_spans("`term:term_1` term:term_2 **open", &none),
             vec![
@@ -1157,7 +907,7 @@ mod tests {
             ]
         );
         assert_eq!(
-            parse_spans("determ:x", &any_node),
+            parse_spans("determ:x", &any_name),
             vec![Span::Plain("determ:x".into())]
         );
     }
@@ -1176,7 +926,7 @@ mod tests {
         assert_eq!(
             parse_spans(
                 &format!("See {pr}. Also [#142]({pr}) and `{pr}`"),
-                &any_node
+                &any_name
             ),
             vec![
                 Span::Plain("See ".into()),
@@ -1195,13 +945,13 @@ mod tests {
         assert_eq!(
             parse_spans(
                 "`gh pr view http://x.io/1` term:term_1 (https://a.b/c)",
-                &any_node
+                &any_name
             ),
             vec![
                 Span::Code("gh pr view ".into()),
                 link("http://x.io/1", true),
                 Span::Plain(" ".into()),
-                Span::Node(NodeId("term:term_1".into())),
+                node("term:term_1"),
                 Span::Plain(" (".into()),
                 link("https://a.b/c", false),
                 Span::Plain(")".into()),
@@ -1211,7 +961,7 @@ mod tests {
         assert_eq!(
             parse_spans(
                 "[x](javascript:alert(1)) [a] ftp://h xhttps://h https://",
-                &any_node
+                &any_name
             ),
             vec![Span::Plain(
                 "[x](javascript:alert(1)) [a] ftp://h xhttps://h https://".into()
@@ -1237,7 +987,12 @@ mod tests {
         }));
         for label in ["mockup", &path] {
             crate::ui::test_util::click_label(label, |ui| {
-                item_ui(ui, &item, &|_| false, &mut vec![], None);
+                let cx = Cx {
+                    names: &|_| None,
+                    base: None,
+                    voice: Voice::agent(None),
+                };
+                item_ui(ui, &item, None, &cx, &mut vec![]);
                 assert!(ui.ctx().output(|o| o.commands.is_empty()));
             });
         }
@@ -1262,12 +1017,12 @@ mod tests {
             ("https://a.io/", "https://a.io/"),
         ] {
             assert_eq!(trim_url(raw), want, "{raw}");
-            assert_eq!(parse_spans(raw, &any_node)[0], link(want, false), "{raw}");
+            assert_eq!(parse_spans(raw, &any_name)[0], link(want, false), "{raw}");
         }
         assert!(is_web_url("HTTPS://a.io"));
         assert!(!is_web_url("mailto:a@b.io"));
         assert!(!is_web_url("hidden→excludes"));
-        assert!(parse_spans("hidden→excludes", &any_node).len() == 1);
+        assert!(parse_spans("hidden→excludes", &any_name).len() == 1);
     }
 
     /// Clicking a link opens its url; node links still select.
@@ -1351,7 +1106,9 @@ mod tests {
     fn pane_draws_headless() {
         let transcript = scripted_transcript();
         assert!(transcript.running);
-        assert!(matches!(transcript.tool_calls().next(), Some(c) if tool_status_mark(c) == "✓"));
+        assert!(
+            matches!(transcript.tool_calls().next(), Some(c) if c.result.as_ref().is_some_and(|r| !r.is_error))
+        );
         let ctx = egui::Context::default();
         let mut state = ChatPanelState {
             focus_input: true,
@@ -1378,8 +1135,11 @@ mod tests {
                         ChatView {
                             transcript: &transcript,
                             state: &session,
-                            is_node: &|id| id.as_str() == "term:term_1",
+                            node_name: &|id| {
+                                (id.as_str() == "term:term_1").then(|| "Dvalin".into())
+                            },
                             auto_mode,
+                            speak_replies: auto_mode,
                         },
                     );
                     assert!(actions.is_empty(), "{actions:?}");
@@ -1406,8 +1166,9 @@ mod tests {
                     ChatView {
                         transcript: &transcript,
                         state: &SessionState::Ready,
-                        is_node: &any_node,
+                        node_name: &any_name,
                         auto_mode: false,
+                        speak_replies: false,
                     },
                 );
             });
@@ -1442,8 +1203,9 @@ mod tests {
                     ChatView {
                         transcript: &transcript,
                         state: &SessionState::Ready,
-                        is_node: &any_node,
+                        node_name: &any_name,
                         auto_mode: false,
+                        speak_replies: false,
                     },
                 );
             });
@@ -1593,8 +1355,9 @@ mod tests {
                     ChatView {
                         transcript,
                         state: &SessionState::Ready,
-                        is_node: &any_node,
+                        node_name: &any_name,
                         auto_mode,
+                        speak_replies: false,
                     },
                 );
             });
@@ -1668,7 +1431,7 @@ mod tests {
                             ..Default::default()
                         },
                         |ui| {
-                            header = tool_row(ui, &call).header_response.rect;
+                            header = tools::tool_row(ui, egui::Id::new("test"), &call).rect;
                         },
                     );
                     output.textures_delta.clear();
@@ -1686,7 +1449,6 @@ mod tests {
                         expanded,
                         "{name}, error={is_error}, frame={frame}: {text}"
                     );
-                    assert_eq!(tool_status_mark(&call), if is_error { "✗" } else { "✓" });
                 }
             }
         }
@@ -1699,7 +1461,7 @@ mod tests {
         t.apply(&parse_line(r#"{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"r","content":"{\"outcome\":\"recorded\",\"report\":{\"id\":\"receipt-secret\"}}"}]}}"#).unwrap());
         let (_, text) = draw(&t, false, vec![]);
         assert!(
-            text.contains("Reported to Karl: Research is done"),
+            text.contains("Reported to Karl\nResearch is done"),
             "{text}"
         );
         assert!(!text.contains("receipt-secret"), "{text}");
@@ -1707,7 +1469,7 @@ mod tests {
     }
 
     #[test]
-    fn auto_mode_shows_badge_hint_notice_and_markers() {
+    fn auto_mode_shows_hint_notice_and_markers() {
         let mut t = Transcript::default();
         t.push_system(crate::chat::auto_mode::notice(true));
         t.apply(&parse_line(r#"{"type":"assistant","message":{"id":"m1","content":[{"type":"tool_use","id":"t9","name":"mcp__stronghold__send_to_agent","input":{}}]},"parent_tool_use_id":null}"#).unwrap());
@@ -1721,23 +1483,24 @@ mod tests {
         });
         let call = t.tool_calls().next().unwrap();
         assert!(call.auto);
-        assert_eq!(tool_title(call), "🔧 send_to_agent … · auto");
 
         let (_, on) = draw(&t, true, Vec::new());
-        assert!(on.contains("AUTO"), "{on}");
-        assert!(on.contains(AUTO_HINT), "{on}");
         assert!(
-            on.contains("⚙ Auto mode on: the King's actions run without asking"),
+            on.contains("send_to_agent") && on.contains("\nauto\n"),
             "{on}"
         );
-        assert!(on.contains("send_to_agent · auto"), "{on}");
+        assert!(on.contains(AUTO_HINT), "{on}");
+        assert!(
+            on.contains("Auto mode on: the King's actions run without asking"),
+            "{on}"
+        );
 
         let (_, off) = draw(&Transcript::default(), false, Vec::new());
         assert!(off.contains("Auto"), "the switch is always there: {off}");
-        assert!(!off.contains("AUTO") && !off.contains(AUTO_HINT), "{off}");
+        assert!(!off.contains(AUTO_HINT), "{off}");
     }
 
-    /// The header shows the context percent; past 80% Compact and New chat are offered.
+    /// The footer shows the context percent; past 80% Compact and New chat are offered.
     #[test]
     fn context_gauge_shows_percent_and_offers_actions_when_nearly_full() {
         let with_context = |tokens: u64| {
@@ -1760,13 +1523,6 @@ mod tests {
             "{full}"
         );
         assert!(full.contains("Compact"), "{full}");
-
-        let visuals = egui::Visuals::dark();
-        assert_eq!(context_color(Level::Warn, &visuals), visuals.warn_fg_color);
-        assert_eq!(
-            context_color(Level::Critical, &visuals),
-            visuals.error_fg_color
-        );
     }
 
     /// The say-line shows as a highlighted summary with the speaker icon, tags hidden, above
@@ -1792,25 +1548,414 @@ mod tests {
             text.contains("Two agents need you. Want the list?"),
             "{text}"
         );
-        assert!(text.contains(SAY_MARKER), "{text}");
+        let marker = icons::SPEAKER_HIGH.to_string();
+        assert!(text.contains(&marker), "{text}");
         assert!(text.contains("Details"), "{text}");
         assert!(text.contains("Plain reply, no tags."), "{text}");
         assert!(text.contains("Still stream"), "{text}");
         let say_at = text.find("Two agents").unwrap();
         let details_at = text.find("Details").unwrap();
         assert!(say_at < details_at, "the say-line comes first: {text}");
-        assert_eq!(text.matches(SAY_MARKER).count(), 2, "{text}");
+        assert_eq!(text.matches(&marker).count(), 2, "{text}");
     }
 
     #[test]
-    fn the_speaker_icon_is_in_the_font() {
+    fn can_draw_tells_missing_glyphs() {
         let ctx = egui::Context::default();
         let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
-            assert!(can_draw(ui, SAY_MARKER));
-            assert!(can_draw(ui, VOICE_MARKER));
             assert!(can_draw(ui, "a"));
             assert!(!can_draw(ui, "\u{10FFFD}"), "a private-use char is missing");
         });
         output.textures_delta.clear();
+    }
+
+    /// A node with no name in the snapshot stays code.
+    #[test]
+    fn node_references_show_the_dwarf_name_and_select_it() {
+        let names =
+            |id: &NodeId| (id.as_str() == "term:w-tax").then(|| "Dvalin Copperkey".to_owned());
+        let text = "`term:w-tax` asks, term:w-tax again; `term:gone` is code";
+        let clicked = crate::ui::test_util::click_label("Dvalin Copperkey", |ui| {
+            markdown_with_names(ui, text, &names, None)
+        });
+        assert_eq!(clicked, Some(NodeId("term:w-tax".into())));
+        let ctx = egui::Context::default();
+        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            markdown_with_names(ui, text, &names, None);
+        });
+        output.textures_delta.clear();
+        let texts = crate::ui::test_util::texts(&output);
+        assert_eq!(
+            texts.iter().filter(|t| *t == "Dvalin Copperkey").count(),
+            2,
+            "{texts:?}"
+        );
+        assert!(texts.iter().any(|t| t == "term:gone"), "{texts:?}");
+        assert!(!texts.iter().any(|t| t.contains("term:w-tax")), "{texts:?}");
+    }
+
+    /// Consecutive tool calls share one row; a reply after them stays in their turn.
+    #[test]
+    fn tool_runs_group_into_one_row_and_a_turn_has_one_speaker_line() {
+        let read = ChatItem::Tool(ToolCall {
+            id: "a".into(),
+            name: "Read".into(),
+            input: None,
+            result: None,
+            auto: false,
+        });
+        let bash = ChatItem::Tool(ToolCall {
+            id: "b".into(),
+            name: "Bash".into(),
+            input: None,
+            result: None,
+            auto: false,
+        });
+        let user = ChatItem::User("Status?".into());
+        let reply = ChatItem::Assistant {
+            text: "All fine.".into(),
+            streaming: false,
+        };
+        let empty = ChatItem::Assistant {
+            text: String::new(),
+            streaming: false,
+        };
+        let items: Vec<(usize, &ChatItem)> = [&user, &read, &empty, &bash, &reply, &user, &reply]
+            .into_iter()
+            .enumerate()
+            .collect();
+        let rows = rows(&items, true);
+        let shape: Vec<_> = rows
+            .iter()
+            .map(|row| match row {
+                Row::Item(_, ChatItem::User(_)) => "user".to_owned(),
+                Row::Item(_, ChatItem::Assistant { .. }) => "reply".to_owned(),
+                Row::Tools(calls, first) => format!("tools {} from {first}", calls.len()),
+                Row::Thinking => "thinking".to_owned(),
+                Row::Item(..) => "other".to_owned(),
+            })
+            .collect();
+        assert_eq!(
+            shape,
+            [
+                "user",
+                "tools 2 from 1",
+                "reply",
+                "user",
+                "reply",
+                "thinking"
+            ]
+        );
+        assert_eq!(turn_starts(&rows), [false, true, false, false, true, false]);
+    }
+
+    #[test]
+    fn tool_groups_start_folded_and_toggle_from_the_header() {
+        let mut t = Transcript::default();
+        t.push_user("Status?");
+        for (id, name) in [("a", "Read"), ("b", "Bash")] {
+            t.items.push(ChatItem::Tool(ToolCall {
+                id: id.into(),
+                name: name.into(),
+                input: None,
+                result: None,
+                auto: false,
+            }));
+        }
+        let ctx = egui::Context::default();
+        ctx.global_style_mut(|style| style.animation_time = 0.0);
+        let mut state = ChatPanelState::default();
+        let mut frame = |events: Vec<egui::Event>| {
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    events,
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(700.0, 900.0),
+                    )),
+                    ..Default::default()
+                },
+                |ui| {
+                    chat_ui(
+                        ui,
+                        &mut state,
+                        ChatView {
+                            transcript: &t,
+                            state: &SessionState::Ready,
+                            node_name: &any_name,
+                            auto_mode: false,
+                            speak_replies: false,
+                        },
+                    );
+                },
+            );
+            output.textures_delta.clear();
+            output
+        };
+        frame(vec![]);
+        let folded = frame(vec![]);
+        assert!(crate::ui::test_util::text_center(&folded, "Bash").is_none());
+        let at = crate::ui::test_util::text_center(&folded, "2 tool calls · 2 running")
+            .expect("group header");
+        frame(vec![egui::Event::PointerMoved(at)]);
+        for pressed in [true, false] {
+            frame(vec![egui::Event::PointerButton {
+                pos: at,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: Default::default(),
+            }]);
+        }
+        let open = frame(vec![]);
+        assert!(crate::ui::test_util::text_center(&open, "2 tool calls · 2 running").is_some());
+        assert!(crate::ui::test_util::text_center(&open, "Bash").is_some());
+        for pressed in [true, false] {
+            frame(vec![egui::Event::PointerButton {
+                pos: at,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: Default::default(),
+            }]);
+        }
+        assert!(crate::ui::test_util::text_center(&frame(vec![]), "Bash").is_none());
+    }
+
+    #[test]
+    fn list_items_sit_a_line_apart_and_code_is_a_rounded_chip() {
+        let ctx = egui::Context::default();
+        crate::ui::theme::install(&ctx);
+        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            markdown(ui, "- one\n- two `code`\n- three", &|_| false);
+        });
+        output.textures_delta.clear();
+        let top = |label: &str| {
+            crate::ui::test_util::text_center(&output, label)
+                .unwrap_or_else(|| panic!("{label}"))
+                .y
+        };
+        let line = markdown::line_height(13.0);
+        let pitch = top("two ") - top("one");
+        assert!(
+            (pitch - line - markdown::ITEM_GAP).abs() < 1.0,
+            "pitch {pitch}"
+        );
+        let code = crate::ui::test_util::text_center(&output, "code").unwrap();
+        let chip = crate::ui::test_util::shapes(&output)
+            .into_iter()
+            .find_map(|shape| match shape {
+                egui::Shape::Rect(r) if r.rect.contains(code) => Some(r.clone()),
+                _ => None,
+            })
+            .expect("chip behind the code");
+        assert_eq!(chip.corner_radius, egui::CornerRadius::same(radius::XS));
+    }
+
+    #[test]
+    fn node_names_use_the_label_and_fall_back_to_the_handle() {
+        let mut snapshot = crate::model::ClanSnapshot::default();
+        snapshot.add_king();
+        let king = snapshot.nodes[0].clone();
+        for (handle, label) in [("w-tax", "Dvalin Copperkey"), ("w-blank", " ")] {
+            let mut node = king.clone();
+            node.kind = crate::model::NodeKind::Worker;
+            node.id = NodeId::terminal(handle);
+            node.label = label.into();
+            snapshot.nodes.push(node);
+        }
+        snapshot.add_king();
+        let names = node_names(Some(&snapshot));
+        assert_eq!(
+            names(&NodeId::terminal("w-tax")).as_deref(),
+            Some("Dvalin Copperkey")
+        );
+        assert_eq!(
+            names(&NodeId::terminal("w-blank")),
+            Some(NodeId::terminal("w-blank").0)
+        );
+        assert_eq!(names(&NodeId::terminal("gone")), None);
+        assert_eq!(node_names(None)(&NodeId::terminal("w-tax")), None);
+    }
+
+    /// The composer's, footer's and header's controls ask for their actions.
+    #[test]
+    fn pane_controls_ask_for_their_actions() {
+        // The bottom panel takes its height in the second frame, so settle before clicking.
+        let click = |labels: &[&str], running: bool| {
+            let mut transcript = Transcript::default();
+            transcript.running = running;
+            let ctx = egui::Context::default();
+            let mut state = ChatPanelState::default();
+            let mut time = 0.0;
+            let mut frame = |events: Vec<egui::Event>| {
+                time += 1.0 / 60.0;
+                let input = egui::RawInput {
+                    events,
+                    time: Some(time),
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(700.0, 900.0),
+                    )),
+                    ..Default::default()
+                };
+                let mut actions = Vec::new();
+                let mut output = ctx.run_ui(input, |ui| {
+                    actions = chat_ui(
+                        ui,
+                        &mut state,
+                        ChatView {
+                            transcript: &transcript,
+                            state: &SessionState::Ready,
+                            node_name: &any_name,
+                            auto_mode: false,
+                            speak_replies: false,
+                        },
+                    );
+                });
+                output.textures_delta.clear();
+                (actions, output)
+            };
+            let mut actions = Vec::new();
+            for label in labels {
+                frame(vec![]);
+                let (_, output) = frame(vec![]);
+                let at = crate::ui::test_util::text_center(&output, label)
+                    .unwrap_or_else(|| panic!("{label:?} is not drawn"));
+                let button = |pressed| egui::Event::PointerButton {
+                    pos: at,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: Default::default(),
+                };
+                frame(vec![egui::Event::PointerMoved(at)]);
+                frame(vec![button(true)]);
+                actions = frame(vec![button(false)]).0;
+            }
+            actions
+        };
+        let glyph = |c: char| c.to_string();
+        assert_eq!(click(&[&glyph(icons::MIC)], false), [ChatAction::Dictate]);
+        assert_eq!(
+            click(&[&glyph(icons::COMMAND)], false),
+            [ChatAction::OpenPalette]
+        );
+        assert_eq!(
+            click(&["Speak replies off"], false),
+            [ChatAction::ToggleSpeakReplies]
+        );
+        assert_eq!(click(&["Auto"], false), [ChatAction::SetAutoMode(true)]);
+        assert_eq!(click(&[&glyph(icons::STOP)], true), [ChatAction::Interrupt]);
+        assert_eq!(
+            click(&[&glyph(icons::DOTS), "Compact conversation"], false),
+            [ChatAction::Compact]
+        );
+    }
+
+    #[test]
+    fn transcripts_show_the_names_they_are_given() {
+        let mut view = TranscriptView::new("fixture.jsonl".into());
+        view.loaded = true;
+        view.transcript.items.push(ChatItem::Assistant {
+            text: "`term:w-tax` waits".into(),
+            streaming: false,
+        });
+        let names =
+            |id: &NodeId| (id.as_str() == "term:w-tax").then(|| "Dvalin Copperkey".to_owned());
+        let ctx = egui::Context::default();
+        let mut texts = Vec::new();
+        for _ in 0..2 {
+            let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+                transcript_conversation_with_names(ui, "t", Some(&mut view), false, &names, None);
+            });
+            output.textures_delta.clear();
+            texts = crate::ui::test_util::texts(&output);
+        }
+        assert!(texts.iter().any(|t| t == "Dvalin Copperkey"), "{texts:?}");
+        assert!(!texts.iter().any(|t| t.contains("term:w-tax")), "{texts:?}");
+    }
+
+    /// Docked, the pane drops its header row; the strip and the menu carry its controls.
+    #[test]
+    fn docked_the_tab_strip_and_menu_carry_the_header() {
+        let texts = |docked: bool| {
+            let ctx = egui::Context::default();
+            let mut state = ChatPanelState {
+                docked,
+                ..ChatPanelState::default()
+            };
+            let transcript = Transcript::default();
+            let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+                chat_ui(
+                    ui,
+                    &mut state,
+                    ChatView {
+                        transcript: &transcript,
+                        state: &SessionState::Ready,
+                        node_name: &any_name,
+                        auto_mode: false,
+                        speak_replies: false,
+                    },
+                );
+            });
+            output.textures_delta.clear();
+            crate::ui::test_util::texts(&output)
+        };
+        assert!(texts(false).iter().any(|t| t == "New chat"));
+        let docked = texts(true);
+        assert!(
+            !docked.iter().any(|t| t == "New chat" || t == "King"),
+            "{docked:?}"
+        );
+
+        let strip = |width: f32| {
+            let area = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width, 24.0));
+            move |ui: &mut Ui| king_strip(ui, area, &SessionState::Ready, false, None)
+        };
+        let plus = icons::PLUS.to_string();
+        assert_eq!(
+            crate::ui::test_util::click_label(&plus, strip(300.0)),
+            Some(ChatAction::NewChat)
+        );
+        let ctx = egui::Context::default();
+        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            assert_eq!(strip(20.0)(ui), None);
+        });
+        output.textures_delta.clear();
+        assert!(
+            crate::ui::test_util::texts(&output).is_empty(),
+            "nothing when it doesn't fit"
+        );
+        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            strip(70.0)(ui);
+        });
+        output.textures_delta.clear();
+        let narrow = crate::ui::test_util::texts(&output);
+        assert!(
+            narrow.iter().any(|t| t == "ready") && !narrow.contains(&plus),
+            "the + goes first: {narrow:?}"
+        );
+
+        let menu = |docked: bool| {
+            move |ui: &mut Ui| king_menu(ui, &SessionState::Ready, false, false, docked)
+        };
+        for (label, action) in [
+            ("New chat", ChatAction::NewChat),
+            ("Compact conversation", ChatAction::Compact),
+            ("Auto mode", ChatAction::SetAutoMode(true)),
+        ] {
+            assert_eq!(
+                crate::ui::test_util::click_label(label, menu(true)),
+                Some(action)
+            );
+        }
+        let ctx = egui::Context::default();
+        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            menu(false)(ui);
+        });
+        output.textures_delta.clear();
+        let undocked = crate::ui::test_util::texts(&output);
+        assert!(
+            !undocked.iter().any(|t| t == "New chat" || t == "Auto mode"),
+            "the header has its own: {undocked:?}"
+        );
     }
 }

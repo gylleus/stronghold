@@ -86,6 +86,10 @@ impl Harness {
         self.frame(vec![button(true)]);
         self.frame(vec![button(false)]);
     }
+    /// The dialog header's ✕.
+    fn close(&mut self) {
+        self.click(&crate::ui::icons::X.to_string());
+    }
     fn settle(&mut self) {
         let deadline = Instant::now() + Duration::from_secs(10);
         loop {
@@ -309,7 +313,7 @@ fn dismissal_requires_confirmation_and_the_banner_hides_when_settled() {
             .all(|c| !matches!(c, Call::Dismiss(_)))
     );
     h.click("Cancel dismissal");
-    h.click("Close  Esc");
+    h.close();
     h.click("Dismiss…");
     h.click("Confirm dismiss");
     h.settle();
@@ -324,7 +328,7 @@ fn dismissal_requires_confirmation_and_the_banner_hides_when_settled() {
             .count(),
         1
     );
-    h.click("Close  Esc");
+    h.close();
     assert!(text_center(&h.frame(vec![]), "Raise…").is_none());
 }
 
@@ -361,7 +365,7 @@ fn partial_failure_and_panic_preserve_completed_progress_while_closed() {
         }
         h.review();
         h.click("Confirm");
-        h.click("Close  Esc");
+        h.close();
         assert!(!h.panel.is_open());
         release.send(()).unwrap();
         h.settle();
@@ -540,7 +544,7 @@ fn empty_detection_warnings_require_three_consecutive_failures_and_clear_on_succ
     h.fake.state.lock().unwrap().plan.warnings.clear();
     h.click("Refresh");
     h.settle();
-    h.click("Close  Esc");
+    h.close();
     assert!(text_center(&h.frame(vec![]), "Restart recovery needs attention").is_none());
 }
 
@@ -651,7 +655,7 @@ fn reopening_the_same_group_resets_unreviewed_defaults() {
     h.click("Confirm");
     h.settle();
     h.fake.state.lock().unwrap().plan = mixed();
-    h.click("Close  Esc");
+    h.close();
     h.panel.last_snapshot = None;
     h.settle();
     h.click("Raise…");
@@ -714,7 +718,7 @@ fn refresh_reconciles_unknown_outcomes_and_removes_externally_dismissed_rows() {
     h.click("Refresh");
     h.settle();
     assert!(h.panel.rows.is_empty());
-    h.click("Close  Esc");
+    h.close();
     assert!(text_center(&h.frame(vec![]), "Raise…").is_none());
 }
 
@@ -838,7 +842,7 @@ fn group_dismissal_includes_held_rows_and_released_rows_do_not_count() {
     h.click("Confirm dismiss");
     h.settle();
     assert!(!h.panel.rows.iter().any(unsettled));
-    h.click("Close  Esc");
+    h.close();
     assert!(text_center(&h.frame(vec![]), "Raise…").is_none());
 }
 

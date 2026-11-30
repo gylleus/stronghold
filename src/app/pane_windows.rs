@@ -59,6 +59,14 @@ impl StrongholdApp {
                 if pane == Pane::Farm && !self.modal_open() {
                     self.prepare_hold_focus(ui.ctx());
                 }
+                for command in
+                    crate::ui::keys::take_view_commands(ui.ctx(), self.whip_window.bindings())
+                {
+                    self.switch_file_view(ui.ctx(), command);
+                }
+                if pane == Pane::Files && !self.modal_open() {
+                    self.files.keyboard(ui.ctx());
+                }
                 self.focus_selected_input_shortcut(ui.ctx());
                 let pending_before = self.hold_focus_request.is_some();
                 egui::Frame::central_panel(ui.style()).show(ui, |ui| {

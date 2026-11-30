@@ -90,7 +90,18 @@ pub fn chosen_worktree_names(worktrees: &[Worktree]) -> BTreeMap<String, String>
         .collect()
 }
 
+/// How fresh the terminal list must be to prove absence.
+const FRESH_MS: i64 = 60_000;
+
 impl ClanData {
+    /// The terminal list is complete and fresh, so a terminal missing from it is closed.
+    pub fn proves_absence(&self, now: i64) -> bool {
+        self.failed_polls == 0
+            && !self.terminals_truncated
+            && self.terminals_polled_at_ms.is_some()
+            && self.fresh_at_ms.is_some_and(|at| now - at < FRESH_MS)
+    }
+
     /// Even historical run/task ownership is evidence that a terminal served as an agent.
     pub fn terminal_has_assignment(&self, handle: &str) -> bool {
         self.runs
@@ -287,6 +298,41 @@ fn ts_ms(ts: &Option<Timestamp>) -> Option<i64> {
 mod revival_tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn only_a_complete_fresh_list_proves_a_terminal_closed() {
+        let now = 100_000;
+        let fresh = ClanData {
+            terminals_polled_at_ms: Some(now - 2_000),
+            fresh_at_ms: Some(now - FRESH_MS + 1),
+            ..Default::default()
+        };
+        assert!(fresh.proves_absence(now));
+        for stale in [
+            ClanData {
+                failed_polls: 1,
+                ..fresh.clone()
+            },
+            ClanData {
+                terminals_truncated: true,
+                ..fresh.clone()
+            },
+            ClanData {
+                terminals_polled_at_ms: None,
+                ..fresh.clone()
+            },
+            ClanData {
+                fresh_at_ms: Some(now - FRESH_MS),
+                ..fresh.clone()
+            },
+            ClanData {
+                fresh_at_ms: None,
+                ..fresh.clone()
+            },
+        ] {
+            assert!(!stale.proves_absence(now), "{stale:?}");
+        }
+    }
 
     const MIN: i64 = 60_000;
     const FAILED_AT: i64 = 1_790_000_000_000;

@@ -329,7 +329,7 @@ impl eframe::App for Pane {
                     sampled_pending: None,
                     prompt_transcript: None,
                     conversation: view.as_mut().as_mut(),
-                    is_node: &|_| false,
+                    names: &|_| None,
                 };
                 ui::terminal::terminal_panel(ui, node, Some(screen), input, 0);
             }
@@ -337,8 +337,9 @@ impl eframe::App for Pane {
                 let view = ui::chat::ChatView {
                     transcript,
                     state: &SessionState::Ready,
-                    is_node: &|_| false,
+                    node_name: &|_| None,
                     auto_mode: false,
+                    speak_replies: false,
                 };
                 ui::chat::chat_ui(ui, &mut self.chat, view);
             }

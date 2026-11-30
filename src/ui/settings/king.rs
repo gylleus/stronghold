@@ -4,15 +4,18 @@
 
 use eframe::egui;
 
-use super::{PaneOutput, SettingsPane, save_row};
+use super::{PaneOutput, SettingsPane, form};
 use crate::chat::config::MODEL_ENV;
 use crate::chat::settings::{EFFORT_LEVELS, KingSettings, MODEL_ALIASES, MODEL_IDS};
 use crate::spawn::Agent;
+use crate::ui::kit;
+use crate::ui::tokens::Tone;
 
 /// Label of the "no `--model`" / "no `--effort`" choice.
 pub const CLI_DEFAULT: &str = "Default (CLI default)";
 /// Label of the free-text model choice.
 pub const CUSTOM: &str = "Custom…";
+const PICKER_WIDTH: f32 = 220.0;
 
 /// What the King section shows about the running chat.
 #[derive(Debug, Clone, Copy, Default)]
@@ -72,188 +75,190 @@ pub(super) fn section(
     status: &KingStatus<'_>,
     out: &mut PaneOutput,
 ) {
-    ui.label("The King is the Claude Code session behind the chat.");
-    ui.add_space(4.0);
-    egui::Grid::new("king_settings")
-        .num_columns(2)
-        .spacing([12.0, 8.0])
-        .show(ui, |ui| {
-            ui.label("Model");
-            model_picker(ui, "king", &mut pane.king_draft);
-            ui.end_row();
-
-            ui.label("Effort");
-            effort_picker(ui, "king", &mut pane.king_draft.settings.effort);
-            ui.end_row();
-
-            ui.label("Running");
-            ui.label(status.running_model.unwrap_or("CLI default"))
-                .on_hover_text("As the chat header shows it; the CLI reports the full model id with its next reply");
-            ui.end_row();
+    form::card(ui, "king", |ui| {
+        form::row(
+            ui,
+            "Model",
+            Some("Saving restarts his claude process and resumes the same conversation."),
+            |ui| model_picker(ui, "king", &mut pane.king_draft),
+        );
+        form::row(ui, "Effort", None, |ui| {
+            effort_picker(ui, "king", &mut pane.king_draft.settings.effort)
         });
+        form::row(ui, "Running", None, |ui| {
+            form::value(ui, status.running_model.unwrap_or("CLI default")).on_hover_text(
+                "As the chat header shows it; the CLI reports the full model id with its next \
+                 reply",
+            );
+        });
+    });
     if let Some(env) = status.env_model {
-        ui.colored_label(
-            ui.visuals().warn_fg_color,
-            format!(
+        form::callout(
+            ui,
+            Tone::Warning,
+            &format!(
                 "Overridden by env: {MODEL_ENV}={env}. The King runs {env}; the model above \
                  applies once the variable is unset."
             ),
         );
     }
 
-    let changed = pane.king_draft.settings.normalized() != pane.applied.king;
-    let (save, revert) = save_row(ui, pane, changed, "Save and restart the King");
-    if revert {
-        pane.king_draft = KingDraft::new(&pane.applied.king);
-    }
-    if save {
-        out.king = pane.save_king();
-    }
-    ui.weak("Saving restarts his claude process and resumes the same conversation.");
+    form::group(ui, "Dwarves");
+    dwarves_section(pane, ui);
 
-    ui.separator();
-    dwarves_section(pane, ui, out);
-
-    ui.separator();
-    let mut auto = status.auto_mode;
-    if ui
-        .checkbox(&mut auto, "Auto mode: his actions run without asking")
+    form::group(ui, "Chat");
+    form::card(ui, "king_chat", |ui| {
+        let mut auto = status.auto_mode;
+        if form::toggle_row(
+            ui,
+            "Auto mode",
+            Some("His actions run without asking."),
+            &mut auto,
+        )
         .on_hover_text("The same switch as Auto in the chat header; applies at once")
         .changed()
-    {
-        out.auto_mode = Some(auto);
-    }
-    let mut speak = pane.voice().speak_replies;
-    if ui
-        .checkbox(&mut speak, "Speak replies")
-        .on_hover_text("Read every reply aloud with his voice; applies at once")
-        .changed()
-    {
-        out.voice = Some(pane.set_speak_replies(speak));
-    }
-    ui.weak(format!(
-        "Replies to voice messages (hold {}) are always spoken. Voice, speed and the models \
-         are in the Voice section.",
-        pane.voice().talk_hotkey_label()
-    ));
+        {
+            out.auto_mode = Some(auto);
+        }
+        let mut speak = pane.voice().speak_replies;
+        if form::toggle_row(ui, "Speak replies", None, &mut speak)
+            .on_hover_text("Read every reply aloud with his voice; applies at once")
+            .changed()
+        {
+            out.voice = Some(pane.set_speak_replies(speak));
+        }
+    });
+    form::note(
+        ui,
+        &format!(
+            "Replies to voice messages (hold {}) are always spoken. Voice, speed and the models \
+             are in the Voice section.",
+            pane.voice().talk_hotkey_label()
+        ),
+    );
 }
 
 /// Defaults for new sessions, coordinators and workers, shared with `spawn_session`.
-fn dwarves_section(pane: &mut SettingsPane, ui: &mut egui::Ui, out: &mut PaneOutput) {
-    ui.strong("Dwarves");
-    ui.label(
+fn dwarves_section(pane: &mut SettingsPane, ui: &mut egui::Ui) {
+    form::card(ui, "king_dwarves", |ui| {
+        form::row(ui, "Default agent", None, |ui| {
+            let items = Agent::ALL.map(|a| (a, a.label()));
+            form::segmented(ui, &mut pane.dwarves_agent_draft, &items);
+        });
+        if pane.dwarves_agent_draft == Agent::Claude {
+            form::row(ui, "Model", None, |ui| {
+                model_picker(ui, "dwarves", &mut pane.dwarves_draft)
+            });
+            form::row(ui, "Effort", None, |ui| {
+                effort_picker(ui, "dwarves", &mut pane.dwarves_draft.settings.effort)
+            });
+        } else {
+            form::row(ui, "Model", None, |ui| {
+                let draft = &mut pane.dwarves_codex_draft;
+                crate::ui::codex_model::picker(ui, "dwarves", &mut draft.model, &mut draft.effort);
+            });
+        }
+    });
+    form::note(
+        ui,
         "The default agent for new sessions, workers and coordinators. Explicit spawn choices \
          win. Each agent keeps its own model and effort defaults.",
     );
-    ui.add_space(4.0);
-    egui::Grid::new("dwarves_settings")
-        .num_columns(2)
-        .spacing([12.0, 8.0])
-        .show(ui, |ui| {
-            ui.label("Default agent");
-            ui.horizontal(|ui| {
-                for agent in Agent::ALL {
-                    ui.radio_value(&mut pane.dwarves_agent_draft, agent, agent.label());
-                }
-            });
-            ui.end_row();
-            if pane.dwarves_agent_draft == Agent::Claude {
-                ui.label("Model");
-                model_picker(ui, "dwarves", &mut pane.dwarves_draft);
-                ui.end_row();
-
-                ui.label("Effort");
-                effort_picker(ui, "dwarves", &mut pane.dwarves_draft.settings.effort);
-                ui.end_row();
+    form::note(
+        ui,
+        &format!(
+            "Saved default: {} — {}.",
+            pane.applied.spawn.default_agent.label(),
+            if pane.applied.spawn.default_agent == Agent::Claude {
+                pane.applied.dwarves.describe()
             } else {
-                ui.label("Model");
-                let draft = &mut pane.dwarves_codex_draft;
-                crate::ui::codex_model::picker(ui, "dwarves", &mut draft.model, &mut draft.effort);
-                ui.end_row();
+                pane.applied
+                    .dwarves
+                    .codex
+                    .model
+                    .clone()
+                    .unwrap_or_else(|| "Codex default".into())
             }
-        });
-    let changed = pane.dwarves_draft.settings.normalized() != pane.applied.dwarves.as_king()
-        || pane.dwarves_agent_draft != pane.applied.spawn.default_agent
-        || pane.dwarves_codex_draft.normalized() != pane.applied.dwarves.codex;
-    let (save, revert) = save_row(ui, pane, changed, "Save for new dwarves");
-    if revert {
-        pane.dwarves_draft = KingDraft::new(&pane.applied.dwarves.as_king());
-        pane.dwarves_agent_draft = pane.applied.spawn.default_agent;
-        pane.dwarves_codex_draft = pane.applied.dwarves.codex.clone();
-    }
-    if save {
-        out.dwarves = pane.save_dwarves();
-    }
-    ui.weak(format!(
-        "Saved default: {} — {}.",
-        pane.applied.spawn.default_agent.label(),
-        if pane.applied.spawn.default_agent == Agent::Claude {
-            pane.applied.dwarves.describe()
-        } else {
-            pane.applied
-                .dwarves
-                .codex
-                .model
-                .clone()
-                .unwrap_or_else(|| "Codex default".into())
-        }
-    ));
-    ui.weak("With Claude selected, the quota rule in General can switch workers to Codex and coordinators to Sonnet at medium effort. With Codex selected, both stay on Codex.");
+        ),
+    );
+    form::note(
+        ui,
+        "With Claude selected, the quota rule in General can switch workers to Codex and \
+         coordinators to Sonnet at medium effort. With Codex selected, both stay on Codex.",
+    );
 }
 
 /// `id` keeps the King's and the dwarves' combo boxes apart on one screen.
 pub(super) fn model_picker(ui: &mut egui::Ui, id: &str, draft: &mut KingDraft) {
+    /// A choice in the list; the custom text lives in the draft.
+    #[derive(Clone, Copy, PartialEq)]
+    enum Pick {
+        Default,
+        Listed(&'static str),
+        Custom,
+    }
     ui.vertical(|ui| {
-        let selected = if draft.custom {
-            CUSTOM.to_owned()
-        } else {
-            draft
-                .settings
-                .model
-                .clone()
-                .unwrap_or_else(|| CLI_DEFAULT.to_owned())
+        let mut pick = match (&draft.settings.model, draft.custom) {
+            (_, true) => Pick::Custom,
+            (None, false) => Pick::Default,
+            (Some(m), false) => MODEL_ALIASES
+                .iter()
+                .chain(MODEL_IDS)
+                .find(|listed| **listed == m.as_str())
+                .map_or(Pick::Custom, |listed| Pick::Listed(listed)),
         };
-        egui::ComboBox::from_id_salt(format!("{id}_model"))
-            .selected_text(selected)
-            .width(220.0)
-            .show_ui(ui, |ui| {
-                let current = (!draft.custom).then(|| draft.settings.model.clone());
-                if ui
-                    .selectable_label(current == Some(None), CLI_DEFAULT)
-                    .clicked()
-                {
-                    draft.pick(None);
-                }
-                ui.separator();
-                ui.weak("Aliases (latest of each family)");
-                for (i, list) in [MODEL_ALIASES, MODEL_IDS].into_iter().enumerate() {
-                    if i == 1 {
-                        ui.separator();
-                        ui.weak("Model ids");
-                    }
-                    for model in list {
-                        let on = current.as_ref().and_then(|m| m.as_deref()) == Some(*model);
-                        if ui.selectable_label(on, *model).clicked() {
-                            draft.pick(Some(model));
-                        }
-                    }
-                }
-                ui.separator();
-                if ui.selectable_label(draft.custom, CUSTOM).clicked() {
+        let aliases: Vec<_> = MODEL_ALIASES
+            .iter()
+            .map(|m| (Pick::Listed(m), *m))
+            .collect();
+        let ids: Vec<_> = MODEL_IDS.iter().map(|m| (Pick::Listed(m), *m)).collect();
+        let groups: [(&str, &[(Pick, &str)]); 4] = [
+            ("", &[(Pick::Default, CLI_DEFAULT)]),
+            ("Aliases (latest of each family)", &aliases),
+            ("Model ids", &ids),
+            ("", &[(Pick::Custom, CUSTOM)]),
+        ];
+        if kit::select_groups(
+            ui,
+            format!("{id}_model"),
+            PICKER_WIDTH,
+            &mut pick,
+            &groups,
+            "",
+        ) {
+            match pick {
+                Pick::Default => draft.pick(None),
+                Pick::Listed(m) => draft.pick(Some(m)),
+                Pick::Custom => {
                     let text = draft.custom_text.clone();
                     draft.pick_custom(&text);
                 }
-            });
+            }
+        }
         if draft.custom {
             let mut text = draft.custom_text.clone();
-            let edit = egui::TextEdit::singleline(&mut text)
-                .hint_text("e.g. claude-opus-5-5")
-                .desired_width(220.0);
-            if ui.add(edit).changed() {
+            if kit::field(&mut text, "e.g. claude-opus-5-5")
+                .width(PICKER_WIDTH)
+                .show(ui)
+                .changed()
+            {
                 draft.pick_custom(&text);
             }
         }
     });
+}
+
+/// The model a maintenance agent saves: the picked one, else `claude_default` for Claude and
+/// none (the CLI's default) for Codex.
+pub(super) fn maintenance_model(draft: &KingDraft, agent: &str, claude_default: &str) -> String {
+    let picked = draft.settings.model.clone();
+    picked.filter(|m| !m.trim().is_empty()).unwrap_or_else(|| {
+        if agent == "claude" {
+            claude_default.into()
+        } else {
+            String::new()
+        }
+    })
 }
 
 /// Codex accepts an optional model id; Claude's aliases aren't Codex choices.
@@ -276,22 +281,9 @@ pub(super) fn maintenance_model_picker(
 }
 
 fn effort_picker(ui: &mut egui::Ui, id: &str, effort: &mut Option<String>) {
-    egui::ComboBox::from_id_salt(format!("{id}_effort"))
-        .selected_text(effort.clone().unwrap_or_else(|| CLI_DEFAULT.to_owned()))
-        .width(220.0)
-        .show_ui(ui, |ui| {
-            if ui.selectable_label(effort.is_none(), CLI_DEFAULT).clicked() {
-                *effort = None;
-            }
-            for level in EFFORT_LEVELS {
-                if ui
-                    .selectable_label(effort.as_deref() == Some(*level), *level)
-                    .clicked()
-                {
-                    *effort = Some((*level).to_owned());
-                }
-            }
-        });
+    let mut options = vec![(None, CLI_DEFAULT)];
+    options.extend(EFFORT_LEVELS.iter().map(|l| (Some((*l).to_owned()), *l)));
+    kit::select(ui, format!("{id}_effort"), PICKER_WIDTH, effort, &options);
 }
 
 /// Reuse the Claude settings picker in the spawn dialog, including its custom editor state.

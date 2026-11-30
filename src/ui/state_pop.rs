@@ -8,8 +8,6 @@
 use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
-use eframe::egui::Color32;
-
 use crate::model::{Node, NodeId, NodeKind, NodeState};
 
 /// How long a pop lasts.
@@ -47,14 +45,6 @@ impl Cue {
             NodeState::Idle if busy => Some(Cue::Idle),
             NodeState::NeedsInput if from != NodeState::NeedsInput => Some(Cue::NeedsInput),
             _ => None,
-        }
-    }
-
-    pub fn color(self) -> Color32 {
-        match self {
-            Cue::Done => Color32::from_rgb(0x6c, 0xe0, 0x8c),
-            Cue::Idle => Color32::from_rgb(0xb4, 0xc4, 0xd8),
-            Cue::NeedsInput => Color32::from_rgb(0xfb, 0xbf, 0x24),
         }
     }
 

@@ -152,6 +152,7 @@ fn reply(n: usize) -> InboundEvent {
         text: "fixture".into(),
         kind: EventKind::ThreadReply,
         permalink: None,
+        email: None,
     }
 }
 

@@ -364,6 +364,7 @@ pub(crate) fn event(
         text: flatten::text(v),
         kind,
         permalink,
+        email: None,
     })
 }
 

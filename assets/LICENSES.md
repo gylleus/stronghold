@@ -5,6 +5,9 @@ Everything here is compiled into the binary (`include_bytes!`); nothing is fetch
 | File | Source | License |
 | --- | --- | --- |
 | `fonts/Phosphor-Bold.ttf` | [Phosphor Icons](https://phosphoricons.com) 2.1, `@phosphor-icons/web@2.1.2`, bold weight, unmodified | MIT |
+| `fonts/Phosphor-Regular.ttf` | [Phosphor Icons](https://phosphoricons.com) 2.1, `@phosphor-icons/web@2.1.1`, regular weight, unmodified | MIT |
+| `fonts/InterVariable.ttf` | [Inter](https://rsms.me/inter/) 4.001 (`git-9221beed3`) by Rasmus Andersson, variable font, private-use codepoints unmapped (below) | SIL OFL 1.1 (`fonts/Inter-OFL.txt`) |
+| `fonts/JetBrainsMono-Regular.ttf`, `fonts/JetBrainsMono-Medium.ttf` | [JetBrains Mono](https://www.jetbrains.com/lp/mono/), unmodified | SIL OFL 1.1 (`fonts/JetBrainsMono-OFL.txt`) |
 
 The Phosphor font uses the MIT license; its notice and license text are included below.
 The mine, its scenery and dwarves are drawn in Rust with the cutout and pixel renderers
@@ -17,6 +20,27 @@ in `src/ui/dwarf/` and `src/ui/farm/`, with one generated asset:
 
 To add an icon, pick it at phosphoricons.com and add its codepoint (from the package's
 `src/bold/style.css`) to `src/ui/icons.rs`: the whole bold font is bundled.
+
+## Inter: private-use codepoints unmapped
+
+Inter maps 745 codepoints in U+E000–U+F8FF to its own stylistic alternates (U+E23A is
+`uni1E1F.ss07`, an "ḟ"). Phosphor's icons use the same codepoints, so an icon char in text drawn
+with Inter showed Inter's letter instead of falling through to Phosphor. The bundled file has
+those cmap entries removed and the OS/2 Private Use Area range bit cleared. Glyphs, layout
+features (the alternates stay reachable through `ss*`/`cv*`), the variation tables (`fvar`,
+`gvar`, `avar`, `HVAR`, `MVAR`, `STAT`) and the names are unchanged; only `cmap`, `OS/2` and
+`head` (checksum, date) differ from upstream. Made on 2026-11-23 with fontTools 4.68.0 in a
+throwaway environment:
+
+```bash
+uv run --no-project --with fonttools==4.68.0 python -I assets/fonts/unmap_inter_pua.py \
+    assets/fonts/InterVariable.ttf
+```
+
+`ui::theme::tests::icons_in_text_come_from_phosphor` fails if an updated Inter maps any of
+them again. The OFL allows modified versions under the same license. Its Reserved Font Name
+clause doesn't apply: Inter's license (`fonts/Inter-OFL.txt`) declares no Reserved Font Name,
+so the file keeps its name.
 
 ## Palettes (`palettes/`)
 

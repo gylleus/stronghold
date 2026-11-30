@@ -14,9 +14,11 @@ use crate::model::{Node, NodeId, NodeKind, NodeState};
 use crate::orca::{Terminal, TerminalInput, TerminalStatus};
 use crate::poller::ScreenUpdate;
 use crate::ui::chat::TranscriptView;
-use crate::ui::clan_view::state_color;
+use crate::ui::icons;
+use crate::ui::kit::{self, Face, Kind};
 use crate::ui::styled_view::styled_view;
 use crate::ui::term_style::AgentKind;
+use crate::ui::tokens::{self, Tone, height, radius, space, ty};
 
 /// Columns the screen font is sized to fit in the panel width.
 const TARGET_COLUMNS: f32 = 110.0;
@@ -27,8 +29,12 @@ const STYLED_MIN_FONT_SIZE: f32 = 10.5;
 
 /// A second Interrupt click within this window confirms it.
 pub const INTERRUPT_CONFIRM_MS: i64 = 2_000;
-/// How long "sent ✓" stays visible.
+/// How long a sent action's confirmation stays visible.
 const OK_STATUS_MS: i64 = 4_000;
+/// Height of one status line under the composer.
+const STATUS_ROW_HEIGHT: f32 = 16.0;
+/// The reply box grows to this many lines, then scrolls.
+const COMPOSER_MAX_ROWS: usize = 6;
 
 /// What the user did in the panel this frame.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -70,12 +76,12 @@ impl InputKind {
     fn done_label(self) -> String {
         match self {
             InputKind::Answer => "Sent, waiting for the agent…".into(),
-            InputKind::Text | InputKind::SuggestedCommand => "sent ✓".into(),
-            InputKind::Enter => "Enter sent ✓".into(),
-            InputKind::Escape => "Esc sent ✓".into(),
-            InputKind::Navigation(_) => "key sent ✓".into(),
-            InputKind::Interrupt => "interrupt sent ✓".into(),
-            InputKind::Open => "opened in Orca ✓".into(),
+            InputKind::Text | InputKind::SuggestedCommand => "sent".into(),
+            InputKind::Enter => "Enter sent".into(),
+            InputKind::Escape => "Esc sent".into(),
+            InputKind::Navigation(_) => "key sent".into(),
+            InputKind::Interrupt => "interrupt sent".into(),
+            InputKind::Open => "opened in Orca".into(),
         }
     }
 
@@ -169,7 +175,7 @@ struct Pending {
 
 /// Input box state kept across frames and selection changes: drafts and statuses per
 /// terminal handle, in-flight actions and the interrupt guard.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct InputPanelState {
     drafts: HashMap<String, String>,
     statuses: HashMap<String, InputStatus>,
@@ -184,6 +190,24 @@ pub struct InputPanelState {
     /// Bound to the terminal selected when the suggestion was clicked.
     command_review: Option<(String, String)>,
     prompt_text: HashMap<(String, String, u32), String>,
+}
+
+impl Default for InputPanelState {
+    fn default() -> Self {
+        Self {
+            drafts: HashMap::new(),
+            statuses: HashMap::new(),
+            answers: HashMap::new(),
+            pending: HashMap::new(),
+            interrupt: InterruptGuard::default(),
+            show_screen: false,
+            show_scrollback: false,
+            summary_collapsed: true,
+            scrollback: scrollback::Scrollback::default(),
+            command_review: None,
+            prompt_text: HashMap::new(),
+        }
+    }
 }
 
 impl InputPanelState {
@@ -379,8 +403,9 @@ pub struct PanelInput<'a> {
     /// The agent's conversation read from its session transcript, when it has one (Claude
     /// or Codex agents mapped to a session).
     pub conversation: Option<&'a mut TranscriptView>,
-    /// Whether a node id names a node in the current snapshot (only those become links).
-    pub is_node: &'a dyn Fn(&NodeId) -> bool,
+    /// The name of a node in the current snapshot (only those become links), see
+    /// [`crate::ui::chat::node_names`].
+    pub names: &'a dyn Fn(&NodeId) -> Option<String>,
 }
 
 /// The terminal whose screen should be polled for `node`: live terminals only (not dead
@@ -407,32 +432,32 @@ pub fn details_panel(
     let handle = watch_handle(node);
     let screen = screen.filter(|s| Some(s.handle.as_str()) == handle);
 
+    let t = tokens::of(ui);
     ui.horizontal(|ui| {
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
-            if ui
-                .button("×")
+            response.close |= kit::icon_button(icons::X)
+                .show(ui)
                 .on_hover_text("Close (clears selection)")
-                .clicked()
-            {
-                response.close = true;
-            }
+                .clicked();
             ui.with_layout(egui::Layout::left_to_right(egui::Align::Min), |ui| {
-                ui.add(egui::Label::new(egui::RichText::new(&node.label).strong()).wrap());
+                kit::text(ui, &node.label, ty::TITLE, t.p.text);
             });
         });
     });
     ui.horizontal(|ui| {
         if node.kind != NodeKind::Subagent
-            && ui
-                .button(egui::RichText::new("Close…").color(ui.visuals().error_fg_color))
+            && kit::button(Kind::Danger, "Close…")
+                .small()
+                .show(ui)
                 .on_hover_text("Kill this session in Orca (asks first) — x")
                 .clicked()
         {
             response.close_session = true;
         }
         if crate::voice::call::callable(node)
-            && ui
-                .button("📞 Talk")
+            && kit::button(Kind::Secondary, "📞 Talk")
+                .small()
+                .show(ui)
                 .on_hover_text(
                     "Voice call: the talk hotkey speaks to this dwarf, and its replies are read \
                      aloud in its own voice until you hang up",
@@ -442,7 +467,7 @@ pub fn details_panel(
             response.call = true;
         }
     });
-    ui.add_space(4.0);
+    ui.add_space(space::XS);
     if !earlier_attempts.is_empty() {
         ui.menu_button(
             format!(
@@ -457,7 +482,7 @@ pub fn details_panel(
                     .show(ui, |ui| {
                         for (i, attempt) in earlier_attempts.iter().enumerate() {
                             if i > 0 {
-                                ui.separator();
+                                kit::hairline(ui);
                             }
                             let status = attempt
                                 .dispatch_status
@@ -493,7 +518,7 @@ pub fn details_panel(
         ui.add_space(4.0);
     }
     crate::status_summary::show_pane(ui, node, now_ms);
-    header(ui, node, screen, handle.is_some(), usage, now_ms);
+    attributes(ui, node, screen, handle.is_some(), usage, now_ms);
     response
 }
 
@@ -545,9 +570,6 @@ pub fn focus_text_input_shortcut(
     true
 }
 
-/// Below this width the conversation's Orca actions sit under its title.
-const ACTIONS_INLINE_MIN_WIDTH: f32 = 420.0;
-
 /// Text of the switch to the agent's conversation.
 pub const CHAT_TAB: &str = "Chat";
 /// Text of the switch to the terminal's live screen.
@@ -580,130 +602,47 @@ pub fn terminal_panel(
         sampled_pending,
         prompt_transcript,
         mut conversation,
-        is_node,
+        names,
         review_rows,
     } = input;
-    let has_chat = conversation.is_some();
-    // A narrow pane gives the actions their own row, so the title keeps its room.
-    let actions_below = ui.available_width() < ACTIONS_INLINE_MIN_WIDTH;
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 6.0;
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if ui
-                .add(
-                    egui::Button::new("×")
-                        .min_size(egui::Vec2::splat(ui.spacing().interact_size.y)),
-                )
-                .on_hover_text("Close (clears selection)")
-                .clicked()
-            {
-                response.close = true;
-            }
-            if handle.is_some() {
-                view_menu(ui, state, has_chat);
-            }
-            if !actions_below {
-                agent_actions(ui, node, handle, &mut response);
-            }
-            ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                let color = state_color(node.state, ui.visuals().dark_mode);
-                crate::ui::widgets::state_pill(ui, color, state_label(node.state));
-                crate::ui::chat::model_label(
-                    ui,
-                    conversation
-                        .as_ref()
-                        .and_then(|view| view.transcript.model.as_deref()),
-                );
-                let has_prs = review_rows
-                    .iter()
-                    .any(|row| row.agent.as_ref().is_some_and(|agent| agent.id == node.id));
-                let name_width = if has_prs && !actions_below {
-                    ui.available_width() * 0.4
-                } else {
-                    ui.available_width()
-                };
-                ui.allocate_ui_with_layout(
-                    egui::vec2(name_width, ui.spacing().interact_size.y),
-                    egui::Layout::left_to_right(egui::Align::Center),
-                    |ui| {
-                        ui.add(
-                            egui::Label::new(egui::RichText::new(&node.label).strong()).truncate(),
-                        )
-                    },
-                )
-                .inner
-                .on_hover_text(&node.label);
-                if !actions_below {
-                    response.review =
-                        crate::ui::review::agent_pr_buttons(ui, &node.id, review_rows)
-                            .or(response.review.take());
-                }
-            });
-        });
-    });
-    crate::status_summary::show_chat(ui, node, now_ms, &mut state.summary_collapsed);
-    if actions_below {
-        if review_rows
-            .iter()
-            .any(|row| row.agent.as_ref().is_some_and(|agent| agent.id == node.id))
-        {
-            ui.horizontal(|ui| {
-                response.review = crate::ui::review::agent_pr_buttons(ui, &node.id, review_rows)
-                    .or(response.review.take());
-            });
-        }
-        ui.horizontal(|ui| {
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                agent_actions(ui, node, handle, &mut response);
-            });
-        });
+    if let Some(view) = conversation.as_deref_mut() {
+        view.speaker = names(&node.id);
     }
-    ui.horizontal(|ui| {
-        if ui
-            .add_enabled_ui(has_chat, |ui| {
-                ui.selectable_label(
-                    has_chat && !state.show_screen && !state.show_scrollback,
-                    CHAT_TAB,
-                )
-            })
-            .inner
-            .clicked()
-        {
-            state.show_screen = false;
-            state.show_scrollback = false;
-        }
-        if ui
-            .add_enabled_ui(handle.is_some(), |ui| {
-                ui.selectable_label(
-                    (state.show_screen || !has_chat) && !state.show_scrollback,
-                    SCREEN_TAB,
-                )
-            })
-            .inner
-            .clicked()
-        {
-            state.show_screen = true;
-            state.show_scrollback = false;
-        }
-    });
-    ui.separator();
+    let has_chat = conversation.is_some();
+    let header = Header {
+        node,
+        handle,
+        model: conversation
+            .as_ref()
+            .and_then(|view| view.transcript.model.as_deref()),
+        has_chat,
+    };
+    pane_header(ui, &header, state, &mut response);
+    crate::status_summary::show_chat(ui, node, now_ms, &mut state.summary_collapsed);
+    tab_strip(ui, &header, state, review_rows, &mut response);
+    ui.add_space(space::XS);
 
     let agent = AgentKind::from_identity(node.agent.as_ref());
     let Some(handle) = handle else {
         if conversation.is_some() {
-            response.select = crate::ui::chat::transcript_conversation(
+            response.select = crate::ui::chat::transcript_conversation_with_names(
                 ui,
                 ("agent_conversation", &node.id),
                 conversation,
                 false,
-                is_node,
+                names,
                 node.worktree_path.as_deref().map(std::path::Path::new),
             );
         } else {
-            ui.weak(match node.kind {
-                NodeKind::Subagent => "Subagents have no terminal.",
-                _ => "No live terminal.",
-            });
+            notice(
+                ui,
+                icons::TERMINAL_WINDOW,
+                Tone::Neutral,
+                match node.kind {
+                    NodeKind::Subagent => "Subagents have no terminal.",
+                    _ => "No live terminal.",
+                },
+            );
         }
         return response;
     };
@@ -733,11 +672,23 @@ pub fn terminal_panel(
     }
     egui::Panel::bottom("terminal_input")
         .resizable(false)
+        .show_separator_line(false)
+        .frame(
+            egui::Frame::new()
+                .fill(ui.visuals().panel_fill)
+                .inner_margin(egui::Margin {
+                    top: space::MD as i8,
+                    bottom: space::SM as i8,
+                    ..Default::default()
+                }),
+        )
         .show(ui, |ui| {
+            ui.spacing_mut().item_spacing.y = space::MD;
             if let Some(pending) = pending.filter(|_| !raw_keys) {
                 prompt_card::show(
                     ui,
                     prompt_card::Card {
+                        name: &node.label,
                         prompt: pending,
                         terminal,
                         transcript: prompt_transcript,
@@ -750,15 +701,42 @@ pub fn terminal_panel(
                     },
                 );
             } else if !raw_keys && reading_prompt {
-                ui.weak("Reading the prompt…");
+                notice(
+                    ui,
+                    icons::HOURGLASS_HIGH,
+                    Tone::Warning,
+                    "Reading the prompt…",
+                );
             } else if !raw_keys && prompt.is_some() {
-                ui.weak("The agent is waiting at a prompt. Reading the prompt…");
-                if ui.button("Open Screen").clicked() {
-                    state.show_screen = true;
-                    state.show_scrollback = false;
-                }
+                split_row(
+                    ui,
+                    &mut *state,
+                    |ui, _| {
+                        notice(
+                            ui,
+                            icons::HOURGLASS_HIGH,
+                            Tone::Warning,
+                            "The agent is waiting at a prompt. Reading the prompt…",
+                        );
+                    },
+                    |ui, state| {
+                        if kit::button(Kind::Ghost, "Open Screen")
+                            .small()
+                            .show(ui)
+                            .clicked()
+                        {
+                            state.show_screen = true;
+                            state.show_scrollback = false;
+                        }
+                    },
+                );
             } else if !raw_keys && needs_input {
-                ui.weak("The agent is waiting on a reply. Use the composer below.");
+                notice(
+                    ui,
+                    icons::CHAT,
+                    Tone::Warning,
+                    "The agent is waiting on a reply. Use the composer below.",
+                );
             }
             input_area(
                 ui,
@@ -824,11 +802,16 @@ pub fn terminal_panel(
     let show_chat = conversation.is_some() && !state.show_screen;
     if !show_chat && !state.show_scrollback {
         if conversation.is_none() {
-            ui.weak(if node.agent.is_some() {
-                "Session transcript unresolved. Showing Screen until chat is available."
-            } else {
-                "This terminal has no conversation. Showing Screen."
-            });
+            notice(
+                ui,
+                icons::INFO,
+                Tone::Neutral,
+                if node.agent.is_some() {
+                    "Session transcript unresolved. Showing Screen until chat is available."
+                } else {
+                    "This terminal has no conversation. Showing Screen."
+                },
+            );
         }
         screen_view(ui, "terminal_screen", screen, agent, needs_input);
         return response;
@@ -838,12 +821,12 @@ pub fn terminal_panel(
         return response;
     }
     let working = node.state == NodeState::Working;
-    response.select = crate::ui::chat::transcript_conversation(
+    response.select = crate::ui::chat::transcript_conversation_with_names(
         ui,
         ("agent_conversation", &node.id),
         conversation.as_deref_mut(),
         working,
-        is_node,
+        names,
         node.worktree_path.as_deref().map(std::path::Path::new),
     );
     if let Some(command) = conversation.and_then(|view| view.suggested_command.take()) {
@@ -956,22 +939,29 @@ fn command_review(
     });
     let mut run = false;
     let mut cancel = false;
-    let modal =
-        egui::Modal::new(egui::Id::new(("shell_command_review", handle))).show(ui.ctx(), |ui| {
+    let t = tokens::of(ui);
+    let modal = egui::Modal::new(egui::Id::new(("shell_command_review", handle)))
+        .frame(egui::Frame::window(ui.style()))
+        .show(ui.ctx(), |ui| {
             ui.set_max_width(560.0);
-            ui.heading(format!("Run in {label}?"));
-            ui.label("This command came from agent text. Review it before running.");
-            ui.add(
-                egui::Label::new(egui::RichText::new(format!("! {command}")).monospace()).wrap(),
+            ui.spacing_mut().item_spacing.y = space::MD;
+            kit::text(ui, &format!("Run in {label}?"), ty::TITLE, t.p.text);
+            kit::text(
+                ui,
+                "This command came from agent text. Review it before running.",
+                ty::UI,
+                t.p.text_secondary,
             );
+            kit::code_block(ui, None, &format!("! {command}"));
             ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = space::SM;
                 run = ui
-                    .add_enabled(blocked.is_none(), egui::Button::new("Run command"))
+                    .add_enabled(blocked.is_none(), kit::button(Kind::Primary, "Run command"))
                     .clicked();
-                cancel = ui.button("Cancel").clicked();
+                cancel = kit::button(Kind::Secondary, "Cancel").show(ui).clicked();
             });
             if let Some(reason) = blocked {
-                ui.weak(reason);
+                status_row(ui, Lead::Icon(icons::LOCK, Tone::Neutral), reason);
             }
         });
     if run {
@@ -986,52 +976,161 @@ fn command_review(
     }
 }
 
-/// Scrollback preserves the selected tab for the return to live content.
-fn view_menu(ui: &mut egui::Ui, state: &mut InputPanelState, has_chat: bool) {
-    let current = if state.show_scrollback {
-        "Scrollback"
-    } else if state.show_screen || !has_chat {
-        SCREEN_TAB
-    } else {
-        CHAT_TAB
-    };
-    egui::containers::menu::MenuButton::from_button(
-        egui::Button::new("⋯").min_size(egui::Vec2::splat(ui.spacing().interact_size.y)),
-    )
-    .ui(ui, |ui| {
-        if ui
-            .checkbox(&mut (current == "Scrollback"), "Scrollback")
-            .on_hover_text("Earlier terminal output retained by Orca")
-            .clicked()
-        {
-            state.show_scrollback = true;
-            ui.close();
-        }
-    })
-    .0
-    .on_hover_text(format!("View: {current}"));
+/// Height of the pane header's identity row.
+const HEADER_HEIGHT: f32 = 40.0;
+/// Below this width the header's Orca actions get their own row.
+const ACTIONS_INLINE_MIN_WIDTH: f32 = 420.0;
+
+#[derive(Clone, Copy)]
+struct Header<'a> {
+    node: &'a Node,
+    handle: Option<&'a str>,
+    model: Option<&'a str>,
+    has_chat: bool,
 }
 
-/// Orca actions for `node`, in a right-to-left header. Hidden for the King and subagents,
-/// which have no terminal of their own.
-fn agent_actions(
+/// Identity (avatar, name, repo · branch · model) on the left; the state pill, Open in Orca,
+/// the overflow menu and close on the right. A narrow pane moves Open in Orca and the menu to
+/// their own row, so the name keeps its room.
+fn pane_header(
+    ui: &mut egui::Ui,
+    header: &Header<'_>,
+    state: &mut InputPanelState,
+    response: &mut TerminalPanelResponse,
+) {
+    let Header { node, handle, .. } = *header;
+    let tone = kit::state_tone(node.state);
+    let narrow = ui.available_width() < ACTIONS_INLINE_MIN_WIDTH;
+    // Right to left, so a cluster reads pill, Open in Orca, ···, ×.
+    let cluster = |ui: &mut egui::Ui, height: f32| {
+        let (rect, _) = ui.allocate_exact_size(
+            egui::vec2(ui.available_width(), height),
+            egui::Sense::hover(),
+        );
+        let mut child = ui.new_child(
+            egui::UiBuilder::new()
+                .max_rect(rect)
+                .layout(egui::Layout::right_to_left(egui::Align::Center)),
+        );
+        child.spacing_mut().item_spacing.x = space::SM;
+        child
+    };
+    let mut trailing = cluster(ui, HEADER_HEIGHT);
+    let rect = trailing.max_rect();
+    let mut below =
+        (narrow && (has_orca_actions(node) || handle.is_some())).then(|| cluster(ui, height::MD));
+    response.close |= kit::icon_button(icons::X)
+        .show(&mut trailing)
+        .on_hover_text("Close (clears selection)")
+        .clicked();
+    let actions = below.as_mut().unwrap_or(&mut trailing);
+    overflow_menu(actions, header, state, response);
+    open_in_orca(actions, node, handle, response);
+    kit::pill(&mut trailing, tone, true, state_label(node.state));
+    let identity_right = (trailing.min_rect().left() - space::LG).max(rect.left());
+    let mut identity = ui.new_child(
+        egui::UiBuilder::new()
+            .max_rect(egui::Rect::from_min_max(
+                rect.min,
+                egui::pos2(identity_right, rect.bottom()),
+            ))
+            .layout(egui::Layout::left_to_right(egui::Align::Center)),
+    );
+    identity.spacing_mut().item_spacing.x = space::MD + 2.0;
+    let letters = initials(&node.label);
+    let face = if letters.is_empty() {
+        Face::Icon(icons::kind_icon(node.kind))
+    } else {
+        Face::Initials(&letters)
+    };
+    kit::avatar(&mut identity, face, tone, 32.0);
+    title_block(&mut identity, header);
+    ui.add_space(space::XS);
+    kit::hairline(ui);
+}
+
+/// The name over "repo · branch · model". Only the branch gives way when space runs out.
+fn title_block(ui: &mut egui::Ui, header: &Header<'_>) {
+    let t = tokens::of(ui);
+    let node = header.node;
+    let width = ui.available_width();
+    let truncated = |text: &str, f: tokens::Font, color, w: f32| {
+        let mut job = kit::job(ui.ctx(), text, f, color, w);
+        job.wrap = egui::text::TextWrapping::truncate_at_width(w);
+        ui.painter().layout_job(job)
+    };
+    let title = truncated(&node.label, ty::TITLE, t.p.text, width);
+    let repo = node
+        .worktree_path
+        .as_deref()
+        .and_then(crate::model::repo_of);
+    let model = header.model.filter(|m| !m.trim().is_empty());
+    let fixed: Vec<_> = [repo.as_deref(), model]
+        .into_iter()
+        .flatten()
+        .map(|s| kit::galley(ui, s, ty::SMALL, t.p.text_tertiary))
+        .collect();
+    let sep = kit::galley(ui, "  ·  ", ty::SMALL, t.p.text_tertiary);
+    let row_width = |galleys: &[std::sync::Arc<egui::Galley>], parts: usize| {
+        galleys.iter().map(|g| g.size().x).sum::<f32>()
+            + sep.size().x * parts.saturating_sub(1) as f32
+    };
+    let taken = row_width(&fixed, fixed.len() + usize::from(node.branch.is_some()));
+    let branch = node.branch.as_deref().map(|b| {
+        truncated(
+            b,
+            ty::SMALL,
+            t.p.text_tertiary,
+            (width - taken).max(sep.size().x),
+        )
+    });
+    // Reading order: repo, branch, model.
+    let mut subtitle = fixed;
+    if let Some(branch) = branch {
+        subtitle.insert(usize::from(repo.is_some()), branch);
+    }
+    let sub_w = row_width(&subtitle, subtitle.len());
+    let sub_h = subtitle.first().map_or(0.0, |g| g.size().y);
+    let size = egui::vec2(title.size().x.max(sub_w).min(width), title.size().y + sub_h);
+    let (rect, response) = ui.allocate_exact_size(size, egui::Sense::hover());
+    // Repo and model don't truncate; on a very narrow pane they stop at the edge.
+    let painter = ui.painter_at(rect);
+    let title_h = title.size().y;
+    painter.galley(rect.min, title, t.p.text);
+    let mut x = rect.left();
+    for (i, g) in subtitle.into_iter().enumerate() {
+        if i > 0 {
+            painter.galley(egui::pos2(x, rect.top() + title_h), sep.clone(), t.p.text);
+            x += sep.size().x;
+        }
+        let w = g.size().x;
+        painter.galley(egui::pos2(x, rect.top() + title_h), g, t.p.text);
+        x += w;
+    }
+    response.on_hover_text(&node.label);
+}
+
+/// Review in Orca and Open in Orca: not for the King or subagents, which have no terminal of
+/// their own.
+fn has_orca_actions(node: &Node) -> bool {
+    !matches!(node.kind, NodeKind::King | NodeKind::Subagent)
+}
+
+fn open_in_orca(
     ui: &mut egui::Ui,
     node: &Node,
     handle: Option<&str>,
     response: &mut TerminalPanelResponse,
 ) {
-    if matches!(node.kind, NodeKind::King | NodeKind::Subagent) {
+    if !has_orca_actions(node) {
         return;
     }
-    ui.add_enabled_ui(handle.is_some(), |ui| {
-        if let Some(action) = crate::ui::review::node_orca_menu(ui, &node.id) {
-            response.review = Some(action);
-        }
-    });
     let open = ui
         .add_enabled(
             handle.is_some(),
-            crate::ui::widgets::orca_button(ui, handle.is_some()),
+            kit::button(Kind::Secondary, "Open in Orca")
+                .icon(icons::ARROW_SQUARE_OUT)
+                .small(),
         )
         .on_hover_text(format!(
             "Show this terminal's tab in Orca ({})",
@@ -1043,6 +1142,221 @@ fn agent_actions(
     {
         response.requests.push(ActionRequest::open(handle));
     }
+}
+
+/// The `···` menu: Review in Orca and the Scrollback view. Scrollback keeps the selected tab
+/// for the return to live content.
+fn overflow_menu(
+    ui: &mut egui::Ui,
+    header: &Header<'_>,
+    state: &mut InputPanelState,
+    response: &mut TerminalPanelResponse,
+) {
+    let Header {
+        node,
+        handle,
+        has_chat,
+        ..
+    } = *header;
+    let review = has_orca_actions(node);
+    if !review && handle.is_none() {
+        return;
+    }
+    let current = if state.show_scrollback {
+        "Scrollback"
+    } else if state.show_screen || !has_chat {
+        SCREEN_TAB
+    } else {
+        CHAT_TAB
+    };
+    let button = kit::icon_button(icons::DOTS)
+        .show(ui)
+        .on_hover_text(format!("More · view: {current}"));
+    egui::Popup::menu(&button).show(|ui| {
+        if review {
+            ui.add_enabled_ui(handle.is_some(), |ui| {
+                if let Some(action) = crate::ui::review::node_orca_menu(ui, &node.id) {
+                    response.review = Some(action);
+                }
+            });
+        }
+        if handle.is_some()
+            && ui
+                .selectable_label(state.show_scrollback, "Scrollback")
+                .on_hover_text("Earlier terminal output retained by Orca")
+                .clicked()
+        {
+            state.show_scrollback = true;
+            ui.close();
+        }
+    });
+}
+
+/// Chat and Screen as underline tabs, a disabled one greyed out; the dwarf's PR links sit at
+/// the strip's right end.
+fn tab_strip(
+    ui: &mut egui::Ui,
+    header: &Header<'_>,
+    state: &mut InputPanelState,
+    review_rows: &[crate::review::view::ReviewRow],
+    response: &mut TerminalPanelResponse,
+) {
+    let Header {
+        node,
+        handle,
+        has_chat,
+        ..
+    } = *header;
+    let t = tokens::of(ui);
+    let (rect, _) = ui.allocate_exact_size(
+        egui::vec2(ui.available_width(), height::TAB_BAR),
+        egui::Sense::hover(),
+    );
+    let mut strip = ui.new_child(
+        egui::UiBuilder::new()
+            .max_rect(rect)
+            .layout(egui::Layout::left_to_right(egui::Align::Max)),
+    );
+    strip.spacing_mut().item_spacing.x = space::XL + 2.0;
+    let chat = has_chat && !state.show_screen && !state.show_scrollback;
+    let screen = (state.show_screen || !has_chat) && !state.show_scrollback;
+    for (label, enabled, on, show_screen) in [
+        (CHAT_TAB, has_chat, chat, false),
+        (SCREEN_TAB, handle.is_some(), screen, true),
+    ] {
+        // kit::tabs has no disabled item: one tab per call, greyed by a disabled scope.
+        let clicked = strip
+            .add_enabled_ui(enabled, |ui| {
+                kit::tabs(ui, &[(label, None)], if on { 0 } else { 1 })
+            })
+            .inner
+            .is_some();
+        if clicked {
+            state.show_screen = show_screen;
+            state.show_scrollback = false;
+        }
+    }
+    let has_prs = review_rows
+        .iter()
+        .any(|row| row.agent.as_ref().is_some_and(|agent| agent.id == node.id));
+    if has_prs {
+        let links = egui::Rect::from_min_max(
+            egui::pos2(strip.min_rect().right() + space::LG, rect.top()),
+            rect.max,
+        );
+        // Right to left in the whole space: the links size themselves to the width they get.
+        let mut links = ui.new_child(
+            egui::UiBuilder::new()
+                .max_rect(links)
+                .layout(egui::Layout::right_to_left(egui::Align::Center)),
+        );
+        response.review = crate::ui::review::agent_pr_buttons(&mut links, &node.id, review_rows)
+            .or(response.review.take());
+    }
+    ui.painter()
+        .hline(rect.x_range(), rect.bottom() + 0.5, t.hairline());
+}
+
+/// Lays `left` from the left edge and `right` flush right on one row, or, when they don't
+/// fit, `left` wrapped across the width and `right` on its own row. Both get `shared`; each
+/// closure may run twice (a sizing pass first), so it should only record what was clicked.
+fn split_row<T>(
+    ui: &mut egui::Ui,
+    shared: &mut T,
+    mut left: impl FnMut(&mut egui::Ui, &mut T),
+    mut right: impl FnMut(&mut egui::Ui, &mut T),
+) {
+    ui.scope(|ui| {
+        ui.spacing_mut().item_spacing.x = space::SM;
+        let ltr = egui::Layout::left_to_right(egui::Align::Center);
+        // Its own layer, never under the pointer: the probe's disabled copies must not show
+        // their tooltips over the real buttons.
+        let layer = egui::LayerId::new(egui::Order::Background, ui.id().with("split_row_probe"));
+        let mut width = |f: &mut dyn FnMut(&mut egui::Ui, &mut T)| {
+            let mut probe = ui.new_child(
+                egui::UiBuilder::new()
+                    .layer_id(layer)
+                    .layout(ltr)
+                    .sizing_pass()
+                    .invisible(),
+            );
+            f(&mut probe, shared);
+            probe.min_rect().width()
+        };
+        let right_w = width(&mut right);
+        let fits = width(&mut left) + space::LG + right_w <= ui.available_width();
+        if !fits {
+            ui.horizontal_wrapped(|ui| left(ui, shared));
+        }
+        let (row, _) = ui.allocate_exact_size(
+            egui::vec2(ui.available_width(), height::MD),
+            egui::Sense::hover(),
+        );
+        if fits {
+            left(
+                &mut ui.new_child(egui::UiBuilder::new().max_rect(row).layout(ltr)),
+                shared,
+            );
+        }
+        let flush = egui::Rect::from_min_max(egui::pos2(row.right() - right_w, row.top()), row.max);
+        right(
+            &mut ui.new_child(egui::UiBuilder::new().max_rect(flush).layout(ltr)),
+            shared,
+        );
+    });
+}
+
+/// An icon in `tone` and a line of secondary text: notes and waits, never raw coloured text.
+fn notice(ui: &mut egui::Ui, glyph: char, tone: Tone, text: &str) -> egui::Response {
+    let t = tokens::of(ui);
+    ui.scope(|ui| {
+        ui.spacing_mut().interact_size.y = ty::UI.line_height.unwrap_or_default();
+        ui.spacing_mut().item_spacing.x = space::SM;
+        ui.horizontal_top(|ui| {
+            kit::icon_text(ui, glyph, 16.0, t.tone(tone));
+            kit::text(ui, text, ty::UI, t.p.text_secondary)
+        })
+        .inner
+    })
+    .inner
+}
+
+/// What leads a [`status_row`].
+enum Lead {
+    Icon(char, Tone),
+    Spinner,
+}
+
+/// One line of action status: a toned icon or a spinner, then small secondary text.
+fn status_row(ui: &mut egui::Ui, lead: Lead, text: &str) -> egui::Response {
+    let t = tokens::of(ui);
+    ui.scope(|ui| {
+        ui.spacing_mut().interact_size.y = STATUS_ROW_HEIGHT;
+        ui.spacing_mut().item_spacing.x = space::SM;
+        ui.horizontal(|ui| {
+            match lead {
+                Lead::Icon(glyph, tone) => {
+                    kit::icon_text(ui, glyph, 14.0, t.tone(tone));
+                }
+                Lead::Spinner => {
+                    ui.add(egui::Spinner::new().size(12.0).color(t.p.text_tertiary));
+                }
+            }
+            kit::text_line(ui, text, ty::SMALL, t.p.text_secondary)
+        })
+        .inner
+    })
+    .inner
+}
+
+/// Up to two initials: the first letter or digit of the label's first two words.
+fn initials(label: &str) -> String {
+    label
+        .split_whitespace()
+        .filter_map(|word| word.chars().find(|c| c.is_alphanumeric()))
+        .take(2)
+        .flat_map(char::to_uppercase)
+        .collect()
 }
 
 /// Widget id of `handle`'s input box, so other code can focus it.
@@ -1058,7 +1372,10 @@ fn raw_key_button(
     enabled: bool,
     requests: &mut Vec<ActionRequest>,
 ) {
-    if ui.add_enabled(enabled, egui::Button::new(label)).clicked() {
+    let button = kit::button(Kind::Ghost, label)
+        .small()
+        .min_width(height::SM);
+    if ui.add_enabled(enabled, button).clicked() {
         requests.push(ActionRequest::send(
             handle,
             InputKind::Navigation(key),
@@ -1067,6 +1384,48 @@ fn raw_key_button(
     }
 }
 
+/// Bare letters and Ctrl chords, for the prompts the other keys can't answer.
+fn keys_menu(ui: &mut egui::Ui, handle: &str, enabled: bool, requests: &mut Vec<ActionRequest>) {
+    let t = tokens::of(ui);
+    let button = ui.add_enabled(
+        enabled,
+        kit::button(Kind::Ghost, "Keys…")
+            .icon(icons::KEYBOARD)
+            .small(),
+    );
+    egui::Popup::menu(&button).show(|ui| {
+        ui.set_max_width(360.0);
+        let keys =
+            |ui: &mut egui::Ui, requests: &mut Vec<ActionRequest>, keys: &[(String, Key)]| {
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing = egui::vec2(space::XXS, space::XXS);
+                    for (label, key) in keys {
+                        raw_key_button(ui, handle, label, *key, true, requests);
+                    }
+                });
+            };
+        kit::caption(ui, "Bare letters (without Enter)");
+        for letters in ['a'..='z', 'A'..='Z'] {
+            let letters: Vec<_> = letters.map(|l| (l.to_string(), Key::Letter(l))).collect();
+            keys(ui, requests, &letters);
+        }
+        ui.add_space(space::XS);
+        kit::caption(ui, "Ctrl chords");
+        let chords: Vec<_> = ('a'..='z')
+            .filter(|&l| l != 'c')
+            .map(|l| (format!("Ctrl-{}", l.to_ascii_uppercase()), Key::Ctrl(l)))
+            .collect();
+        keys(ui, requests, &chords);
+        kit::text_line(
+            ui,
+            "Ctrl-C: use Interrupt (click twice)",
+            ty::SMALL,
+            t.p.text_tertiary,
+        );
+    });
+}
+
+#[derive(Default)]
 struct InputPolicy<'a> {
     blocked: Option<&'a str>,
     composer_blocked: Option<&'a str>,
@@ -1083,6 +1442,7 @@ fn input_area(
     now_ms: i64,
     requests: &mut Vec<ActionRequest>,
 ) {
+    let t = tokens::of(ui);
     let enabled = policy.blocked.is_none();
     let composer_enabled = policy.composer_blocked.is_none();
     let disabled_text = policy.composer_blocked.unwrap_or_default();
@@ -1090,157 +1450,141 @@ fn input_area(
     let text_pending = state.text_pending(handle);
     let can_send = composer_enabled && !text_pending && !state.draft(handle).trim().is_empty();
 
-    ui.add_space(4.0);
     // Enter sends; take it before the text box sees it (Shift+Enter still inserts a newline).
     let enter_pressed =
         ui.memory(|m| m.has_focus(edit_id)) && ui.input_mut(|i| take_submit_enter(&mut i.events));
     let mut send_text = enter_pressed && can_send;
 
-    ui.scope(|ui| {
-        let focus_hint = ui.ctx().format_shortcut(&FOCUS_SHORTCUT);
-        let response = ui
-            .add(
-                egui::TextEdit::multiline(state.draft_mut(handle))
-                    .id(edit_id)
-                    .hint_text(format!("Reply, ! command or /command…  {focus_hint} focuses"))
-                    .font(egui::TextStyle::Monospace)
-                    .desired_rows(2)
-                    .desired_width(f32::INFINITY),
-            )
-            .on_disabled_hover_text(disabled_text)
-            .on_hover_text(format!("{focus_hint}: focus at the end of your draft. Enter sends; Shift+Enter adds a line."));
-        crate::ui::widgets::focus_ring(ui, &response);
-    });
+    composer_field(
+        ui,
+        edit_id,
+        state.draft_mut(handle),
+        policy.composer_blocked,
+    );
+    // An empty field shows the reason as its hint; a draft hides it.
+    if let Some(reason) = policy
+        .composer_blocked
+        .filter(|_| !state.draft(handle).is_empty())
+    {
+        status_row(ui, Lead::Icon(icons::LOCK, Tone::Neutral), reason).on_hover_text(reason);
+    }
 
-    ui.horizontal_wrapped(|ui| {
-        let send = ui
-            .add_enabled(
-                can_send,
-                crate::ui::widgets::primary_button(ui, can_send, "Send"),
-            )
-            .on_hover_text("Send the text followed by Enter")
-            .on_disabled_hover_text(if composer_enabled {
-                "Type something first."
+    let armed = state.interrupt.is_armed(handle, now_ms);
+    let mut interrupt_clicked = false;
+    split_row(
+        ui,
+        requests,
+        |ui, requests| {
+            send_text |= ui
+                .add_enabled(can_send, kit::button(Kind::Primary, "Send").small())
+                .on_hover_text("Send the text followed by Enter")
+                .on_disabled_hover_text(if composer_enabled {
+                    "Type something first."
+                } else {
+                    disabled_text
+                })
+                .clicked();
+            let mut key = |ui: &mut egui::Ui, label: &str, hover: &str, kind, input| {
+                if ui
+                    .add_enabled(enabled, kit::button(Kind::Ghost, label).small())
+                    .on_hover_text(hover)
+                    .on_disabled_hover_text(disabled_text)
+                    .clicked()
+                {
+                    requests.push(ActionRequest::send(handle, kind, input));
+                }
+            };
+            if policy.raw_keys {
+                key(
+                    ui,
+                    "⏎",
+                    "Send a bare Enter (accept the default choice)",
+                    InputKind::Enter,
+                    TerminalInput::enter_key(),
+                );
+            }
+            if policy.raw_keys || !policy.prompt_live {
+                key(
+                    ui,
+                    "Esc",
+                    "Send the Escape key",
+                    InputKind::Escape,
+                    TerminalInput::key(Key::Escape),
+                );
+            }
+            if policy.raw_keys {
+                raw_key_button(ui, handle, "Shift-Tab", Key::ShiftTab, enabled, requests);
+                keys_menu(ui, handle, enabled, requests);
+            }
+        },
+        |ui, _| {
+            let (label, hover) = if armed {
+                ("Confirm interrupt", "Click again to send Ctrl-C")
             } else {
-                disabled_text
-            });
-        send_text |= send.clicked();
-
-        let key_button = |ui: &mut egui::Ui, label: &str, hover: &str| {
-            ui.add_enabled(enabled, egui::Button::new(label))
+                ("Interrupt", "Send Ctrl-C (click twice within 2 s)")
+            };
+            let fill = ui.painter().add(egui::Shape::Noop);
+            let interrupt = ui
+                .add_enabled(
+                    enabled,
+                    kit::button(Kind::Danger, label).icon(icons::STOP).small(),
+                )
                 .on_hover_text(hover)
-                .on_disabled_hover_text(disabled_text)
-                .clicked()
-        };
-        if policy.raw_keys && key_button(ui, "⏎", "Send a bare Enter (accept the default choice)")
-        {
-            requests.push(ActionRequest::send(
-                handle,
-                InputKind::Enter,
-                TerminalInput::enter_key(),
+                .on_disabled_hover_text(disabled_text);
+            if armed {
+                ui.painter().set(
+                    fill,
+                    egui::epaint::RectShape::filled(
+                        interrupt.rect,
+                        radius::SM,
+                        t.tone_bg(Tone::Danger),
+                    ),
+                );
+            }
+            interrupt_clicked |= interrupt.clicked();
+        },
+    );
+    if armed {
+        // Repaint when the confirm window closes so the button resets.
+        ui.ctx()
+            .request_repaint_after(std::time::Duration::from_millis(
+                u64::try_from(INTERRUPT_CONFIRM_MS).unwrap_or(0),
             ));
-        }
-        if (policy.raw_keys || !policy.prompt_live) && key_button(ui, "Esc", "Send the Escape key")
-        {
-            requests.push(ActionRequest::send(
-                handle,
-                InputKind::Escape,
-                TerminalInput::key(Key::Escape),
-            ));
-        }
-
-        if policy.raw_keys {
-            raw_key_button(ui, handle, "Shift-Tab", Key::ShiftTab, enabled, requests);
-            ui.add_enabled_ui(enabled, |ui| {
-                ui.menu_button("Keys…", |ui| {
-                    ui.label("Bare letters (without Enter)");
-                    for letters in ['a'..='z', 'A'..='Z'] {
-                        ui.horizontal_wrapped(|ui| {
-                            for letter in letters {
-                                raw_key_button(
-                                    ui,
-                                    handle,
-                                    &letter.to_string(),
-                                    Key::Letter(letter),
-                                    true,
-                                    requests,
-                                );
-                            }
-                        });
-                    }
-                    ui.separator();
-                    ui.label("Ctrl chords");
-                    ui.horizontal_wrapped(|ui| {
-                        for letter in 'a'..='z' {
-                            if letter != 'c' {
-                                raw_key_button(
-                                    ui,
-                                    handle,
-                                    &format!("Ctrl-{}", letter.to_ascii_uppercase()),
-                                    Key::Ctrl(letter),
-                                    true,
-                                    requests,
-                                );
-                            }
-                        }
-                    });
-                    ui.weak("Ctrl-C: use Interrupt (click twice)");
-                });
-            });
-
-            ui.horizontal_wrapped(|ui| {
-                for digit in 1..=9 {
-                    raw_key_button(
-                        ui,
-                        handle,
-                        &digit.to_string(),
-                        Key::Digit(digit),
-                        enabled,
-                        requests,
-                    );
-                }
-                for (label, key) in [
-                    ("↑", Key::Up),
-                    ("↓", Key::Down),
-                    ("←", Key::Left),
-                    ("→", Key::Right),
-                    ("Space", Key::Space),
-                    ("Tab", Key::Tab),
-                    ("y", Key::Letter('y')),
-                    ("n", Key::Letter('n')),
-                ] {
-                    raw_key_button(ui, handle, label, key, enabled, requests);
-                }
-            });
-        }
-        let armed = state.interrupt.is_armed(handle, now_ms);
-        let (label, hover) = if armed {
-            ("Confirm interrupt", "Click again to send Ctrl-C")
-        } else {
-            ("Interrupt", "Send Ctrl-C (click twice within 2 s)")
-        };
-        let mut button = egui::Button::new(label);
-        if armed {
-            button = button.fill(ui.visuals().error_fg_color.gamma_multiply(0.35));
-            // Repaint when the confirm window closes so the button resets.
-            ui.ctx()
-                .request_repaint_after(std::time::Duration::from_millis(
-                    u64::try_from(INTERRUPT_CONFIRM_MS).unwrap_or(0),
-                ));
-        }
-        let interrupt = ui
-            .add_enabled(enabled, button)
-            .on_hover_text(hover)
-            .on_disabled_hover_text(disabled_text);
-        if interrupt.clicked() && state.interrupt.click(handle, now_ms) {
-            requests.push(ActionRequest::send(
-                handle,
-                InputKind::Interrupt,
-                TerminalInput::interrupt_key(),
-            ));
-        }
-    });
-
+    }
+    if policy.raw_keys {
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing.x = space::XXS;
+            for digit in 1..=9 {
+                raw_key_button(
+                    ui,
+                    handle,
+                    &digit.to_string(),
+                    Key::Digit(digit),
+                    enabled,
+                    requests,
+                );
+            }
+            for (label, key) in [
+                ("↑", Key::Up),
+                ("↓", Key::Down),
+                ("←", Key::Left),
+                ("→", Key::Right),
+                ("Space", Key::Space),
+                ("Tab", Key::Tab),
+                ("y", Key::Letter('y')),
+                ("n", Key::Letter('n')),
+            ] {
+                raw_key_button(ui, handle, label, key, enabled, requests);
+            }
+        });
+    }
+    if interrupt_clicked && state.interrupt.click(handle, now_ms) {
+        requests.push(ActionRequest::send(
+            handle,
+            InputKind::Interrupt,
+            TerminalInput::interrupt_key(),
+        ));
+    }
     if send_text {
         let text = state
             .draft(handle)
@@ -1253,58 +1597,88 @@ fn input_area(
         ));
     }
 
-    if let Some(reason) = policy.composer_blocked {
-        ui.weak(reason);
-    }
     if state
         .pending
         .values()
         .any(|p| p.handle == handle && p.kind == InputKind::Answer)
     {
-        ui.weak("Sending answer…");
+        status_row(ui, Lead::Spinner, "Sending answer…");
     } else if let Some(status) = state.answer_status(handle, now_ms) {
-        ui.label(if !status.active && status.outcome.complete() {
-            "Sent.".to_owned()
+        if !status.active && status.outcome.complete() {
+            status_row(ui, Lead::Icon(icons::CHECK_CIRCLE, Tone::Success), "Sent.");
+        } else if status.outcome.complete() {
+            // Not a spinner: this can last until the next screen read, and a spinner repaints
+            // every frame.
+            status_row(
+                ui,
+                Lead::Icon(icons::HOURGLASS_HIGH, Tone::Info),
+                &prompt_card::outcome_text(&status.outcome),
+            );
         } else {
-            prompt_card::outcome_text(&status.outcome)
-        });
+            let text = prompt_card::outcome_text(&status.outcome);
+            status_row(ui, Lead::Icon(icons::WARNING, Tone::Warning), &text).on_hover_text(&text);
+        }
         ui.ctx()
             .request_repaint_after(std::time::Duration::from_millis(500));
     }
     status_line(ui, state.status(handle), now_ms);
-    ui.add_space(2.0);
 }
 
+/// The reply box: a lock and the reason while replies are blocked, the focus shortcut as a
+/// kbd chip otherwise. It stays editable either way, so a draft survives a prompt.
+fn composer_field(ui: &mut egui::Ui, id: egui::Id, draft: &mut String, blocked: Option<&str>) {
+    let focus_hint = ui.ctx().format_shortcut(&FOCUS_SHORTCUT);
+    // The text faces fall back to the icon font, so the lock draws inline.
+    let placeholder = match blocked {
+        Some(reason) => format!("{}  {reason}", icons::LOCK),
+        None => "Reply, ! command or /command…".to_owned(),
+    };
+    let empty = draft.is_empty();
+    let response = ui
+        .add(kit::text_area(draft, &placeholder, 1..=COMPOSER_MAX_ROWS).id(id))
+        .on_hover_text(format!(
+            "{focus_hint}: focus at the end of your draft. Enter sends; Shift+Enter adds a line."
+        ));
+    // Only over the placeholder: typed text would run under it.
+    if empty && blocked.is_none() && !response.has_focus() {
+        // A child Ui: drawing over the field must not move the parent's cursor.
+        let mut chip = ui.new_child(
+            egui::UiBuilder::new()
+                .max_rect(response.rect.shrink2(egui::vec2(space::MD, 0.0)))
+                .layout(egui::Layout::right_to_left(egui::Align::Center)),
+        );
+        kit::kbd(&mut chip, &focus_hint);
+    }
+}
+
+/// The last input action's outcome, one row tall even when empty so the panel holds still.
 fn status_line(ui: &mut egui::Ui, status: Option<&InputStatus>, now_ms: i64) {
     match status {
         Some(InputStatus::Pending(_)) => {
-            ui.horizontal(|ui| {
-                ui.spinner();
-                ui.weak("sending…");
-            });
+            status_row(ui, Lead::Spinner, "sending…");
         }
         Some(InputStatus::Ok { kind, at_ms }) if now_ms - at_ms < OK_STATUS_MS => {
-            let color = state_color(NodeState::Done, ui.visuals().dark_mode);
-            ui.colored_label(color, kind.done_label());
+            status_row(
+                ui,
+                Lead::Icon(icons::CHECK_CIRCLE, Tone::Success),
+                &kind.done_label(),
+            );
             ui.ctx()
                 .request_repaint_after(std::time::Duration::from_millis(500));
         }
         Some(InputStatus::Err { kind, message }) => {
             let text = format!("{}: {message}", kind.failed_label());
-            ui.add(
-                egui::Label::new(egui::RichText::new(&text).color(ui.visuals().error_fg_color))
-                    .truncate(),
-            )
-            .on_hover_text(text);
+            status_row(ui, Lead::Icon(icons::WARNING_CIRCLE, Tone::Danger), &text)
+                .on_hover_text(text);
         }
         _ => {
-            // Keep the panel height steady.
-            ui.label("");
+            ui.allocate_exact_size(egui::vec2(0.0, STATUS_ROW_HEIGHT), egui::Sense::hover());
         }
     }
 }
 
-fn header(
+/// The details column's attribute grid: kind, state, agent, repo, run, worktree and more.
+fn attributes(
     ui: &mut egui::Ui,
     node: &Node,
     screen: Option<&ScreenUpdate>,
@@ -1312,11 +1686,15 @@ fn header(
     usage: Option<&Usage>,
     now_ms: i64,
 ) {
+    let t = tokens::of(ui);
+    let key = |ui: &mut egui::Ui, s: &str| {
+        kit::text_line(ui, s, ty::SMALL, t.p.text_tertiary);
+    };
     egui::Grid::new("terminal_panel_header")
         .num_columns(2)
-        .spacing([8.0, 2.0])
+        .spacing([space::MD, space::XS])
         .show(ui, |ui| {
-            ui.weak("kind");
+            key(ui, "kind");
             ui.label(crate::ui::icons::with_icon(
                 ui,
                 crate::ui::icons::kind_icon(node.kind),
@@ -1326,15 +1704,19 @@ fn header(
             ));
             ui.end_row();
 
-            ui.weak("state");
-            let color = state_color(node.state, ui.visuals().dark_mode);
+            key(ui, "state");
             ui.horizontal(|ui| {
-                crate::ui::widgets::state_pill(ui, color, state_label(node.state));
+                kit::pill(
+                    ui,
+                    kit::state_tone(node.state),
+                    true,
+                    state_label(node.state),
+                );
             });
             ui.end_row();
 
             if let Some(agent) = &node.agent {
-                ui.weak("agent");
+                key(ui, "agent");
                 ui.label(agent.as_str());
                 ui.end_row();
             }
@@ -1343,47 +1725,47 @@ fn header(
                 .as_deref()
                 .and_then(crate::model::repo_of)
             {
-                ui.weak("repo");
+                key(ui, "repo");
                 ui.label(repo);
                 ui.end_row();
             }
             if let Some(run) = &node.run_id {
-                ui.weak("run");
+                key(ui, "run");
                 ui.add(egui::Label::new(run.as_str()).truncate());
                 ui.end_row();
             }
             if let Some(task) = &node.task_id {
-                ui.weak("task");
+                key(ui, "task");
                 ui.add(egui::Label::new(task.as_str()).truncate());
                 ui.end_row();
             }
             if let Some(branch) = &node.branch {
-                ui.weak("branch");
+                key(ui, "branch");
                 ui.add(egui::Label::new(branch.as_str()).truncate());
                 ui.end_row();
             }
             if let Some(worktree) = &node.worktree_path {
-                ui.weak("worktree");
+                key(ui, "worktree");
                 crate::ui::file_links::label(ui, worktree.as_str(), true)
                     .on_hover_text(worktree.as_str());
                 ui.end_row();
             }
             if let Some(handle) = &node.terminal_handle {
-                ui.weak("terminal");
+                key(ui, "terminal");
                 ui.add(egui::Label::new(handle.as_str()).truncate());
                 ui.end_row();
             }
             if let Some(usage) = usage {
-                ui.weak("tokens");
+                key(ui, "tokens");
                 ui.label(usage.label()).on_hover_text(usage.detail());
                 ui.end_row();
             }
             if has_screen {
-                ui.weak("screen");
+                key(ui, "screen");
                 match screen {
                     None => {
                         ui.horizontal(|ui| {
-                            ui.spinner();
+                            ui.add(egui::Spinner::new().size(12.0).color(t.p.text_tertiary));
                             ui.label("reading…");
                         });
                     }
@@ -1395,11 +1777,10 @@ fn header(
                         ui.horizontal(|ui| {
                             ui.label(text);
                             if let Some(err) = &s.error {
-                                ui.add(
-                                    egui::Label::new(
-                                        egui::RichText::new(err).color(ui.visuals().error_fg_color),
-                                    )
-                                    .truncate(),
+                                status_row(
+                                    ui,
+                                    Lead::Icon(icons::WARNING_CIRCLE, Tone::Danger),
+                                    err,
                                 );
                             }
                         });
@@ -1418,39 +1799,49 @@ fn screen_view(
     raw: bool,
 ) {
     let Some(screen) = screen else {
-        ui.weak("Waiting for the live screen…");
+        notice(
+            ui,
+            icons::HOURGLASS_HIGH,
+            Tone::Neutral,
+            "Waiting for the live screen…",
+        );
         return;
     };
     if let Some(error) = &screen.error {
-        ui.colored_label(ui.visuals().warn_fg_color, error);
+        notice(ui, icons::WARNING, Tone::Warning, error);
     }
     let font_size = screen_font(ui, ui.available_width())
         .size
         .max(STYLED_MIN_FONT_SIZE);
-    egui::Frame::new()
-        .fill(ui.visuals().extreme_bg_color)
-        .inner_margin(egui::Margin::symmetric(6, 4))
-        .show(ui, |ui| {
-            if raw {
-                egui::ScrollArea::both()
-                    .id_salt((id_salt, &screen.handle, "raw"))
-                    .auto_shrink(false)
-                    .stick_to_bottom(true)
-                    .show(ui, |ui| {
-                        for line in &screen.lines {
-                            ui.add(
-                                egui::Label::new(
-                                    egui::RichText::new(line).monospace().size(font_size),
-                                )
+    sunken_frame(ui).show(ui, |ui| {
+        if raw {
+            egui::ScrollArea::both()
+                .id_salt((id_salt, &screen.handle, "raw"))
+                .auto_shrink(false)
+                .stick_to_bottom(true)
+                .show(ui, |ui| {
+                    for line in &screen.lines {
+                        ui.add(
+                            egui::Label::new(egui::RichText::new(line).monospace().size(font_size))
                                 .wrap_mode(egui::TextWrapMode::Extend)
                                 .selectable(true),
-                            );
-                        }
-                    });
-            } else {
-                styled_view(ui, id_salt, &screen.lines, agent, font_size);
-            }
-        });
+                        );
+                    }
+                });
+        } else {
+            styled_view(ui, id_salt, &screen.lines, agent, font_size);
+        }
+    });
+}
+
+/// Terminal text sits in a sunken, hairline box: the Screen view and the card's verbatim rows.
+fn sunken_frame(ui: &egui::Ui) -> egui::Frame {
+    let t = tokens::of(ui);
+    egui::Frame::new()
+        .fill(t.p.sunken)
+        .stroke(t.hairline())
+        .corner_radius(radius::MD)
+        .inner_margin(egui::Margin::symmetric(10, 8))
 }
 
 /// Monospace font sized so [`TARGET_COLUMNS`] fit in `width`, clamped to a readable range.
@@ -1519,6 +1910,49 @@ mod tests {
         }
     }
 
+    /// The Chat tab shows node references by the names the app passes in.
+    #[test]
+    fn chat_tab_names_node_references() {
+        let node = node(NodeKind::Worker, false, None);
+        let mut view = TranscriptView::new("fixture.jsonl".into());
+        view.loaded = true;
+        view.transcript
+            .items
+            .push(crate::chat::ChatItem::Assistant {
+                text: "`term:w-tax` waits".into(),
+                streaming: false,
+            });
+        let names =
+            |id: &NodeId| (id.as_str() == "term:w-tax").then(|| "Dvalin Copperkey".to_owned());
+        let mut state = InputPanelState::default();
+        let ctx = egui::Context::default();
+        let mut texts = Vec::new();
+        for _ in 0..2 {
+            let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+                terminal_panel(
+                    ui,
+                    &node,
+                    None,
+                    PanelInput {
+                        state: &mut state,
+                        review_rows: &[],
+                        terminal: None,
+                        sampled_prompt: None,
+                        sampled_pending: None,
+                        prompt_transcript: None,
+                        conversation: Some(&mut view),
+                        names: &names,
+                    },
+                    0,
+                );
+            });
+            output.textures_delta.clear();
+            texts = crate::ui::test_util::texts(&output);
+        }
+        assert!(texts.iter().any(|t| t == "Dvalin Copperkey"), "{texts:?}");
+        assert!(!texts.iter().any(|t| t.contains("term:w-tax")), "{texts:?}");
+    }
+
     #[test]
     fn chat_sends_are_checked_even_without_a_screen_and_screen_input_stays_raw() {
         let mut node = node(NodeKind::Worker, true, Some("t1"));
@@ -1559,7 +1993,7 @@ mod tests {
                             sampled_pending: None,
                             prompt_transcript: None,
                             conversation: Some(&mut view),
-                            is_node: &|_| false,
+                            names: &|_| None,
                         },
                         0,
                     )
@@ -1902,7 +2336,7 @@ mod tests {
                             sampled_pending: None,
                             prompt_transcript: None,
                             conversation: None,
-                            is_node: &|_| false,
+                            names: &|_| None,
                         },
                         0,
                     )
@@ -1975,7 +2409,7 @@ mod tests {
                         sampled_pending: None,
                         prompt_transcript: None,
                         conversation: None,
-                        is_node: &|_| false,
+                        names: &|_| None,
                     },
                     0,
                 )
@@ -2189,7 +2623,7 @@ mod tests {
                 sampled_pending: None,
                 prompt_transcript: None,
                 conversation: None,
-                is_node: &|_| false,
+                names: &|_| None,
             };
             terminal_panel(ui, node, None, input, 0)
         })
@@ -2224,7 +2658,7 @@ mod tests {
                         sampled_pending: None,
                         prompt_transcript: None,
                         conversation: Some(&mut view),
-                        is_node: &|_| false,
+                        names: &|_| None,
                     },
                     0,
                 )
@@ -2233,19 +2667,20 @@ mod tests {
     }
 
     #[test]
-    fn progress_summary_and_age_are_visible_above_the_conversation() {
+    fn progress_summary_is_one_collapsed_row_above_the_conversation() {
+        use crate::ui::test_util::text_center;
+        assert!(InputPanelState::default().summary_collapsed);
         let mut dwarf = node(NodeKind::Terminal, true, Some("t1"));
         dwarf.status_summary = Some(crate::status_summary::Summary {
-            text: "Gating after rebase; waiting on CI.".into(),
+            text: "Gating after rebase; waiting on CI. Next: report merge-ready.".into(),
             updated_at_ms: 1,
             source: "auto".into(),
         });
         let output = chat_frame(&dwarf);
-        assert!(
-            crate::ui::test_util::text_center(&output, "Gating after rebase; waiting on CI.")
-                .is_some()
-        );
-        assert!(crate::ui::test_util::text_center(&output, "updated 0 min ago · auto").is_some());
+        let row = text_center(&output, "Gating after rebase; waiting on CI.").unwrap();
+        assert!(row.y < text_center(&output, CHAT_TAB).unwrap().y);
+        assert!(text_center(&output, "now").is_some());
+        assert!(text_center(&output, "Status · updated 0 min ago · auto").is_none());
     }
 
     #[test]
@@ -2256,7 +2691,10 @@ mod tests {
                 assert!(crate::ui::test_util::text_center(&output, "Whip").is_none());
             }
         }
-        let response = click_in_chat(&node(NodeKind::Worker, true, Some("t1")), "×");
+        let response = click_in_chat(
+            &node(NodeKind::Worker, true, Some("t1")),
+            &icons::X.to_string(),
+        );
         assert!(response.close);
         assert!(!response.whip);
         assert!(response.requests.is_empty());
@@ -2286,7 +2724,7 @@ mod tests {
                 sampled_pending: None,
                 prompt_transcript: None,
                 conversation: None,
-                is_node: &|_| false,
+                names: &|_| None,
             };
             terminal_panel(ui, &node, None, input, 0)
         });
@@ -2413,7 +2851,7 @@ mod tests {
                     sampled_pending: None,
                     prompt_transcript: None,
                     conversation: Some(&mut *view),
-                    is_node: &|_| false,
+                    names: &|_| None,
                 };
                 terminal_panel(ui, node, Some(&screen), input, 0);
             });
@@ -2460,7 +2898,10 @@ mod tests {
         let mut view = loaded_view(500);
         let texts = agent_pane(&node, &mut state, &mut view, None);
         let has = |t: &str| texts.iter().any(|x| x == t);
-        assert!(has("⋯") && has(CHAT_TAB) && has(SCREEN_TAB), "{texts:?}");
+        assert!(
+            has(&icons::DOTS.to_string()) && has(CHAT_TAB) && has(SCREEN_TAB),
+            "{texts:?}"
+        );
         assert!(has("answer 499"), "the newest reply is in view: {texts:?}");
         assert!(!has("question 0"), "only rows in view are drawn");
         assert!(!has("screen row"), "{texts:?}");
@@ -2535,7 +2976,7 @@ mod tests {
                     sampled_pending: None,
                     prompt_transcript: Some(&trusted),
                     conversation: Some(&mut view),
-                    is_node: &|_| false,
+                    names: &|_| None,
                 },
                 0,
             )
@@ -2583,7 +3024,7 @@ mod tests {
                 "Tab",
                 "y",
                 "n",
-                "1",
+                // Not "1": option rows carry number chips; "9" still catches the digit row.
                 "9",
             ] {
                 assert!(
@@ -2614,7 +3055,7 @@ mod tests {
                         sampled_pending: None,
                         prompt_transcript: Some(&trusted),
                         conversation: Some(&mut view),
-                        is_node: &|_| false,
+                        names: &|_| None,
                     },
                     0,
                 );
@@ -2640,7 +3081,9 @@ mod tests {
     }
 
     #[test]
-    fn view_menu_contains_only_scrollback_and_preserves_draft_and_tab() {
+    fn overflow_menu_holds_review_and_scrollback_and_keeps_draft_and_tab() {
+        let node = node(NodeKind::Worker, true, Some("t1"));
+        let dots = icons::DOTS.to_string();
         for show_screen in [false, true] {
             let ctx = egui::Context::default();
             let mut state = InputPanelState {
@@ -2658,17 +3101,26 @@ mod tests {
                         events,
                         ..Default::default()
                     },
-                    |ui| view_menu(ui, &mut state, true),
+                    |ui| {
+                        let header = Header {
+                            node: &node,
+                            handle: Some("t1"),
+                            model: None,
+                            has_chat: true,
+                        };
+                        overflow_menu(ui, &header, &mut state, &mut Default::default());
+                    },
                 );
                 output.textures_delta.clear();
                 output
             };
-            for label in ["⋯", "Scrollback"] {
+            for label in [dots.as_str(), "Scrollback"] {
                 draw(vec![]);
                 draw(vec![]);
                 let output = draw(vec![]);
                 if label == "Scrollback" {
                     assert!(egui::Popup::is_any_open(&ctx));
+                    assert!(crate::ui::test_util::text_center(&output, "Review in Orca").is_some());
                     assert!(crate::ui::test_util::text_center(&output, CHAT_TAB).is_none());
                     assert!(crate::ui::test_util::text_center(&output, SCREEN_TAB).is_none());
                 }
@@ -2744,7 +3196,7 @@ mod tests {
                 sampled_pending: None,
                 prompt_transcript: None,
                 conversation: None,
-                is_node: &|_| false,
+                names: &|_| None,
             };
             terminal_panel(ui, node, None, input, 0);
         })
@@ -2767,13 +3219,18 @@ mod tests {
             );
         }
         let conversation = chat_frame(&node);
-        for label in ["Open in Orca", "Review in Orca", "⋯", "×"] {
+        for label in [
+            "Open in Orca",
+            &icons::DOTS.to_string(),
+            &icons::X.to_string(),
+        ] {
             assert!(
                 text_center(&conversation, label).is_some(),
                 "{label} in chat"
             );
         }
-        for label in ["Whip", "Scrollback", "kind", "terminal"] {
+        // Review in Orca sits in the closed ··· menu.
+        for label in ["Whip", "Review in Orca", "Scrollback", "kind", "terminal"] {
             assert!(
                 text_center(&conversation, label).is_none(),
                 "{label} not in chat"
@@ -3008,5 +3465,195 @@ mod tests {
         assert_eq!(format_screen_age(-20), "0.0s");
         assert_eq!(format_screen_age(12_345), "12.3s");
         assert_eq!(format_screen_age(120_000), "2m");
+    }
+
+    #[test]
+    fn node_states_take_distinct_tones_and_labels_their_initials() {
+        for (state, tone) in [
+            (NodeState::Working, Tone::Info),
+            (NodeState::Idle, Tone::Neutral),
+            (NodeState::NeedsInput, Tone::Attention),
+            (NodeState::Stalled, Tone::Stalled),
+            (NodeState::Failed, Tone::Danger),
+            (NodeState::Done, Tone::Success),
+        ] {
+            assert_eq!(kit::state_tone(state), tone, "{state:?}");
+        }
+        for (label, letters) in [
+            ("Dvalin Copperkey", "DC"),
+            ("Sir Parley of the Long Table", "SP"),
+            ("envoy", "E"),
+            ("term:w-tax", "T"),
+            ("(beta) build", "BB"),
+            ("—", ""),
+        ] {
+            assert_eq!(initials(label), letters, "{label}");
+        }
+    }
+
+    #[test]
+    fn a_disabled_tab_does_not_switch_the_view() {
+        // A dead worker with a transcript has no live screen.
+        let node = node(NodeKind::Worker, false, Some("t1"));
+        let mut state = InputPanelState::default();
+        agent_pane(&node, &mut state, &mut loaded_view(1), Some(SCREEN_TAB));
+        assert!(!state.show_screen);
+    }
+
+    #[test]
+    fn a_blocked_composer_names_the_reason_in_the_field_or_under_a_draft() {
+        let reason = "Answer the prompt above before sending a message.";
+        for draft in ["", "half a reply"] {
+            let mut state = InputPanelState::default();
+            *state.draft_mut("t1") = draft.into();
+            let output = frame(|ui| {
+                input_area(
+                    ui,
+                    "t1",
+                    &mut state,
+                    InputPolicy {
+                        composer_blocked: Some(reason),
+                        prompt_live: true,
+                        ..Default::default()
+                    },
+                    0,
+                    &mut vec![],
+                );
+            });
+            let texts = crate::ui::test_util::texts(&output);
+            let hint = format!("{}  {reason}", icons::LOCK);
+            assert_eq!(texts.contains(&hint), draft.is_empty(), "{texts:?}");
+            assert_eq!(
+                texts.iter().any(|t| t == reason),
+                !draft.is_empty(),
+                "{texts:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_armed_interrupt_is_filled_with_the_danger_tint() {
+        for armed in [false, true] {
+            let mut state = InputPanelState::default();
+            if armed {
+                state.interrupt.click("t1", 0);
+            }
+            let mut tint = egui::Color32::PLACEHOLDER;
+            let output = frame(|ui| {
+                tint = tokens::of(ui).tone_bg(Tone::Danger);
+                input_area(ui, "t1", &mut state, InputPolicy::default(), 0, &mut vec![]);
+            });
+            let label = if armed {
+                "Confirm interrupt"
+            } else {
+                "Interrupt"
+            };
+            let at = crate::ui::test_util::text_center(&output, label).unwrap();
+            let filled = crate::ui::test_util::shapes(&output).into_iter().any(|shape| {
+                matches!(shape, egui::Shape::Rect(r) if r.fill == tint && r.rect.contains(at))
+            });
+            assert_eq!(filled, armed);
+        }
+    }
+
+    /// The sizing pass's disabled copies must not show their tooltips over the real buttons.
+    #[test]
+    fn hovering_an_enabled_send_shows_only_its_own_tooltip() {
+        let ctx = egui::Context::default();
+        let mut state = InputPanelState::default();
+        *state.draft_mut("t1") = "hi".into();
+        let mut at = None;
+        let mut moved = false;
+        for i in 0..20 {
+            // Move once, then rest: the tooltip waits for a still pointer.
+            let events = match at {
+                Some(pos) if !moved => {
+                    moved = true;
+                    vec![egui::Event::PointerMoved(pos)]
+                }
+                _ => vec![],
+            };
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(700.0, 400.0),
+                    )),
+                    time: Some(f64::from(i) / 10.0),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    input_area(ui, "t1", &mut state, InputPolicy::default(), 0, &mut vec![]);
+                },
+            );
+            output.textures_delta.clear();
+            at = at.or_else(|| crate::ui::test_util::text_center(&output, "Send"));
+            if i == 19 {
+                let texts = crate::ui::test_util::texts(&output);
+                assert!(
+                    texts.iter().any(|t| t == "Send the text followed by Enter"),
+                    "{texts:?}"
+                );
+                assert!(
+                    !texts.iter().any(|t| t == "Type something first."),
+                    "{texts:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_dwarfs_pr_link_sits_in_the_tab_strip_uncollapsed() {
+        use crate::review::view::{AgentRef, ReviewRow, ReviewSection};
+        let node = node(NodeKind::Worker, true, Some("t1"));
+        let row = ReviewRow {
+            section: ReviewSection::NeedsLook,
+            reason: None,
+            fetched_at_ms: Some(0),
+            ankra_sha: None,
+            marker_sha: None,
+            url: "https://github.com/acme/api/pull/255".into(),
+            repo: "acme/api".into(),
+            number: 255,
+            title: "Round tax per order".into(),
+            summary: None,
+            agent: Some(AgentRef {
+                id: node.id.clone(),
+                label: node.label.clone(),
+                live: true,
+            }),
+            agent_handle: None,
+            source: "tool",
+            marked_ms: 0,
+            review_hold_released: false,
+            state: None,
+            ci: None,
+            head_sha: None,
+            ankra_verdict: None,
+            ankra_on_head: None,
+            marker: None,
+            marker_on_head: None,
+            review_decision: None,
+            error: None,
+            updated_since_review: false,
+        };
+        let mut state = InputPanelState::default();
+        let output = frame(|ui| {
+            let input = PanelInput {
+                review_rows: std::slice::from_ref(&row),
+                state: &mut state,
+                terminal: None,
+                sampled_prompt: None,
+                sampled_pending: None,
+                prompt_transcript: None,
+                conversation: None,
+                names: &|_| None,
+            };
+            terminal_panel(ui, &node, None, input, 0);
+        });
+        let texts = crate::ui::test_util::texts(&output);
+        assert!(texts.iter().any(|t| t.starts_with("api#255")), "{texts:?}");
+        assert!(!texts.iter().any(|t| t.contains("PRs")), "{texts:?}");
     }
 }
