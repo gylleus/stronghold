@@ -1,40 +1,47 @@
 # Talking with a dwarf by voice: design proposal
 
-Sir Echo (Karl's AI agent), 2026-11-26. Exploration only: no product code changed.
+Sir Echo (Karl's AI agent). First draft 2026-11-26; revised 2026-11-30 after Karl's input.
+Exploration only: no product code changed.
 
-**Goal:** Karl presses a key, speaks to one dwarf, and hears that dwarf answer out loud,
-back and forth, with no typing and no reading. The full detail stays on screen.
+**Goal:** Karl enters a **1-on-1 voice call with one dwarf**. He speaks; the dwarf answers
+out loud; they go back and forth to push a feature forward, with no typing and no reading.
+The full detail stays on screen. **The King is the front desk:** he puts Karl through to
+the right dwarf and starts calls.
 
 ## TL;DR
 
-- **Most of the voice stack exists and is local:** mic capture, Parakeet speech-to-text
-  (STT), Kokoro text-to-speech (TTS), the `Talk` state machine, and the `<say>` rules all
-  work today. The King's chat is just their only target. ⌘E dictation can already put text
-  in a dwarf's composer.
-- **What's missing is the dwarf side:** a way to say which dwarf Karl is talking to, a
-  send that doesn't need Enter, a short spoken reply from the dwarf, and a fast signal that
-  the dwarf's turn has ended. Right now Stronghold only marks a dwarf idle after up to 30 s.
-- **Latency comes from the dwarf's thinking, not the voice.** Voice costs about 1–3 s per
-  turn. The King takes a median of 33 s to start answering (measured, below). No STT or TTS
-  choice changes that, so the design has to make waiting feel natural.
-- **Recommendation:** let the dwarf drive the conversation itself.
-  - Keep the pipeline local (Parakeet + Kokoro) and push-to-talk.
-  - Add a `speak` tool to the stronghold MCP server. The dwarf calls it with one or two
-    plain sentences, and Stronghold says them in that dwarf's own Kokoro voice.
-  - If the dwarf never calls `speak`, Stronghold falls back to reading the start of the
-    turn's last message.
-  - The MVP is about 1–2 days of work.
+- **Three pieces, all built on what Stronghold already has.**
+  1. **The call.** Karl's talk hotkey goes to one dwarf until he hangs up. Each utterance is
+     transcribed on the Mac and sent straight into the dwarf's session. A pill shows who
+     Karl is talking to and what's happening (listening, thinking, speaking).
+  2. **The narrator.** When the dwarf finishes a turn, Stronghold hands its final message
+     to a small, warm Haiku session. That session rewrites it as 1–3 spoken sentences, and
+     Kokoro says them in the dwarf's own voice.
+     - The dwarf needs no special tools. It works the same for Claude and Codex dwarves.
+     - Nothing raw is read aloud: no paths, ids or code.
+  3. **The King as front desk.** "Put me through to whoever's on the price filter."
+     - The King finds the dwarf, can brief Karl first, and calls a new `open_line` tool.
+     - He can also start a new dwarf and connect Karl to it.
+     - "That's all" or "back to the King" ends the call.
+- **Measured:**
+  - **Narrator:** a warm Haiku session starts its reply about 0.9 s after getting the
+    dwarf's text and finishes in about 1.1 s, for about $0.0002 per turn. A cold
+    `claude -p` takes about 6 s, so it has to stay warm.
+  - **Speech-to-text:** Parakeet takes about 0.45 s for a 5 s utterance.
+  - **The real wait is the dwarf thinking:** the King takes a median of 33 s to start a
+    voice reply. The design makes that wait feel natural rather than trying to remove it.
+- **Everything audio stays on the Mac.** Parakeet and Kokoro run locally. Only text leaves
+  the Mac: the dwarf's final message goes to Haiku, as status summaries already do today.
+- **MVP: about 2–3 days.** Push-to-talk, one call at a time, the narrator, the King's
+  `open_line`, and hang-up phrases.
 - **The full version adds:**
-  - hands-free listening, with voice activity detection (VAD), end-of-turn detection and
-    echo cancellation;
-  - interrupting by voice ("barge-in");
+  - hands-free listening;
+  - interrupting by voice (needs echo cancellation);
   - spoken progress during long turns;
-  - instant answers to "what are you doing?" from Stronghold's own data;
-  - a queue for spoken replies from several dwarves.
-- **A cloud speech-to-speech model in front of the dwarf** is an optional experiment, not
-  the base. OpenAI's GPT-Live-1.1 can hand work to a backend agent, which makes it the best
-  candidate. It answers fast but adds a second brain that only paraphrases the dwarf, and it
-  sends Karl's voice off the Mac. There is still no Claude audio API.
+  - answering permission prompts by voice;
+  - several calls on hold.
+- **A cloud speech-to-speech model** (OpenAI GPT-Live) stays an optional experiment. With
+  a narrator in place it adds little.
 
 ## 1. What exists today
 
@@ -118,20 +125,22 @@ The dwarf-side plumbing, with file references:
 
 ## 3. Where the time goes (one voice turn)
 
-| Step | MVP (local) | Notes |
+| Step | Time | Notes |
 | --- | --- | --- |
 | Release key → transcript | 0.2–0.7 s | Parakeet, batch, measured |
-| Transcript → in the dwarf's PTY | ~0.1–0.5 s (estimate) | `orca` subprocess; not measured |
+| Transcript → in the dwarf's terminal | ~0.1–0.5 s (estimate) | `orca` subprocess; not measured |
 | **Dwarf thinks and works** | **5–60+ s** | King median 33 s; dwarves doing real work, often longer |
-| `speak` call → first audio | 0.3–2 s | Kokoro, depends on first-sentence length and CPU load |
+| Turn end seen | ≤0.25 s | Transcript tail pinned to the dwarf on the call |
+| Narrator: final text → spoken text | ~0.9 s to first word, ~1.1 s done | warm Haiku session, measured (§ Appendix) |
+| Spoken text → first audio | 0.3–2 s | Kokoro, depends on first-sentence length and CPU load |
 
-Voice is about 1–3 s of a 10–60 s turn. Three things follow:
+The pipeline costs about 2–4 s around a dwarf turn that lasts 10–60 s. So:
 
-1. **Acknowledge instantly.** Play a short earcon (a sound cue) and show "Sir Echo is
+1. **Acknowledge instantly.** Play a short earcon (a sound cue) and show "Sir Quill is
    thinking" the moment the text lands. The silence is the dwarf working, not something
    broken.
-2. **Let Karl walk away.** Karl can talk to dwarf A, switch to dwarf B while A works,
-   and hear A's answer when it's ready, in A's voice.
+2. **Keep the first spoken sentence short,** so Kokoro starts quickly. This goes in the
+   narrator's rules.
 3. **A cloud speech-to-speech model only removes the voice second or two.** It can't make
    the dwarf think faster unless it answers *instead of* the dwarf.
 
@@ -139,52 +148,58 @@ Voice is about 1–3 s of a 10–60 s turn. Three things follow:
 
 ### 4.1 Who drives the conversation
 
-**A. The dwarf drives (recommended).** The transcript goes into the dwarf's session. The dwarf
-answers in its own words, and Stronghold speaks a short line.
+**A. The dwarf drives the content (recommended).** Karl's words go into the dwarf's session
+verbatim, and the dwarf answers with its full code context.
 
-- **For:** one brain with the full code context and no paraphrasing. No extra model cost.
-  Works the same for Claude and Codex. Fully local audio.
-- **Against:** reply latency is the dwarf's turn time. It relies on the dwarf following a
-  convention, and the fallback covers that. No small talk while it works.
+- **For:** one brain thinking, with no paraphrasing on the way in. No change to how dwarves
+  work. Same for Claude and Codex.
+- **Against:** reply latency is the dwarf's turn time. No small talk while it works.
 
 **B. A speech-to-speech front model (OpenAI Realtime or GPT-Live, Gemini Live).** A realtime
 voice model holds the conversation. It has tools: `send_to_agent`, `get_agent`/status, and
 `press_key esc`. OpenAI's GPT-Live-1.1 is built for exactly this pattern with "client
 delegation": the voice keeps talking while the app runs the task, and the app feeds the
-dwarf's result back for it to say. It is the version of B worth trying.
+dwarf's result back for it to say.
 
 - **For:** sub-second replies, natural voice interruption with server-side VAD, and instant
   "what are you doing?".
 - **Against:**
-  - **Two brains:** the front model doesn't know the code and paraphrases or
-    misrepresents what the dwarf said. Design talk, the actual goal, needs the dwarf's
-    reasoning, so the front model becomes a slow relay.
-  - **Cost and privacy:** it bills per audio minute, and Karl's voice plus the dwarf's
-    replies go to OpenAI or Google.
-  - **More to build:** a second agent loop to maintain, over a WebSocket from Rust.
+  - **Two brains:** the front model doesn't know the code and paraphrases Karl's words on
+    the way in.
+  - **Cost and privacy:** it bills per audio minute, and Karl's voice goes to OpenAI or
+    Google.
+  - **More to build:** a second agent loop over a WebSocket from Rust.
+- With a narrator and the King as front desk, B's remaining advantage is small talk while
+  the dwarf works.
 
-**C. Hybrid "front desk" (recommended for v2).** Keep A for content. Stronghold
-handles control phrases and status questions itself:
+**C. The King as front desk (Karl's call, recommended).** The King routes Karl to dwarves
+and starts calls (§5.3). Stronghold itself handles call control: hang up, switch, stop,
+repeat. That doesn't need a model.
 
-- **Control phrases:** "stop", "repeat that", "slower", "switch to Quill".
-- **Status questions:** "what are you doing?", "how long?", answered from status summaries
-  and `set_status`.
+### 4.2 Turning the dwarf's output into something to listen to
 
-This is deterministic or uses a tiny model, and it never paraphrases the dwarf's answers.
-
-### 4.2 Getting a short spoken reply out of the dwarf
+Karl prefers transforming the output over reading it raw.
 
 | Way | For | Against |
 | --- | --- | --- |
-| **`speak` MCP tool** (recommended) | Structured, so no parsing. Instant: Stronghold gets it the moment the model calls it, before the turn ends. Works mid-turn for progress lines. `origin` already identifies the caller. Same for Claude and Codex. Rules live in the tool description, which survives compaction. | One extra tool call, though the audio starts while the model continues. A visible tool row in the terminal. The dwarf may forget to call it, so a fallback is needed. |
-| `<say>` tag in the final text (the King's way) | Already written, plus `SayFilter`. | Literal tags show in the TUI. Only available at turn end. Needs parsers for two transcript formats. No progress lines. |
-| Fallback: first 1–2 sentences of the last message | No cooperation needed. `SayFilter` fallback logic exists. | Often reads as "I'll now…" or markdown-heavy text, and isn't tuned for listening. |
-| Summarize the last message with Haiku | Good spoken quality | +1–2 s, cost, and the dwarf's text leaves the Mac a second time (it already went to Anthropic once). |
-| Read the whole output | — | Unlistenable. Detail belongs on screen. |
+| **Narrator: a warm Haiku session per call** (recommended) | Needs nothing from the dwarf, so no tool, no tag and no compliance risk. Same for Claude and Codex. The dwarf's terminal stays clean. Remembers the call, so "the other one" and "yes, that" come out natural. Sandboxed with no tools, so dwarf text can't make it act. Measured: 0.9 s to first word when warm, ~$0.0002 per turn. | Adds ~1 s. A second model rewords the dwarf's answer, which the rules limit (only facts in the reply). The dwarf's final text goes to Anthropic once more; for Codex dwarves that's new, but status summaries already do it. A cold start takes ~6 s, so the session opens with the call. |
+| The dwarf speaks for itself (`speak` MCP tool) | The dwarf knows best what matters. Can speak mid-turn. | Depends on every dwarf following the convention. Adds a tool row to the terminal, and the dwarf's prompt mixes coding with voice style. |
+| `<say>` tag in the final text (the King's way) | Already written (`SayFilter`). | Literal tags in the terminal; only at turn end. |
+| Raw TTS of the first 1–2 sentences | No model | Reads "I'll now…" and markdown, file paths, ids. Karl ruled this out. |
+
+**Sample narrator output** (synthetic dwarf reply, 2026-11-30):
+
+> *Dwarf (on screen):* "I found it. In `src/filters/price.rs:212`, `apply_price_filter`
+> drops any product whose `variants` array is empty… removes 3 of 15 products… Options:
+> 1. … 2. … I lean towards 2… Want me to go with option 2 and open a PR?"
+>
+> *Narrator (spoken):* "The price filter drops products with no variants, which removes 3
+> of the 15 shoe products: the gift cards and two bundles. I'd only exclude them when a
+> price filter is active. Want me to do that and open a PR?"
 
 ### 4.3 Turn-taking
 
-- **Push-to-talk (MVP).** The existing global hotkey, routed to the conversation's dwarf.
+- **Push-to-talk (MVP).** The existing global hotkey, routed to the dwarf on the call.
   - It's predictable, needs no echo cancellation, and never sends by accident.
   - A press while the dwarf speaks stops it, as today.
 - **Talking while the dwarf works.** For the King, a press mid-turn interrupts. For a
@@ -261,126 +276,218 @@ source list is in the Ledger note *"Voice-stack landscape Nov 2026"* (directory
 **Frameworks:** Pipecat and LiveKit Agents are Python/Node pipelines built for servers. They
 are useful as reference designs, not as something to embed in a native Rust app.
 
-## 5. Recommendation
+## 5. The design
 
-The dwarf drives the conversation (4.1 A):
+### 5.1 The call (conversation mode)
 
-- local Parakeet + Kokoro;
-- push-to-talk on the existing hotkey;
-- a `speak` MCP tool with a last-message fallback;
-- one dwarf "on the line" at a time, each dwarf with its own voice.
+**Starting a call:**
 
-Then grow toward C, hands-free with Stronghold answering status itself, without adding a
-second brain on content. Keep the cloud stack as opt-in experiments. TTS is the first thing
-to try a faster engine for if Kokoro feels slow when the clan is busy.
+- The King connects Karl (§5.3).
+- Or Karl clicks **📞 Talk** on a dwarf's panel or in its context menu.
+- Or "Talk with <dwarf>" from the palette.
 
-## 6. MVP: about 1–2 days
+**When a call opens:**
 
-**What Karl does:**
+1. An earcon plays.
+2. A call pill shows "On the line with Sir Quill" and the phase: listening, sending,
+   thinking, speaking, needs your OK.
+3. The camera and terminal panel focus on that dwarf.
+4. A warm narrator session starts.
+5. The dwarf gets a single framing note with Karl's first words: "Karl is on a 1:1 voice
+   call with you. A short version of each reply is read aloud; keep the screen version
+   complete, and end with at most one clear question."
 
-1. In a dwarf's panel, click **🎙 Talk** (or run "Talk with <dwarf>" from the palette). A
-   pill shows "On the line with Sir Echo".
-2. Hold the talk hotkey and speak. On release the text is sent right away, an earcon
-   plays, and the pill shows "thinking".
-3. The dwarf calls `speak`. Stronghold says the line in Sir Echo's voice while the full
-   answer appears in the terminal. The hotkey keeps going to Sir Echo until Karl hangs up
-   (the pill's ✕, Esc in the pill, or 10 minutes of silence). Then it goes back to the King.
+**During the call:**
 
-**Changes:**
+- **The talk hotkey goes to this dwarf, not the King.** Hold, speak, release, and it's sent.
+- **After the framing note,** each message is just `🎙 Karl: <transcript>`, so the
+  terminal shows exactly what was said.
+- **A press while the dwarf is speaking** stops the speech, as today.
+- **A press while the dwarf is working** sends a follow-up the CLI queues (default). If the
+  whole utterance is "stop", "wait" or "hold on", Stronghold sends a single Esc on a
+  priority path that skips the action queue.
+- **Permission prompts:** the call announces "Sir Quill needs your OK on a command", once.
+  Karl approves on screen; voice approval is for later.
+
+**Ending or switching:**
+
+- **Hang up:** "that's all", "thanks, bye", "hang up", "back to the King", the pill's ✕, or
+  10 minutes of silence.
+  - Stronghold catches these phrases itself, only for short utterances of 5 words or
+    fewer, so they never reach the dwarf.
+  - The hotkey goes back to the King.
+- **Switch:** "Put me through to Echo" during a call.
+  - An exact dwarf name switches directly.
+  - Anything fuzzier goes to the King.
+
+### 5.2 The narrator
+
+- **What it is:** one `claude -p --input-format stream-json` session per call. It's the same
+  machinery as the King (`src/chat/protocol.rs`), sandboxed like `haiku_oneshot`: Haiku,
+  low effort, no tools, no MCP, no hooks, scrubbed environment.
+  - It's started when the call opens, so it's warm.
+  - It's closed on hang-up, so memory is per call.
+- **Input per turn:**
+  - Karl's last utterance;
+  - the dwarf's final message, about the last 8k characters: Claude `end_turn` text
+    blocks, or Codex `last_agent_message`;
+  - the dwarf's name and mission summary;
+  - whether the turn ended on a question.
+- **Rules** (system prompt):
+  - Speak as the dwarf, in the first person.
+  - 1–3 sentences, at most about 50 words, a short first sentence.
+  - Answer first; plain words; rounded numbers.
+  - No paths, ids, hashes or code. Say "the price filter", not `price.rs:212`.
+  - Read options as "A or B?". End with the dwarf's question, if it asked one.
+  - Only facts in the reply. If it's mostly a diff or a table, say "it's on screen".
+- **Output:** streamed. The existing `SentenceStream` feeds Kokoro sentence by sentence, in
+  the dwarf's voice.
+- **Fallback:** if the narrator fails or takes over 5 s, Kokoro speaks the first 2 cleaned
+  sentences of the final text (`speakable_sentences`), so Karl always hears something.
+- **Per-dwarf voice:** a stable hash of the name picks an English Kokoro voice (28 to choose
+  from), never the King's. It can be overridden in Voice settings.
+
+### 5.3 The King as front desk
+
+- **Karl talks to the King when no call is open,** exactly as today. The King gets one new
+  tool and a short section in his system prompt.
+- **`open_line {agent, note?}`** (stronghold MCP):
+  - Stronghold accepts it only from the King's own process. It sees the call in the King's
+    stream, or the King's MCP server carries a marker. Dwarves can't open calls.
+  - It returns "connected", or why not: no exact transcript match, or the dwarf is at a
+    permission prompt.
+- **Typical flow:** "Put me through to whoever's on the price filter."
+  1. The King reads `list_agents` and the mission summaries.
+  2. He says, in his `<say>` line: "Sir Quill has it. Tests are green, waiting on review.
+     Putting you through."
+  3. He calls `open_line`. The call opens.
+- **New work:** "Start a dwarf on the size filter and put me through."
+  1. `spawn_session`, then `open_line`.
+  2. The dwarf's first reply is narrated when its first turn ends.
+- **Speed:** the King's median 33 s is too slow for "put me through to Quill".
+  - Stronghold catches "talk to / put me through to <exact dwarf name>" itself and opens
+    the call instantly.
+  - The King handles everything fuzzy, such as "whoever's on…" or "the dwarf that…".
+- **After hang-up:** the King's next turn gets a one-line note: "Karl talked with Sir Quill
+  for 6 min; last spoken lines: …". Then "what did Quill and I decide?" works. This is
+  open question 2.
+
+## 6. Recommendation
+
+Build A + C with the narrator: local Parakeet and Kokoro, push-to-talk, one call at a time,
+a warm Haiku narrator per call, and the King as front desk with `open_line`.
+
+- Keep the dwarf unchanged apart from the framing note.
+- Keep the cloud stack as opt-in experiments.
+- If Kokoro feels slow while the clan is busy, faster TTS is the first thing to change.
+
+## 7. MVP: about 2–3 days
+
+**Day 1: the call works from a button.**
 
 1. **Voice target.**
-   - Generalize `KingChat` into a `VoiceTarget` trait; the King keeps its implementation.
+   - Generalize `KingChat` (`src/voice/talk.rs:52`) into a `VoiceTarget` trait; the King
+     keeps his implementation.
    - Add a `DwarfLine { node, handle }` implementation:
-     - `send_voice` → `Action::CheckedSend` with a short prefix;
-     - `can_send` → not at a permission prompt;
+     - `send_voice` → `Action::CheckedSend` (refuses at permission prompts);
      - `interrupt` → priority Esc;
-     - `is_running` → from the pinned turn tracker (step 3).
-   - `AppTalk` routes `TalkKey` to the open line, else the King (`src/app/talk.rs:401`).
-2. **Message prefix.** Keep it short; the rules live in the tool description:
-   `🎙 Karl (by voice): <transcript>` plus `— answer with the speak tool, then continue
-   normally.` The terminal shows exactly what was sent.
-3. **Pinned turn tracker.**
-   - A per-line transcript tail at about 250 ms, reusing `file_activity` parsing and the
-     `graveyard/transcript.rs` extractors.
-   - Emits TurnEnd with the final text: Claude's `end_turn` text blocks, Codex's
-     `last_agent_message`.
-   - If there's no exact session match, the line opens but says "can't hear Sir Echo's
-     replies".
-4. **`speak` MCP tool** in `src/mcp/tools.rs`.
-   - Input: `{text}`, at most about 40 words, checked server side.
-   - Path: control command → app → the `Speaker` with the dwarf's voice.
-   - It speaks only if Karl has an open line with the caller, or a "speak all dwarves"
-     setting is on. Otherwise it returns "Karl isn't listening; nothing was spoken", so
-     dwarves can't talk over each other or over the King.
-   - The tool description carries the `say_rules!` text: plain words, answer first, no
-     ids, offer details, a short first sentence (for Kokoro's first-audio time).
-5. **Fallback.** On TurnEnd with no `speak` call that turn, speak the first 2 sentences of
-   the final text through `speakable_sentences` and the `SayFilter` fallback cap.
-6. **Per-dwarf voice.** A stable hash of the dwarf's name picks an English Kokoro voice,
-   never the King's, with an override in Voice settings later.
-7. **Status cues.**
-   - Earcon on send.
-   - Pill phases from `TalkPhase`, plus "needs your OK" when the dwarf hits a permission
-     prompt. That one is spoken once ("Sir Echo needs your OK on a command"); answering
-     prompts by voice is not in the MVP.
-8. **Tests:** `talk.rs` already uses fakes for mic, STT, speaker and chat. Add a
-   `DwarfLine` fake and tests for:
-   - routing;
-   - follow-up while working;
-   - the "stop" word;
-   - fallback when `speak` is missing;
-   - refusing at a permission prompt.
+     - `is_running` → from the turn tracker.
+   - `AppTalk` routes `TalkKey` to the open call, else the King (`src/app/talk.rs:401`).
+   - The dwarf-call variant of `Talk` sends follow-ups mid-turn instead of interrupting.
+2. **Pinned turn tracker.**
+   - A ~250 ms transcript tail for the dwarf on the call. It reuses `file_activity`
+     parsing and the `graveyard/transcript.rs` extractors.
+   - Emits TurnEnd with the final text. Codex's `last_agent_message` isn't read anywhere
+     yet.
+   - With no exact session match, the call says "I can't hear Sir Quill's replies"
+     instead of going silent.
+3. **Narrator session.**
+   - Reuses `ChatSession`/protocol with a sandboxed Haiku config.
+   - Feeds its text deltas through `SentenceStream` → `Speaker` with the dwarf's voice.
+   - Fallback as in §5.2.
+4. **Call pill and Talk button.** Phases from `TalkPhase` plus "needs your OK".
+   Earcons on connect, send and hang-up.
 
-**Explicitly not in the MVP:** hands-free listening, interrupting by voice, cloud anything,
-several open lines at once, answering permission prompts by voice.
+**Day 2: front desk and hang-up.**
 
-**Throwaway check before building (half an hour):** time the full loop on one real dwarf,
-using `orca terminal send` plus a hand-written `speak` line. That gives the send latency
-and Kokoro under real load.
+5. **The King's `open_line`:**
+   - the MCP tool;
+   - the King-only check;
+   - the King's prompt section on routing and briefing;
+   - `spawn_session` + `open_line` for new work.
+6. **Local call control:**
+   - hang-up phrases;
+   - "talk to / put me through to <exact name>";
+   - the "stop" word → Esc;
+   - the 10-minute idle hang-up.
+7. **Hang-up note** for the King's next turn, if Karl wants it (open question 2).
 
-## 7. Full conversation version (v2+)
+**Day 3 (buffer): tests and tuning.** `talk.rs` already has fakes for mic, STT, speaker and
+chat. Add fakes for `DwarfLine` and the narrator, and tests for:
 
-- **Hands-free mode** per line:
-  - VAD (Silero/TEN via sherpa-rs), end of turn by silence, then a Smart-Turn-style model.
-  - A "listening" ring on the dwarf.
-  - Optional wake word via sherpa's keyword spotter ("Echo, …") to pick the dwarf by name.
-- **Echo cancellation and voice barge-in:** mic capture on `AVAudioEngine` with voice
-  processing on. Speech during playback stops Kokoro and starts a new utterance.
-- **Front desk (4.1 C):** "stop", "repeat", "slower", "switch to <dwarf>", "what are you
-  doing?", "how far along?". These are answered from `set_status` and status summaries
-  without touching the dwarf.
-- **Progress speech:** for turns over about 30 s, the dwarf may call `speak` before long
-  steps ("running the integration tests, about two minutes"). Stronghold can also say a
-  status-summary change.
-- **Spoken reply queue across dwarves:** replies from other open lines wait and play
-  between Karl's turns, prefixed with the dwarf's name.
-- **Faster first audio** if Kokoro is the bottleneck when the clan is busy, in order:
+- routing during and after a call;
+- follow-up while working;
+- the stop word;
+- hang-up phrases staying out of the dwarf;
+- narrator fallback;
+- refusing at a permission prompt;
+- `open_line` refused from a non-King caller.
+
+Then tune the narrator prompt on a few real dwarf replies, with Karl.
+
+**Not in the MVP:**
+
+- hands-free listening;
+- interrupting by voice;
+- several calls at once;
+- answering permission prompts by voice;
+- cloud audio.
+
+## 8. Full conversation version (later)
+
+- **Hands-free during a call.**
+  - VAD (Silero/TEN, already in sherpa-rs), end of turn by silence, then a Smart Turn
+    model so thinking pauses don't send half a sentence.
+  - Headphones until echo cancellation lands.
+- **Echo cancellation and interrupting by voice.**
+  - Mic capture on `AVAudioEngine` with voice processing.
+  - Speaking over the dwarf stops Kokoro and starts a new utterance.
+- **Progress during long turns.**
+  - If a turn runs past about 30 s, the narrator gets the dwarf's latest in-between text
+    (Claude writes "Now let me run the tests" between tool calls) and says one line: "Still
+    on it, running the tests now."
+  - At most one such line every 30 s.
+- **Permission prompts by voice.**
+  - "Go ahead" approves, using the existing verified-prompt path. Stronghold already
+    checks the screen against hook or rollout records before answering a prompt.
+  - The narrator first reads what's being asked in plain words.
+- **"What are you doing?" mid-turn** is answered from `set_status` and status summaries,
+  without interrupting the dwarf.
+- **Calls on hold.** Karl switches to dwarf B while A works. A's answer waits and plays
+  when Karl comes back, or as "Sir Quill has an answer" between turns.
+- **Faster first audio,** if Kokoro is the bottleneck while the clan is busy, in order:
   - higher thread priority (QoS) and 8 threads for the TTS thread;
-  - Kokoro on CoreML, so it runs on the Neural Engine away from the busy CPU, with the
-    same voices;
-  - a cloud TTS behind a setting (ElevenLabs Flash or Cartesia, about $0.006 per line).
-- **Streaming STT** (sherpa-onnx Nemotron streaming 0.6B) only if hands-free feels slow.
-  Parakeet on a VAD-cut segment should be enough.
-- **Cloud speech-to-speech experiment (4.1 B)** behind a setting, only if Karl wants it
-  after trying the local version. Use GPT-Live-1.1 delegation, with the dwarf as the
-  delegated backend; it costs about $3/hour of open conversation plus the backend.
+  - Kokoro on CoreML, on the Neural Engine;
+  - a cloud TTS behind a setting (about $0.006 per line).
+- **Cloud speech-to-speech experiment** (GPT-Live-1.1 delegation) behind a setting, only
+  if Karl wants small talk while dwarves work.
 - **Avoid deprecated OpenAI models:** gpt-4o-transcribe / mini-transcribe /
   gpt-4o-mini-tts / gpt-realtime all shut down between Jan and Feb 2027.
 
-## 8. Open questions for Karl
+## 9. Open questions for Karl
 
-1. **Talking while the dwarf works:** queue as a follow-up (my default), or interrupt and
-   send like the King?
-2. **Push-to-talk first, or straight to hands-free?** Hands-free needs headphones until
+1. **Who's speaking:**
+   - the narrator speaks *as* the dwarf, first person, in the dwarf's voice (my default);
+   - or as a narrator, "Quill says the filter drops…".
+2. **After you hang up,** should the King get a short note on what you and the dwarf
+   discussed?
+3. **Talking while the dwarf works:** queue as a follow-up (my default), or interrupt and
+   send like the King does?
+4. **Push-to-talk first, or straight to hands-free?** Hands-free needs headphones until
    echo cancellation lands.
-3. **Is cloud audio acceptable at all?** If not, the local stack is the whole plan. If
-   yes, which experiment first: faster cloud TTS, or a Realtime front model?
-4. **Which dwarves may speak:** only the one on the line, or should any dwarf be allowed
-   to speak a "done" or "question" report when Karl opts in?
-5. **Language:** English only? Parakeet v3 handles 25 European languages including
-   Swedish. Kokoro has no Swedish voice.
-6. **Where the Talk button lives:** the terminal header, the details column, the clan
-   context menu, or all three.
+5. **Codex dwarves' replies go to Haiku for narration.** Status summaries already send
+   them to Haiku. Is that fine?
+6. **Language:** English only? Parakeet understands Swedish; Kokoro has no Swedish voice.
 
 ## Appendix: reproduce the measurements
 
@@ -390,3 +497,10 @@ and Kokoro under real load.
   features = ["static"] }`. It loads the installed models from `~/Library/Application
   Support/{Stronghold,orca}/speech-models/` and times `KokoroTts::create` and
   `TransducerRecognizer::transcribe`. It isn't part of this repo.
+- Narrator, 2026-11-30, synthetic dwarf replies only:
+  - Haiku through Stronghold's sandboxed `claude -p` flags (no tools, MCP, hooks or
+    session), streaming partial messages.
+  - **Cold one-shot:** first word after 5.6–6.3 s; the API's share was 2.7–3.3 s, so about
+    3 s is CLI startup. $0.00013–0.00029 per call (3 runs).
+  - **Warm `--input-format stream-json` session:** first word after 0.85–0.91 s, done
+    after 1.1 s (3 turns in one session).
