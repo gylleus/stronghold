@@ -1,7 +1,19 @@
 # Talking with a dwarf by voice: design proposal
 
 Sir Echo (Karl's AI agent). First draft 2026-11-26; revised 2026-11-30 after Karl's input.
-Exploration only: no product code changed.
+
+**Status (2026-11-30): the MVP is built**, with the defaults of §9: the narrator speaks as the
+dwarf, talking while it works queues a follow-up, push-to-talk. Code: `src/voice/call/` (turn
+tail, phrases, narrator, call state machine) and `src/app/call.rs` (routing, sends, speech).
+
+- **Start a call:** 📞 Talk on a dwarf's details panel; "Voice call with the selected dwarf"
+  in the palette; "put me through to <exact name>" to the talk hotkey; or the King's
+  `open_line` tool (only his chat can call it: its process carries `STRONGHOLD_KING_CHAT`).
+- **On the call:** the pill and overlay show "📞 Sir Quill is working…"; earcons on connect,
+  send and hang-up (macOS system sounds). Messages go through a runner of their own, Esc
+  through another.
+- **Not built yet:** the hang-up note to the King (open question 2), hands-free, voice barge-in,
+  permission answers by voice, calls on hold.
 
 **Goal:** Karl enters a **1-on-1 voice call with one dwarf**. He speaks; the dwarf answers
 out loud; they go back and forth to push a feature forward, with no typing and no reading.

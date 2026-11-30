@@ -336,9 +336,11 @@ impl StrongholdApp {
         let path = self.call_transcript(&handle);
         let mut steps = Vec::new();
         if let Some(line) = &mut self.talk.call.line {
-            if path.as_deref() != line.tail.as_ref().map(TurnTail::path) {
+            if let Some(path) = &path
+                && line.tail.as_ref().map(TurnTail::path) != Some(path.as_path())
+            {
                 // Found late, or the session changed (a new conversation in the same terminal).
-                line.tail = path.as_deref().map(TurnTail::open);
+                line.tail = Some(TurnTail::open(path));
             }
             if line.tail.is_none()
                 && !line.deaf_noted
