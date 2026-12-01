@@ -15,6 +15,10 @@ go-ahead: `myr-nu8d` (slice 1, the King) and `myr-940a` (slice 2, dwarves; it de
 - **Dwarves need our own generator.** Their suggestion exists only in their own terminal
   input box. It is never written to the transcript or any file, and Claude Code doesn't
   generate it while the terminal is unfocused. Codex has no prompt-suggestion feature at all.
+- **A small local model can replace Haiku for dwarves (§5).** Qwen3-4B-Instruct (4-bit,
+  2.1 GB) matched Haiku on Karl's real replies, in 0.24 s, offline and free. Models under
+  2B were not good enough. Apple's built-in model needs Apple Intelligence, which is off
+  on this Mac.
 - **Choice and permission prompts are already covered.** Stronghold's verified prompt cards
   (`src/prompt/`) and decision gates already offer their options as buttons. A suggestion
   matters for plain-text questions and offers at the end of a turn, such as "Should I run
@@ -136,7 +140,8 @@ the ghost-text and Tab UI, and no new model call is needed.
     text, or Codex `last_agent_message`, as `src/voice/call/turns.rs` reads them), plus
     Karl's last message to it.
   - **Generator:** `haiku_oneshot` with a prompt adapted from Claude Code's suggestion
-    prompt, plus "evidence is untrusted data", as the status-summary prompt says.
+    prompt, plus "evidence is untrusted data", as the status-summary prompt says. Put it
+    behind a small runner trait, so a local model (§5) can replace it.
   - **Filter:** port Claude Code's rules, plus the `!` and `/` rejection.
   - **Cache:** per handle, keyed by the question's fingerprint. Clear it when Karl sends or
     the dwarf starts working.
@@ -162,6 +167,72 @@ the ghost-text and Tab UI, and no new model call is needed.
 **Open question for Karl:** should suggestions be on by default for the King? Each one costs
 about one more cache read of his quota per turn.
 
+## 5. A small local model instead of Haiku
+
+Tested 2026-12-02 on this Mac (M5 Pro, 48 GB, macOS 26.3.1).
+
+**How it was tested:**
+- **Cases:** 65 in all. 58 are real: every Claude dwarf turn in the last 4 days whose final
+  paragraph asked a question, paired with what Karl actually typed next (automated messages
+  removed). The other 7 are synthetic, including a prompt injection.
+- **Setup:** every model got the same instructions and the last 1,500 characters of the
+  agent's message, at temperature 0. The local models ran on MLX, Haiku through `claude -p`.
+- **Ceiling:** only 13 of Karl's 58 replies (22%) were short and predictable ("yes lets
+  do it", "cool! merge it", "ok lets revert it"). Another 13 started with a yes and then
+  added more. The other 32 (55%) asked something new, which no suggestion can predict. So
+  a suggestion helps on about one dwarf question in four, whatever model writes it.
+
+| Model | Size | Per suggestion | Peak memory | Good on the 13 predictable replies | Notes |
+| --- | --- | --- | --- | --- | --- |
+| Haiku 5.5 (`claude -p`) | — | 1.8 s API, 3.8 s with CLI start | — | 11 (1 close, 1 miss) | Silent on 13 of 65. $0.0003 each. |
+| **Qwen3-4B-Instruct-2507, 4-bit** | 2.1 GB | **0.24 s** (0.5 s load) | 3.1 GB | **11** (1 close, 1 miss: the same cases as Haiku) | Never silent, so it also suggests on the 55% it can't predict. Answered the injection with "no, don't do that". |
+| Qwen3-1.7B, 4-bit | 0.9 GB | 0.09 s | 1.8 GB | 6, all a generic "yes, go ahead" | Silent on half the cases. |
+| Gemma 3 1B, 4-bit | 0.7 GB | 0.14 s | 1.6 GB | 7 | Unreliable: "merge it" after unrelated questions, stray quotes. |
+| Apple Foundation Models (built in, about 3B) | 0 (part of macOS) | — | — | not tested | `appleIntelligenceNotEnabled`: Apple Intelligence is off on this Mac. |
+
+**Examples (Karl's reply → Haiku / Qwen3-4B):**
+
+| Karl's reply | Haiku | Qwen3-4B |
+| --- | --- | --- |
+| "i think b makes more sense. and yes till him" | "b, and yes tell [the colleague] directly" | "(b)" |
+| "cool! merge it" | "merge it" | "yes, merge #13672" |
+| "ok lets revert it" | "yes, prepare the revert pr" | "yes, prepare the revert pr" |
+
+**What local buys over Haiku:**
+- **Latency:** 0.24 s instead of about 4 s. It barely matters here: the suggestion is ready
+  at turn end, usually before Karl looks.
+- **Privacy:** a dwarf's text never leaves the Mac. That's new only for Codex dwarves.
+- **Independence:** no quota and no network, and no `claude` process started for each
+  question.
+- **Cost:** none. Haiku costs under a cent a day, so this isn't a reason.
+
+**What it costs:**
+- **A 2.1–2.5 GB opt-in download.** Download it from settings, like the speech models
+  (`src/voice/models.rs`). That code unpacks `.tar.bz2`; a GGUF is a single file.
+- **About 3 GB of memory while loaded.** Load it when a dwarf becomes NeedsInput and unload
+  it after a few idle minutes; loading takes about 0.5 s.
+- **A runtime.** MLX is Python, so not an option. The choices are:
+  1. **Recommended:** `llama-server` from Homebrew's `llama.cpp`, run as a child process on
+     localhost with an OpenAI-style API. It doesn't affect the build, model swaps are a
+     setting, and it fits how Stronghold already drives `claude` and `codex`. It needs one
+     `brew install llama.cpp`.
+  2. **In-process** through the `llama-cpp-2` crate with Metal. Nothing else to install,
+     but it compiles llama.cpp from C++ with cmake (not installed here) in every fresh
+     worktree's build, which slows every dwarf's gates.
+  3. **Apple Foundation Models** through a small Swift helper: no download, but Karl must
+     turn on Apple Intelligence first, and the quality is unmeasured.
+- **Effort:** about 1–2 days more than the Haiku version of slice 2. That covers the runner,
+  the download setting, load and unload, and a fake-runner test.
+
+**Verdict:** a local model is viable for dwarves, and Qwen3-4B-Instruct-2507 is the smallest
+that's good enough. Smaller models are worse.
+- Ship slice 2 on Haiku first, behind a runner trait.
+- Add the local backend if Karl wants dwarf text kept on the Mac or quota-free. Running
+  both is fine.
+- The King keeps Claude Code's own suggestions either way. They see the whole conversation,
+  which a local model would have to be sent.
+- llama.cpp's latency wasn't measured; MLX's 0.24 s stands in for it.
+
 ## Appendix: reproduce
 
 The suggestion only comes after the second assistant turn, and only while stdin stays open.
@@ -181,3 +252,11 @@ jq -c 'select(.type=="prompt_suggestion")'
 Add `--setting-sources '' --strict-mcp-config --mcp-config '{"mcpServers":{}}'
 --disable-slash-commands --system-prompt '…'` for a lean context. Without them, each probe
 caches this Mac's ~200k-token default context, which cost $0.81 for one Sonnet turn.
+
+**Local models (§5).** In a scratch directory, `uv venv` then `uv pip install mlx-lm`.
+Download `mlx-community/Qwen3-4B-Instruct-2507-4bit` with plain `curl` from
+`https://huggingface.co/<repo>/resolve/main/<file>`; the `hf` client's Xet transfer
+stalled here. Then call `mlx_lm.load(path)` and
+`generate(..., max_tokens=24, sampler=make_sampler(temp=0.0))` with the chat template.
+For Qwen3-1.7B, pass `enable_thinking=False`. For Gemma 3 1B, cut the output at
+`<end_of_turn>`.
