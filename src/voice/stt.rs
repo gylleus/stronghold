@@ -145,15 +145,20 @@ pub fn clean_transcript(raw: &str) -> String {
     out
 }
 
+type Reply = Result<Transcript, SttError>;
+
 enum Job {
     Warm,
-    Transcribe(Vec<f32>),
+    Transcribe(Vec<f32>, Sender<Reply>),
 }
 
 /// A speech-to-text worker thread. Requests are answered in order through [`poll`](Self::poll).
+/// [`sibling`](Self::sibling) gives another handle on the same worker and model, with answers
+/// of its own.
 pub struct Transcriber {
     jobs: Sender<Job>,
-    results: Receiver<Result<Transcript, SttError>>,
+    reply_to: Sender<Reply>,
+    results: Receiver<Reply>,
     pending: usize,
 }
 
@@ -164,7 +169,6 @@ impl Transcriber {
         notify: Option<Box<dyn Fn() + Send + Sync>>,
     ) -> Self {
         let (jobs, job_rx) = unbounded::<Job>();
-        let (result_tx, results) = unbounded();
         thread::Builder::new()
             .name("speech-to-text".into())
             .spawn(move || {
@@ -175,12 +179,12 @@ impl Transcriber {
                                 log::info!("speech model not warmed: {err}");
                             }
                         }
-                        Job::Transcribe(samples) => {
+                        Job::Transcribe(samples, reply_to) => {
                             let result = transcribe_with(engine.as_mut(), &samples);
-                            if result_tx.send(result).is_err() {
-                                break;
-                            }
-                            if let Some(notify) = &notify {
+                            // A dropped handle no longer wants its answers.
+                            if reply_to.send(result).is_ok()
+                                && let Some(notify) = &notify
+                            {
                                 notify();
                             }
                         }
@@ -188,11 +192,23 @@ impl Transcriber {
                 }
             })
             .expect("spawn the speech-to-text thread");
+        Self::handle(jobs)
+    }
+
+    fn handle(jobs: Sender<Job>) -> Self {
+        let (reply_to, results) = unbounded();
         Self {
             jobs,
+            reply_to,
             results,
             pending: 0,
         }
+    }
+
+    /// Another handle on the same worker (one loaded model): its requests queue with this
+    /// one's, and its answers come back only to it.
+    pub fn sibling(&self) -> Self {
+        Self::handle(self.jobs.clone())
     }
 
     /// A transcriber running Parakeet from the model folders.
@@ -207,7 +223,8 @@ impl Transcriber {
 
     /// Queues 16 kHz mono samples.
     pub fn submit(&mut self, samples: Vec<f32>) {
-        if self.jobs.send(Job::Transcribe(samples)).is_ok() {
+        let job = Job::Transcribe(samples, self.reply_to.clone());
+        if self.jobs.send(job).is_ok() {
             self.pending += 1;
         }
     }
@@ -224,14 +241,15 @@ impl Transcriber {
         self.pending
     }
 
-    /// Transcribes and waits for the answer.
+    /// Transcribes and waits for the answer (answers to earlier [`submit`](Self::submit)s stay
+    /// queued for [`poll`](Self::poll)).
     pub fn transcribe_blocking(&mut self, samples: Vec<f32>) -> Result<Transcript, SttError> {
-        self.submit(samples);
-        let result = self.results.recv().unwrap_or(Err(SttError::LoadFailed(
-            "the speech worker stopped".into(),
-        )));
-        self.pending = self.pending.saturating_sub(1);
-        result
+        let stopped = || SttError::LoadFailed("the speech worker stopped".into());
+        let (reply_to, answer) = crossbeam_channel::bounded(1);
+        self.jobs
+            .send(Job::Transcribe(samples, reply_to))
+            .map_err(|_| stopped())?;
+        answer.recv().unwrap_or_else(|_| Err(stopped()))
     }
 }
 
@@ -348,6 +366,30 @@ pub(crate) mod tests {
         assert_eq!(got, ["ok", ""]);
         assert_eq!(t.pending(), 0);
         assert_eq!(t.transcribe_blocking(speech(0.5)).unwrap().text, "ok");
+    }
+
+    #[test]
+    fn siblings_share_the_worker_and_keep_their_answers() {
+        let engine = FakeEngine::saying("ok");
+        let calls = engine.calls.clone();
+        let mut first = Transcriber::spawn(Box::new(engine), None);
+        let mut second = first.sibling();
+        second.submit(speech(0.5));
+        assert_eq!(first.transcribe_blocking(speech(1.0)).unwrap().text, "ok");
+        assert_eq!(first.pending(), 0);
+        let deadline = Instant::now() + Duration::from_secs(2);
+        let mut answer = None;
+        while answer.is_none() && Instant::now() < deadline {
+            answer = second.poll();
+            thread::sleep(Duration::from_millis(1));
+        }
+        assert_eq!(answer.unwrap().unwrap().text, "ok");
+        assert_eq!(
+            first.poll(),
+            None,
+            "the sibling's answer is not the first's"
+        );
+        assert_eq!(calls.lock().unwrap().len(), 2, "one worker ran both");
     }
 
     /// Transcribes the `say`-generated fixture with the real model (Orca's copy or ours).

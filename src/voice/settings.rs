@@ -37,6 +37,9 @@ pub struct VoiceSettings {
     pub speed_percent: u16,
     /// Playback volume in percent (0–100).
     pub volume_percent: u8,
+    /// On a voice call with a dwarf, listen all the time instead of only while the talk hotkey
+    /// is held.
+    pub hands_free_calls: bool,
 }
 
 impl Default for VoiceSettings {
@@ -47,6 +50,7 @@ impl Default for VoiceSettings {
             voice: DEFAULT_VOICE.to_owned(),
             speed_percent: 100,
             volume_percent: 80,
+            hands_free_calls: true,
         }
     }
 }
@@ -153,6 +157,7 @@ mod tests {
         let s = VoiceSettings::default();
         assert_eq!(s.validate(), Ok(()));
         assert!(!s.speak_replies, "speak replies is off by default");
+        assert!(s.hands_free_calls, "calls are hands-free by default");
         assert_eq!(s.voice, "af_heart");
         assert_eq!(s.talk_hotkey_label(), "⌘⇧E");
         let custom = VoiceSettings {
@@ -161,6 +166,7 @@ mod tests {
             voice: "bm_george".into(),
             speed_percent: 125,
             volume_percent: 40,
+            hands_free_calls: false,
         };
         let json = serde_json::to_string(&custom).unwrap();
         assert_eq!(
@@ -177,6 +183,10 @@ mod tests {
         assert!(s.speak_replies);
         assert_eq!(s.talk_hotkey, DEFAULT_TALK_HOTKEY);
         assert_eq!(s.volume_percent, 80);
+        assert!(
+            s.hands_free_calls,
+            "older settings files get hands-free calls"
+        );
         let s: VoiceSettings = serde_json::from_str("{}").unwrap();
         assert_eq!(s, VoiceSettings::default());
     }

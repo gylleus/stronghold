@@ -85,6 +85,16 @@ pub fn voice_section(
         form::row(ui, "Dictation", Some(&dictation), |ui| {
             kit::kbd(ui, DICTATION_SHORTCUT)
         });
+        form::toggle_row(
+            ui,
+            "Hands-free calls",
+            Some("On a call with a dwarf, just talk; no need to hold the key"),
+            &mut draft.hands_free_calls,
+        )
+        .on_hover_text(
+            "Talking over the dwarf stops its voice. A lone \"yeah\" or \"mhm\" is ignored unless \
+             it answers the dwarf's question. Mute the call's microphone from the pill.",
+        );
     });
     form::note(
         ui,

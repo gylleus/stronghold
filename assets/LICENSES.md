@@ -1,6 +1,7 @@
 # Bundled assets: sources and licenses
 
 Everything here is compiled into the binary (`include_bytes!`); nothing is fetched at runtime.
+(The voice detector model is also written to disk at runtime, from the bundled bytes.)
 
 | File | Source | License |
 | --- | --- | --- |
@@ -8,6 +9,7 @@ Everything here is compiled into the binary (`include_bytes!`); nothing is fetch
 | `fonts/Phosphor-Regular.ttf` | [Phosphor Icons](https://phosphoricons.com) 2.1, `@phosphor-icons/web@2.1.1`, regular weight, unmodified | MIT |
 | `fonts/InterVariable.ttf` | [Inter](https://rsms.me/inter/) 4.001 (`git-9221beed3`) by Rasmus Andersson, variable font, private-use codepoints unmapped (below) | SIL OFL 1.1 (`fonts/Inter-OFL.txt`) |
 | `fonts/JetBrainsMono-Regular.ttf`, `fonts/JetBrainsMono-Medium.ttf` | [JetBrains Mono](https://www.jetbrains.com/lp/mono/), unmodified | SIL OFL 1.1 (`fonts/JetBrainsMono-OFL.txt`) |
+| `models/silero_vad.onnx` | [Silero VAD](https://github.com/snakers4/silero-vad) v4, 16 kHz branch only, exported to ONNX by k2-fsa: the `silero_vad.onnx` asset of sherpa-onnx's [`asr-models` release](https://github.com/k2-fsa/sherpa-onnx/releases/tag/asr-models), unmodified (SHA-256 `9e2449e1087496d8d4caba907f23e0bd3f78d91fa552479bb9c23ac09cbb1fd6`). Hands-free calls write it next to the speech models on first use, since sherpa-onnx loads models from files. | MIT ([license](https://github.com/snakers4/silero-vad/blob/master/LICENSE)) |
 
 The Phosphor font uses the MIT license; its notice and license text are included below.
 The mine, its scenery and dwarves are drawn in Rust with the cutout and pixel renderers

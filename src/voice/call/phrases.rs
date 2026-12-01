@@ -10,8 +10,13 @@ pub enum Intent {
     HangUp,
     /// Stop the dwarf's turn (a single Esc).
     Stop,
-    /// Connect to the dwarf named by these words (already normalized).
-    Connect(String),
+    /// Connect to the dwarf named by these words (already normalized). `sure`: the words ask
+    /// to be put through ("put me through to …"), so a name that matches no dwarf is still a
+    /// request for one; after "talk to …" or "call …" only an exact name counts.
+    Connect {
+        name: String,
+        sure: bool,
+    },
     /// Anything else: goes to the dwarf.
     Say,
 }
@@ -51,25 +56,28 @@ const FILLER: &[&str] = &[
     "then",
 ];
 
-const CONNECT_PREFIXES: &[&str] = &[
-    "put me through to",
-    "put me through with",
-    "connect me to",
-    "connect me with",
-    "let me talk to",
-    "let me talk with",
-    "let me speak to",
-    "let me speak with",
-    "i want to talk to",
-    "i want to talk with",
-    "can i talk to",
-    "can i talk with",
-    "talk to",
-    "talk with",
-    "speak to",
-    "speak with",
-    "switch to",
-    "call",
+/// Ways to ask for a dwarf, and whether they surely ask to be put through (rather than, say,
+/// "call the API again").
+const CONNECT_PREFIXES: &[(&str, bool)] = &[
+    ("put me through to", true),
+    ("put me through with", true),
+    ("connect me to", true),
+    ("connect me with", true),
+    ("transfer me to", true),
+    ("let me talk to", true),
+    ("let me talk with", true),
+    ("let me speak to", true),
+    ("let me speak with", true),
+    ("i want to talk to", true),
+    ("i want to talk with", true),
+    ("can i talk to", true),
+    ("can i talk with", true),
+    ("talk to", false),
+    ("talk with", false),
+    ("speak to", false),
+    ("speak with", false),
+    ("switch to", false),
+    ("call", false),
 ];
 
 /// Lowercase words without punctuation (apostrophes dropped: "that's" → "thats").
@@ -100,8 +108,8 @@ fn without_filler(normalized: &str) -> String {
 /// What `text` means while on a call.
 pub fn on_call(text: &str) -> Intent {
     let n = normalize(text);
-    if let Some(target) = connect_target(&n) {
-        return Intent::Connect(target);
+    if let Some((name, sure)) = connect_request(&n) {
+        return Intent::Connect { name, sure };
     }
     if n.split(' ').count() > SHORT {
         return Intent::Say;
@@ -118,15 +126,22 @@ pub fn on_call(text: &str) -> Intent {
 
 /// The name in "put me through to <name>", when that is the whole utterance.
 pub fn connect_target(normalized: &str) -> Option<String> {
+    connect_request(normalized).map(|(name, _)| name)
+}
+
+/// The name in "put me through to <name>" and whether the words surely ask for a dwarf.
+fn connect_request(normalized: &str) -> Option<(String, bool)> {
     if normalized.split(' ').count() > CONNECT_MAX {
         return None;
     }
     let core = without_filler(normalized);
-    let rest = CONNECT_PREFIXES
-        .iter()
-        .find_map(|p| core.strip_prefix(p).and_then(|r| r.strip_prefix(' ')))?;
+    let (rest, sure) = CONNECT_PREFIXES.iter().find_map(|(p, sure)| {
+        core.strip_prefix(p)
+            .and_then(|r| r.strip_prefix(' '))
+            .map(|r| (r, *sure))
+    })?;
     let rest = rest.strip_prefix("the dwarf ").unwrap_or(rest);
-    (!rest.is_empty()).then(|| rest.to_owned())
+    (!rest.is_empty()).then(|| (rest.to_owned(), sure))
 }
 
 /// Titles in dwarf names ("Sir Quill", "Captain Sluice").
@@ -219,7 +234,18 @@ mod tests {
     fn connect_phrases() {
         assert_eq!(
             on_call("Put me through to Sir Quill."),
-            Intent::Connect("sir quill".into())
+            Intent::Connect {
+                name: "sir quill".into(),
+                sure: true
+            }
+        );
+        assert_eq!(
+            on_call("Call the API again."),
+            Intent::Connect {
+                name: "the api again".into(),
+                sure: false
+            },
+            "only an exact name makes this a switch"
         );
         assert_eq!(
             connect_target(&normalize("OK, let me talk to Loom reader please")),
