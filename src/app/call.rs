@@ -1,30 +1,38 @@
 //! The app side of a voice call with a dwarf ([`crate::voice::call`]): opening and hanging up,
-//! routing the talk hotkey's transcripts to the dwarf, typing them into its terminal, reading
-//! its turns from its session file, and speaking the narrator's words in its voice.
+//! listening hands-free and routing the talk hotkey's transcripts to the dwarf, typing them
+//! into its terminal, reading its turns from its session file, and speaking the narrator's
+//! words in its voice (stopping when the user talks over it).
 //!
 //! Messages go through a runner of their own and Esc through another, so a call never waits
 //! behind the app's other terminal actions, and "stop" never waits behind a message.
 
 use std::path::Path;
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use super::StrongholdApp;
 use crate::actions::{Action, ActionId, ActionRunner, Key, OrcaExecutor};
 use crate::chat::ChatSession;
 use crate::model::{NodeId, NodeState};
 use crate::orca::TerminalInput;
+use crate::ui::talk::{CallEars, CallView};
 pub(super) use crate::voice::call::callable;
+use crate::voice::call::handsfree::{Act, HandsFree, Moment};
 use crate::voice::call::narrator::Narrator;
 use crate::voice::call::phrases;
 use crate::voice::call::turns::TurnTail;
 use crate::voice::call::{Call, CallInfo, CallPhase, Step};
+use crate::voice::dictation::Phase;
+use crate::voice::listen::{Heard, Listener};
+use crate::voice::stt::Transcriber;
 use crate::voice::talk::VoiceTarget;
 
 const CONNECT_SOUND: &str = "/System/Library/Sounds/Tink.aiff";
 const SEND_SOUND: &str = "/System/Library/Sounds/Pop.aiff";
 const HANG_UP_SOUND: &str = "/System/Library/Sounds/Bottle.aiff";
 const SOUND_VOLUME: f32 = 0.35;
+/// How long the pill shows what hands-free just dropped.
+const DROPPED_NOTE: Duration = Duration::from_secs(3);
 
 /// What a talk target took from the talk machine this frame.
 #[derive(Debug, Clone, PartialEq)]
@@ -42,9 +50,20 @@ struct Line {
     deaf_noted: bool,
 }
 
+/// Hands-free on the open call: the microphone with its detector, and what to make of it.
+struct Ears {
+    listener: Listener,
+    hands: HandsFree<Transcriber>,
+}
+
 #[derive(Default)]
 pub(super) struct AppCall {
     line: Option<Line>,
+    ears: Option<Ears>,
+    /// The user muted hands-free on this call.
+    mic_off: bool,
+    /// What hands-free last dropped ("yeah"), for the pill.
+    dropped: Option<(String, Instant)>,
     sends: Option<ActionRunner>,
     keys: Option<ActionRunner>,
     /// Messages of the open call being typed in.
@@ -64,9 +83,25 @@ impl AppCall {
         self.line.as_ref().map(|l| &l.call.info.node)
     }
 
-    pub(super) fn view(&self, speaking: bool) -> Option<(&str, CallPhase)> {
+    pub(super) fn view(&self, speaking: bool) -> Option<CallView<'_>> {
         let line = self.line.as_ref()?;
-        Some((line.call.info.name.as_str(), line.call.phase(speaking)))
+        let ears = match &self.ears {
+            Some(ears) if ears.hands.hearing_user(Instant::now()) => CallEars::Hearing,
+            Some(_) => CallEars::Listening,
+            None if self.mic_off => CallEars::Muted,
+            None => CallEars::PushToTalk,
+        };
+        let dropped = self
+            .dropped
+            .as_ref()
+            .filter(|(_, at)| at.elapsed() < DROPPED_NOTE)
+            .map(|(text, _)| text.as_str());
+        Some(CallView {
+            name: line.call.info.name.as_str(),
+            phase: line.call.phase(speaking),
+            ears,
+            dropped,
+        })
     }
 
     /// The user pressed the talk key: the reply being spoken stays silent.
@@ -216,9 +251,59 @@ impl StrongholdApp {
             deaf_noted: false,
         });
         self.talk.call.in_flight.clear();
+        self.talk.call.mic_off = false;
+        self.talk.call.dropped = None;
         play(CONNECT_SOUND);
+        self.start_listening();
         self.select_and_focus(id.clone());
         Ok(name)
+    }
+
+    /// Opens the microphone for hands-free on the open call, when that is on and possible
+    /// (without the speech model, push-to-talk offers its download).
+    pub(super) fn start_listening(&mut self) {
+        let call = &self.talk.call;
+        if !self.talk.hands_free() || call.mic_off || call.ears.is_some() || !call.is_open() {
+            return;
+        }
+        if !self.dictation.machine().model_available() {
+            return;
+        }
+        self.dictation.machine_mut().prepare();
+        let stt = self.dictation.machine().recognizer().sibling();
+        let listener = Listener::microphone(Some(self.talk.repaint()));
+        self.talk.call.ears = Some(Ears {
+            listener,
+            hands: HandsFree::new(stt),
+        });
+        log::info!("call: listening hands-free");
+    }
+
+    /// Closes the hands-free microphone.
+    pub(super) fn stop_listening(&mut self) {
+        if self.talk.call.ears.take().is_some() {
+            log::info!("call: hands-free off");
+        }
+    }
+
+    /// The pill's microphone button: mute or unmute hands-free on this call.
+    pub(super) fn toggle_call_mic(&mut self) {
+        if self.talk.call.ears.is_some() {
+            self.talk.call.mic_off = true;
+            self.stop_listening();
+        } else {
+            self.talk.call.mic_off = false;
+            self.start_listening();
+        }
+    }
+
+    /// Follows the "Hands-free calls" setting on the open call.
+    pub(super) fn sync_hands_free(&mut self) {
+        if self.talk.hands_free() {
+            self.start_listening();
+        } else {
+            self.stop_listening();
+        }
     }
 
     /// Ends the call; `notice` is shown in the pill.
@@ -228,6 +313,7 @@ impl StrongholdApp {
         };
         log::info!("call: hung up with {}", line.call.info.name);
         self.talk.call.in_flight.clear();
+        self.stop_listening();
         if self.talk.call.dwarf_voice {
             // The dwarf stops mid-sentence; the King never speaks with its voice.
             self.stop_speaking();
@@ -255,6 +341,9 @@ impl StrongholdApp {
             return;
         }
         self.talk.call.dwarf_voice = true;
+        if let Some(ears) = &mut self.talk.call.ears {
+            ears.hands.spoke(text, Instant::now());
+        }
     }
 
     pub(super) fn restore_king_voice(&mut self) {
@@ -365,6 +454,67 @@ impl StrongholdApp {
         for step in steps {
             self.call_step(step, None);
         }
+        self.hands_free_logic(now);
+    }
+
+    /// Runs hands-free for this frame: what the microphone heard, barge-in, utterances.
+    fn hands_free_logic(&mut self, now: Instant) {
+        // Push-to-talk or ⌘E dictation has the microphone: hands-free steps aside.
+        let mic_busy = self.dictation.machine().phase() != Phase::Idle;
+        let speaking = self.talk.call.dwarf_voice && self.is_speaking();
+        let Some(line) = &self.talk.call.line else {
+            return;
+        };
+        let phase = line.call.phase(speaking);
+        let moment = Moment {
+            speaking,
+            narrating: phase == CallPhase::Narrating,
+            ready: phase == CallPhase::Ready,
+        };
+        let Some(ears) = &mut self.talk.call.ears else {
+            return;
+        };
+        ears.listener.pause(mic_busy);
+        if mic_busy {
+            ears.hands.reset();
+        }
+        let mut failed = None;
+        for heard in ears.listener.poll() {
+            match heard {
+                Heard::Failed(error) => failed = Some(error),
+                heard if !mic_busy => ears.hands.heard(heard, &moment, now),
+                _ => {}
+            }
+        }
+        ears.listener
+            .set_partials(ears.hands.wants_partials(&moment));
+        let acts = ears.hands.tick(&moment, now);
+        if let Some(error) = failed {
+            log::warn!("call: hands-free stopped: {error}");
+            self.stop_listening();
+            let key = self.talk_hotkey_label();
+            self.talk_error(format!("Hands-free stopped ({error}). Hold {key} to talk."));
+        }
+        for act in acts {
+            match act {
+                Act::BargeIn => {
+                    log::info!("call: the user talked over the dwarf");
+                    self.stop_speaking();
+                }
+                Act::Say(text) => {
+                    log::info!("call: heard {} chars hands-free", text.len());
+                    let Some(line) = &mut self.talk.call.line else {
+                        continue;
+                    };
+                    let step = line.call.utterance(&text, now);
+                    self.call_step(step, Some(&text));
+                }
+                Act::Ignored(text) => {
+                    log::debug!("call: dropped {text:?}");
+                    self.talk.call.dropped = Some((text, now));
+                }
+            }
+        }
     }
 
     /// Does what the call asked; `said` is the utterance that led to it.
@@ -405,15 +555,27 @@ impl StrongholdApp {
                 AppCall::runner(&mut self.talk.call.keys, &repaint).submit(action);
             }
             Step::HangUp => self.hang_up(None),
-            Step::Connect(name) => {
+            Step::Connect { name, sure } => {
                 let dwarves = self.callable_dwarves();
+                let text = said.unwrap_or(&name).to_owned();
                 match phrases::match_name(&name, &dwarves).cloned() {
                     Some(id) => self.connect(&id, None),
-                    None => {
+                    None if sure => {
                         // Not an exact name: the King finds the dwarf.
-                        let text = said.unwrap_or(&name).to_owned();
                         self.hang_up(Some("Back with the King".into()));
                         self.send_to_king_by_voice(&text);
+                    }
+                    // "Call the API again" is for the dwarf on the line.
+                    None => {
+                        let step = self
+                            .talk
+                            .call
+                            .line
+                            .as_mut()
+                            .map(|l| l.call.say(&text, Instant::now()));
+                        if let Some(step) = step {
+                            self.call_step(step, None);
+                        }
                     }
                 }
             }

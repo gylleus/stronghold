@@ -1,12 +1,14 @@
-//! A 1:1 voice call with one dwarf: while it is open, the talk hotkey sends what the user
-//! says straight into that dwarf's session, and each reply the dwarf finishes is turned into a
-//! few spoken sentences by the [narrator] and read in the dwarf's own voice.
+//! A 1:1 voice call with one dwarf: while it is open, what the user says (hands-free, see
+//! [`handsfree`], or with the talk hotkey) goes straight into that dwarf's session, and each
+//! reply the dwarf finishes is turned into a few spoken sentences by the [narrator] and read in
+//! the dwarf's own voice.
 //!
 //! [`Call`] is the state machine; the app does the I/O it asks for ([`Step`]): typing into the
 //! dwarf's terminal, pressing Esc, hanging up, switching, speaking. The dwarf's turns come
 //! from [`turns::TurnTail`]. Call control said out loud ("that's all", "stop", "put me through
 //! to Quill") is caught by [`phrases`] and never reaches the dwarf.
 
+pub mod handsfree;
 pub mod narrator;
 pub mod phrases;
 pub mod turns;
@@ -28,8 +30,9 @@ pub const IDLE_HANG_UP: Duration = Duration::from_secs(10 * 60);
 
 /// Put before the first thing the user says on a call.
 const FRAMING_NOTE: &str = "[Stronghold voice call] {user} is on a 1:1 voice call with you; \
-each message starting with 🎙 is what they said. A short spoken version of each of your replies \
-is read aloud to them, so keep the reply on screen complete and end with at most one clear \
+each message starting with 🎙 is what they said, transcribed from speech (expect the odd \
+misheard word; ask if something is unclear). A short spoken version of each of your replies is \
+read aloud to them, so keep the reply on screen complete and end with at most one clear \
 question.";
 
 /// Said in the dwarf's voice when its screen shows a prompt.
@@ -58,8 +61,13 @@ pub enum Step {
     /// Stop the dwarf's turn: one Esc.
     Stop,
     HangUp,
-    /// Connect to the dwarf named by these (normalized) words instead.
-    Connect(String),
+    /// Connect to the dwarf named by these (normalized) words instead; see
+    /// [`Intent::Connect`] for `sure`. If no dwarf has the name and the words were not `sure`,
+    /// the utterance goes to this dwarf ([`Call::say`]).
+    Connect {
+        name: String,
+        sure: bool,
+    },
     /// Speak this sentence in the dwarf's voice.
     Speak(String),
 }
@@ -135,18 +143,22 @@ impl<N: Narrate> Call<N> {
                 self.mute();
                 Step::Stop
             }
-            Intent::Connect(name) => Step::Connect(name),
-            Intent::Say => {
-                let text = text.trim();
-                self.said.push(text.to_owned());
-                self.sending += 1;
-                let line = crate::user::fill("🎙 {user}: ") + text;
-                if std::mem::replace(&mut self.framed, true) {
-                    Step::Send(line)
-                } else {
-                    Step::Send(format!("{} {line}", crate::user::fill(FRAMING_NOTE)))
-                }
-            }
+            Intent::Connect { name, sure } => Step::Connect { name, sure },
+            Intent::Say => self.say(text, now),
+        }
+    }
+
+    /// Sends `text` to the dwarf as said, without looking for call control in it.
+    pub fn say(&mut self, text: &str, now: Instant) -> Step {
+        self.last_activity = now;
+        let text = text.trim();
+        self.said.push(text.to_owned());
+        self.sending += 1;
+        let line = crate::user::fill("🎙 {user}: ") + text;
+        if std::mem::replace(&mut self.framed, true) {
+            Step::Send(line)
+        } else {
+            Step::Send(format!("{} {line}", crate::user::fill(FRAMING_NOTE)))
         }
     }
 
@@ -433,7 +445,10 @@ mod tests {
         assert_eq!(call.utterance("Stop.", t0), Step::Stop);
         assert_eq!(
             call.utterance("Put me through to Captain Sluice.", t0),
-            Step::Connect("captain sluice".into())
+            Step::Connect {
+                name: "captain sluice".into(),
+                sure: true
+            }
         );
         assert_eq!(call.phase(false), CallPhase::Ready, "nothing was sent");
         // The framing note still goes with the first real message.

@@ -13,7 +13,7 @@ use super::{StrongholdApp, repaint_once};
 use crate::hotkey::{Hotkey, TalkKey};
 use crate::ui::settings::voice::TEST_SENTENCE;
 use crate::ui::settings::{ModelStatus, VoiceModel, VoiceStatus};
-use crate::ui::talk::{self as ui_talk, CallView, TalkAction, TalkNotice, TalkView};
+use crate::ui::talk::{self as ui_talk, TalkAction, TalkNotice, TalkView};
 use crate::voice::dictation::DictationError;
 use crate::voice::models::{self, Download, DownloadStatus, kokoro};
 use crate::voice::settings::VoiceSettings;
@@ -130,6 +130,11 @@ impl AppTalk {
     /// The King's voice (the saved one).
     pub(super) fn king_voice(&self) -> &str {
         &self.settings.voice
+    }
+
+    /// "Hands-free calls" is on.
+    pub(super) fn hands_free(&self) -> bool {
+        self.settings.hands_free_calls
     }
 
     /// Speaks `text` with `voice` (the current one when `None`); false without the voice
@@ -349,6 +354,7 @@ impl StrongholdApp {
         self.talk.apply_to_speaker(settings);
         self.talk.talk.set_speak_replies(settings.speak_replies);
         self.register_talk_hotkey();
+        self.sync_hands_free();
     }
 
     /// Says the test sentence with `draft`'s voice, speed and volume.
@@ -604,11 +610,7 @@ impl StrongholdApp {
             elapsed: machine.elapsed(),
             hotkey: &hotkey,
             notice: self.talk.notice_view(),
-            call: self
-                .talk
-                .call
-                .view(speaking)
-                .map(|(name, phase)| CallView { name, phase }),
+            call: self.talk.call.view(speaking),
         };
         if !view.visible() {
             return;
@@ -638,6 +640,7 @@ impl StrongholdApp {
             TalkAction::DownloadVoice => self.talk.start_voice_download(),
             TalkAction::Dismiss => self.talk.notice = None,
             TalkAction::HangUp => self.hang_up(None),
+            TalkAction::ToggleMic => self.toggle_call_mic(),
         }
     }
 }

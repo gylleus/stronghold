@@ -2,7 +2,7 @@
 //! overlay window shown while Stronghold is in the background ("● Listening…" with a level
 //! meter, then transcribing, thinking and speaking). The overlay never takes focus or clicks.
 //! During a voice call with a dwarf both show the call instead ("📞 Sir Quill is working…"),
-//! and the pill has a hang-up button.
+//! and the pill has a hang-up button and, hands-free, a mute button.
 
 use std::time::Duration;
 
@@ -51,12 +51,41 @@ pub struct TalkView<'a> {
     pub call: Option<CallView<'a>>,
 }
 
+/// How the call hears the user.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CallEars {
+    /// Only while the talk hotkey is held.
+    PushToTalk,
+    /// Hands-free, waiting for speech.
+    Listening,
+    /// Hands-free, and the user is talking.
+    Hearing,
+    /// Hands-free, muted from the pill.
+    Muted,
+}
+
 /// The open call as the pill shows it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CallView<'a> {
     /// The dwarf's name.
     pub name: &'a str,
     pub phase: CallPhase,
+    pub ears: CallEars,
+    /// What hands-free just heard and did not send ("yeah").
+    pub dropped: Option<&'a str>,
+}
+
+impl CallView<'_> {
+    /// The user is talking (not shown while the dwarf speaks: on speakers, the microphone
+    /// hears the dwarf too).
+    fn hearing(&self) -> bool {
+        self.ears == CallEars::Hearing
+            && !matches!(self.phase, CallPhase::Speaking | CallPhase::Sending)
+    }
+
+    fn hands_free(&self) -> bool {
+        matches!(self.ears, CallEars::Listening | CallEars::Hearing)
+    }
 }
 
 impl TalkView<'_> {
@@ -88,10 +117,15 @@ pub enum TalkAction {
     Dismiss,
     /// End the voice call.
     HangUp,
+    /// Mute or unmute hands-free on the call.
+    ToggleMic,
 }
 
 fn call_status(call: CallView<'_>) -> String {
     let name = call.name;
+    if call.hearing() {
+        return "Listening to you…".into();
+    }
     match call.phase {
         CallPhase::Ready => format!("On the line with {name}"),
         CallPhase::Sending => format!("Telling {name}…"),
@@ -140,9 +174,20 @@ pub fn status_text(view: &TalkView<'_>) -> String {
 pub fn hint_text(view: &TalkView<'_>) -> Option<String> {
     let key = view.hotkey;
     if let Some(call) = view.call_shown() {
-        return match call.phase {
-            CallPhase::Ready => Some(format!("hold {key} to talk · \"that's all\" hangs up")),
-            CallPhase::Speaking => Some(format!("{key} or Esc stops")),
+        if let Some(dropped) = call.dropped {
+            return Some(format!("“{}” not sent", dropped.trim_end_matches('.')));
+        }
+        return match (call.phase, call.ears) {
+            (_, _) if call.hearing() => None,
+            (CallPhase::Ready, CallEars::Listening) => {
+                Some("just talk · \"that's all\" hangs up".into())
+            }
+            (CallPhase::Ready, CallEars::Muted) => Some(format!("muted · hold {key} to talk")),
+            (CallPhase::Ready, _) => Some(format!("hold {key} to talk · \"that's all\" hangs up")),
+            (CallPhase::Speaking, CallEars::Listening | CallEars::Hearing) => {
+                Some("talk over it or press Esc to stop".into())
+            }
+            (CallPhase::Speaking, _) => Some(format!("{key} or Esc stops")),
             _ => None,
         };
     }
@@ -162,6 +207,9 @@ fn red() -> Color32 {
 fn status_line(ui: &mut egui::Ui, view: &TalkView<'_>) {
     if let Some(call) = view.call_shown() {
         match call.phase {
+            _ if call.hearing() => {
+                ui.label(RichText::new("●").color(red()));
+            }
             CallPhase::Ready => {
                 ui.label("📞");
             }
@@ -236,6 +284,13 @@ pub fn pill_contents(ui: &mut egui::Ui, view: &TalkView<'_>) -> Option<TalkActio
         }
         if matches!(view.phase, TalkPhase::Listening { latched: true }) {
             button(ui, "Send", TalkAction::Send);
+        }
+        match view.call.map(|c| c.ears) {
+            Some(CallEars::Listening | CallEars::Hearing) => {
+                button(ui, "🎙 Mute", TalkAction::ToggleMic);
+            }
+            Some(CallEars::Muted) => button(ui, "🎙 Unmute", TalkAction::ToggleMic),
+            _ => {}
         }
         button(ui, "✕ Hang up", TalkAction::HangUp);
         return action;
@@ -436,6 +491,8 @@ mod tests {
         v.call = Some(CallView {
             name: "Sir Quill",
             phase: CallPhase::Working,
+            ears: CallEars::PushToTalk,
+            dropped: None,
         });
         assert!(v.visible());
         assert_eq!(status_text(&v), "Sir Quill is working…");
@@ -448,15 +505,74 @@ mod tests {
         v.phase = TalkPhase::Listening { latched: false };
         assert_eq!(status_text(&v), "Listening…");
         v.phase = TalkPhase::Idle;
-        v.call = Some(CallView {
+        let ready = CallView {
             name: "Sir Quill",
             phase: CallPhase::Ready,
-        });
+            ears: CallEars::PushToTalk,
+            dropped: None,
+        };
+        v.call = Some(ready);
         assert_eq!(status_text(&v), "On the line with Sir Quill");
         assert_eq!(
             hint_text(&v).as_deref(),
             Some("hold ⌘⇧E to talk · \"that's all\" hangs up")
         );
+    }
+
+    #[test]
+    fn hands_free_calls_show_hearing_dropped_words_and_mute() {
+        let mut v = view(TalkPhase::Idle, None);
+        let call = CallView {
+            name: "Sir Quill",
+            phase: CallPhase::Ready,
+            ears: CallEars::Listening,
+            dropped: None,
+        };
+        v.call = Some(call);
+        assert_eq!(
+            hint_text(&v).as_deref(),
+            Some("just talk · \"that's all\" hangs up")
+        );
+        let action = click_label("🎙 Mute", |ui| pill(ui.ctx(), &v));
+        assert_eq!(action, Some(TalkAction::ToggleMic));
+
+        v.call = Some(CallView {
+            ears: CallEars::Hearing,
+            phase: CallPhase::Working,
+            ..call
+        });
+        assert_eq!(status_text(&v), "Listening to you…");
+        assert_eq!(hint_text(&v), None);
+        v.call = Some(CallView {
+            ears: CallEars::Hearing,
+            phase: CallPhase::Speaking,
+            ..call
+        });
+        assert_eq!(
+            status_text(&v),
+            "Sir Quill is speaking",
+            "on speakers the microphone hears the dwarf too"
+        );
+        assert_eq!(
+            hint_text(&v).as_deref(),
+            Some("talk over it or press Esc to stop")
+        );
+
+        v.call = Some(CallView {
+            dropped: Some("Yeah."),
+            ..call
+        });
+        assert_eq!(hint_text(&v).as_deref(), Some("“Yeah” not sent"));
+
+        v.call = Some(CallView {
+            ears: CallEars::Muted,
+            ..call
+        });
+        assert_eq!(hint_text(&v).as_deref(), Some("muted · hold ⌘⇧E to talk"));
+        let action = click_label("🎙 Unmute", |ui| pill(ui.ctx(), &v));
+        assert_eq!(action, Some(TalkAction::ToggleMic));
+        let (_, out) = render(|ctx| overlay(ctx, &v));
+        assert!(text_center(&out, "On the line with Sir Quill").is_some());
     }
 
     #[test]

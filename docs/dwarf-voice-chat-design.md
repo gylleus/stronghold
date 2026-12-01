@@ -12,8 +12,40 @@ tail, phrases, narrator, call state machine) and `src/app/call.rs` (routing, sen
 - **On the call:** the pill and overlay show "📞 Sir Quill is working…"; earcons on connect,
   send and hang-up (macOS system sounds). Messages go through a runner of their own, Esc
   through another.
-- **Not built yet:** the hang-up note to the King (open question 2), hands-free, voice barge-in,
-  permission answers by voice, calls on hold.
+- **Not built yet:** the hang-up note to the King (open question 2), permission answers by
+  voice, calls on hold.
+
+**Status (2026-12-01): calls are hands-free** (Settings › Voice › "Hands-free calls", on by
+default; the pill's 🎙 Mute turns the microphone off for the call; the talk hotkey still works
+and takes over the microphone while held). Code: `src/voice/listen.rs` (microphone, Silero
+VAD, segments and 2 s windows) and `src/voice/call/handsfree.rs` (barge-in, endpointing,
+acknowledgements, echo); the Parakeet worker is shared with push-to-talk.
+
+- **Endpointing:** an utterance goes out ~1.1 s after the user stops (the detector's 0.5 s,
+  then 0.6 s), or ~2.3 s when it trails off ("and…", "so the…"). Pieces with shorter pauses
+  join into one message.
+- **Barge-in:** while the dwarf's voice plays, the last 2 s of speech is transcribed every
+  0.4 s. Two words that are not an acknowledgement or the dwarf's own line, or one of "stop",
+  "wait", "no", "actually"…, stop the voice and mute the rest of the reply. Speech over a
+  reply still being narrated cancels it once final.
+- **Acknowledgements:** "yeah", "mhm", "okay", "got it"… alone never interrupt and are not
+  sent ("“Yeah” not sent" in the pill), except as the answer to a question the dwarf just
+  finished asking.
+- **Speakers without echo cancellation:** the microphone hears the dwarf. Windows that are
+  only its line prove it (and are ignored); speech over the voice is then transcribed only
+  from just before the user cut in, or from when the voice stopped, and speech that did
+  neither is the echo. If the recognizer still follows the dwarf's voice, the cut-in words
+  are used.
+- **Measured offline** (Kokoro `bm_george` line through a simulated speaker echo, user clips
+  from macOS `say`, real Silero + Parakeet, paced in real time; 3 runs, stable): no false
+  barge-in or message with the user silent, at normal or loud speaker volume; "yeah" and
+  "mm hmm, okay" over the voice ignored; barge-in 0.4–0.55 s after the user starts on
+  speakers, 0.85 s on headphones, ~1.7 s at loud volume; transcripts exact ("Wait, use the
+  main branch instead.", "No.", "Actually, rerun the failing tests first."), except the
+  loud case lost its first word. "Yes, open it." and "Yeah." right after the question were
+  sent as answers.
+- **Not built:** OS echo cancellation (macOS Voice Processing I/O, with the dwarf's voice
+  played through the same unit) would make barge-in on speakers as quick as on headphones.
 
 **Goal:** Karl enters a **1-on-1 voice call with one dwarf**. He speaks; the dwarf answers
 out loud; they go back and forth to push a feature forward, with no typing and no reading.
