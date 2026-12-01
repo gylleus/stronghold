@@ -207,6 +207,7 @@ impl Harness {
                 ui::chat::ChatView {
                     transcript: &Default::default(),
                     state: &crate::chat::SessionState::Ready,
+                    node_labels: &[],
                     node_name: &|_| None,
                     auto_mode: false,
                     speak_replies: false,

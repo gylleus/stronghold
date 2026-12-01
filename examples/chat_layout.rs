@@ -121,6 +121,7 @@ fn draw(ui: &mut egui::Ui, state: &mut ChatPanelState, transcript: &Transcript) 
         ChatView {
             transcript,
             state: &SessionState::Ready,
+            node_labels: &[],
             node_name: &|_| None,
             auto_mode: false,
             speak_replies: false,

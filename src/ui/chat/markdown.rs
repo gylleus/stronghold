@@ -109,6 +109,16 @@ pub(super) fn looks_like_node(s: &str) -> bool {
 
 /// Pushes `text` as plain (or bold) spans, cutting out node ids and web urls.
 pub(super) fn push_plain(spans: &mut Vec<Span>, text: &str, names: Names, bold: bool) {
+    push_plain_with_labels(spans, text, names, bold, &[]);
+}
+
+fn push_plain_with_labels(
+    spans: &mut Vec<Span>,
+    text: &str,
+    names: Names,
+    bold: bool,
+    labels: &[(String, NodeId)],
+) {
     let wrap = |s: &str| {
         if bold {
             Span::Bold(s.to_owned())
@@ -157,11 +167,37 @@ pub(super) fn push_plain(spans: &mut Vec<Span>, text: &str, names: Names, bold: 
                 continue;
             }
         }
+        if let Some((label, id)) = labels.iter().find(|(label, _)| {
+            text[i..].starts_with(label)
+                && text[..i]
+                    .chars()
+                    .next_back()
+                    .is_none_or(|c| !is_word_char(c))
+                && text[i + label.len()..]
+                    .chars()
+                    .next()
+                    .is_none_or(|c| !is_word_char(c))
+        }) {
+            if start < i {
+                spans.push(wrap(&text[start..i]));
+            }
+            spans.push(Span::Node {
+                id: id.clone(),
+                name: label.clone(),
+            });
+            i += label.len();
+            start = i;
+            continue;
+        }
         i += text[i..].chars().next().map_or(1, char::len_utf8);
     }
     if start < text.len() {
         spans.push(wrap(&text[start..]));
     }
+}
+
+fn is_word_char(c: char) -> bool {
+    c.is_alphanumeric() || c == '_'
 }
 
 fn is_id_char(c: char) -> bool {
@@ -239,19 +275,24 @@ fn document(text: &str) -> Vec<Element<'_>> {
 
 #[cfg(test)]
 pub fn parse_blocks(text: &str) -> Vec<Block> {
-    blocks(&document(text), &|_| None)
+    blocks(&document(text), &|_| None, &[])
 }
 
-fn blocks(nodes: &[Element<'_>], names: Names) -> Vec<Block> {
+fn blocks(nodes: &[Element<'_>], names: Names, labels: &[(String, NodeId)]) -> Vec<Block> {
     let mut out = Vec::new();
     let mut inline = Vec::new();
     for node in nodes {
         let block = match &node.event {
-            Event::Start(Tag::Paragraph) => Some(Block::Paragraph(inlines(&node.children, names))),
-            Event::Start(Tag::Heading { level, .. }) => {
-                Some(Block::Heading(*level as u8, inlines(&node.children, names)))
+            Event::Start(Tag::Paragraph) => {
+                Some(Block::Paragraph(inlines(&node.children, names, labels)))
             }
-            Event::Start(Tag::BlockQuote(_)) => Some(Block::Quote(blocks(&node.children, names))),
+            Event::Start(Tag::Heading { level, .. }) => Some(Block::Heading(
+                *level as u8,
+                inlines(&node.children, names, labels),
+            )),
+            Event::Start(Tag::BlockQuote(_)) => {
+                Some(Block::Quote(blocks(&node.children, names, labels)))
+            }
             Event::Start(Tag::List(start)) => Some(Block::List(
                 node.children
                     .iter()
@@ -261,7 +302,7 @@ fn blocks(nodes: &[Element<'_>], names: Names) -> Vec<Block> {
                             || BULLET.into(),
                             |n| format!("{}.", n.saturating_add(i as u64)),
                         );
-                        (marker, blocks(&item.children, names))
+                        (marker, blocks(&item.children, names, labels))
                     })
                     .collect(),
             )),
@@ -284,7 +325,7 @@ fn blocks(nodes: &[Element<'_>], names: Names) -> Vec<Block> {
                     .map(|row| {
                         row.children
                             .iter()
-                            .map(|cell| inlines(&cell.children, names))
+                            .map(|cell| inlines(&cell.children, names, labels))
                             .collect()
                     })
                     .collect(),
@@ -294,7 +335,7 @@ fn blocks(nodes: &[Element<'_>], names: Names) -> Vec<Block> {
         };
         if let Some(block) = block {
             if !inline.is_empty() {
-                out.push(Block::Paragraph(inlines(&inline, names)));
+                out.push(Block::Paragraph(inlines(&inline, names, labels)));
                 inline.clear();
             }
             out.push(block);
@@ -303,7 +344,7 @@ fn blocks(nodes: &[Element<'_>], names: Names) -> Vec<Block> {
         }
     }
     if !inline.is_empty() {
-        out.push(Block::Paragraph(inlines(&inline, names)));
+        out.push(Block::Paragraph(inlines(&inline, names, labels)));
     }
     out
 }
@@ -324,10 +365,14 @@ fn literal(nodes: &[Element<'_>]) -> String {
 
 #[cfg(test)]
 pub fn parse_spans(text: &str, names: Names) -> Vec<Span> {
-    inlines(&document(text), names)
+    inlines(&document(text), names, &[])
 }
 
-fn inlines<'a>(nodes: &[impl AsRef<Element<'a>>], names: Names) -> Vec<Span> {
+fn inlines<'a>(
+    nodes: &[impl AsRef<Element<'a>>],
+    names: Names,
+    labels: &[(String, NodeId)],
+) -> Vec<Span> {
     let mut spans = Vec::new();
     let mut text_run = String::new();
     for node in nodes {
@@ -336,7 +381,7 @@ fn inlines<'a>(nodes: &[impl AsRef<Element<'a>>], names: Names) -> Vec<Span> {
             text_run.push_str(text);
             continue;
         }
-        push_plain(&mut spans, &text_run, names, false);
+        push_plain_with_labels(&mut spans, &text_run, names, false, labels);
         text_run.clear();
         match &node.event {
             Event::Html(text) | Event::InlineHtml(text) => {
@@ -357,7 +402,7 @@ fn inlines<'a>(nodes: &[impl AsRef<Element<'a>>], names: Names) -> Vec<Span> {
                 let italic = matches!(node.event, Event::Start(Tag::Emphasis));
                 let strike = matches!(node.event, Event::Start(Tag::Strikethrough));
                 spans.extend(
-                    inlines(&node.children, names)
+                    inlines(&node.children, names, labels)
                         .into_iter()
                         .map(|span| match span {
                             Span::Plain(text) if bold => Span::Bold(text),
@@ -391,9 +436,17 @@ fn inlines<'a>(nodes: &[impl AsRef<Element<'a>>], names: Names) -> Vec<Span> {
                 }
             }
             Event::Start(Tag::Link { dest_url, .. })
+                if looks_like_node(dest_url) && names(&NodeId(dest_url.to_string())).is_some() =>
+            {
+                spans.push(Span::Node {
+                    id: NodeId(dest_url.to_string()),
+                    name: literal(&node.children),
+                });
+            }
+            Event::Start(Tag::Link { dest_url, .. })
                 if crate::links::resolve(dest_url, None).is_some() =>
             {
-                for span in inlines(&node.children, &|_| None) {
+                for span in inlines(&node.children, &|_| None, &[]) {
                     spans.push(link_span(span, dest_url));
                 }
             }
@@ -409,10 +462,10 @@ fn inlines<'a>(nodes: &[impl AsRef<Element<'a>>], names: Names) -> Vec<Span> {
             Event::TaskListMarker(done) => {
                 spans.push(Span::Plain(if *done { "☑ " } else { "☐ " }.into()))
             }
-            _ => spans.extend(inlines(&node.children, names)),
+            _ => spans.extend(inlines(&node.children, names, labels)),
         }
     }
-    push_plain(&mut spans, &text_run, names, false);
+    push_plain_with_labels(&mut spans, &text_run, names, false, labels);
     // The parser may split literal markers/entities across events; keep adjacent text as
     // one widget so words, URLs and node ids still wrap and link as a unit.
     let mut merged = Vec::new();
@@ -478,7 +531,7 @@ pub struct PreparedMarkdown(Vec<Block>);
 
 impl PreparedMarkdown {
     pub fn new(text: &str, base: &std::path::Path) -> Self {
-        let mut content = blocks(&document(text), &|_| None);
+        let mut content = blocks(&document(text), &|_| None, &[]);
         resolve_block_links(&mut content, base);
         Self(content)
     }
@@ -516,8 +569,19 @@ pub fn markdown_with_names(
     names: Names,
     base: Option<&std::path::Path>,
 ) -> Option<NodeId> {
+    markdown_with_labels(ui, text, names, base, &[])
+}
+
+/// King replies also recognize unique live dwarf labels in ordinary prose.
+pub(super) fn markdown_with_labels(
+    ui: &mut Ui,
+    text: &str,
+    names: Names,
+    base: Option<&std::path::Path>,
+    labels: &[(String, NodeId)],
+) -> Option<NodeId> {
     let mut clicked = None;
-    let mut blocks = blocks(&document(text), names);
+    let mut blocks = blocks(&document(text), names, labels);
     if let Some(base) = base {
         resolve_block_links(&mut blocks, base);
     }
@@ -956,6 +1020,145 @@ pub(super) fn link_ui(ui: &mut Ui, text: RichText, url: &str) -> Response {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn labels() -> Vec<(String, NodeId)> {
+        vec![
+            ("Sigurd Keyreader".into(), NodeId::terminal("sigurd")),
+            ("Sigurd".into(), NodeId::terminal("short")),
+            ("Tóva Flint".into(), NodeId::terminal("tova")),
+        ]
+    }
+
+    fn mention(label: &str, handle: &str) -> Span {
+        Span::Node {
+            id: NodeId::terminal(handle),
+            name: label.into(),
+        }
+    }
+
+    #[test]
+    fn markdown_node_links_keep_the_caption_and_require_a_known_node() {
+        for destination in ["term:term_sigurd", "dispatch:d1", "sub:s1:a2"] {
+            let id = NodeId(destination.into());
+            assert_eq!(
+                parse_spans(&format!("[Read **Sigurd**]({destination})"), &|n| {
+                    (n == &id).then(|| "Other label".into())
+                }),
+                vec![Span::Node {
+                    id: id.clone(),
+                    name: "Read Sigurd".into()
+                }]
+            );
+            let text = format!("[Sigurd Keyreader]({destination})");
+            assert_eq!(
+                inlines(&document(&text), &|_| None, &labels()),
+                vec![Span::Plain(text)]
+            );
+        }
+        for destination in [
+            "javascript:alert(1)",
+            "data:text/plain,hello",
+            "unknown:agent",
+        ] {
+            let text = format!("[Sigurd Keyreader]({destination})");
+            assert_eq!(
+                inlines(&document(&text), &|_| Some("known".into()), &labels()),
+                vec![Span::Plain(text)]
+            );
+        }
+    }
+
+    #[test]
+    fn exact_label_mentions_use_word_boundaries_and_prefer_the_longest_name() {
+        assert_eq!(
+            inlines(
+                &document("Sigurd Keyreader, Sigurd; (Tóva Flint)."),
+                &|_| None,
+                &labels()
+            ),
+            vec![
+                mention("Sigurd Keyreader", "sigurd"),
+                Span::Plain(", ".into()),
+                mention("Sigurd", "short"),
+                Span::Plain("; (".into()),
+                mention("Tóva Flint", "tova"),
+                Span::Plain(").".into()),
+            ]
+        );
+        // Use just the full name so a separate, valid shorter name cannot match.
+        for text in [
+            "sigurd Keyreader",
+            "XSigurd Keyreader",
+            "Sigurd Keyreaders",
+            "_Sigurd Keyreader",
+            "Sigurd Keyreader_",
+            "éSigurd Keyreader",
+            "Sigurd Keyreaderö",
+        ] {
+            assert_eq!(
+                inlines(&document(text), &|_| None, &labels()[..1]),
+                vec![Span::Plain(text.into())]
+            );
+        }
+    }
+
+    #[test]
+    fn labels_skip_code_and_existing_links_but_work_inside_emphasis() {
+        let spans = inlines(
+            &document(
+                "`Sigurd Keyreader` [Sigurd Keyreader](https://example.com) **Sigurd Keyreader**",
+            ),
+            &|_| None,
+            &labels(),
+        );
+        assert_eq!(spans[0], Span::Code("Sigurd Keyreader".into()));
+        assert!(
+            matches!(&spans[2], Span::Link { text, url, .. } if text == "Sigurd Keyreader" && url == "https://example.com")
+        );
+        assert!(
+            matches!(&spans[4], Span::Styled { span, bold: true, .. } if **span == mention("Sigurd Keyreader", "sigurd"))
+        );
+        let blocks = blocks(
+            &document(
+                "```text\nSigurd Keyreader\n```\n\n> - Sigurd Keyreader\n\n| Dwarf |\n| --- |\n| Sigurd Keyreader |",
+            ),
+            &|_| None,
+            &labels(),
+        );
+        assert!(matches!(&blocks[0], Block::Code { text, .. } if text == "Sigurd Keyreader"));
+        let Block::Quote(quote) = &blocks[1] else {
+            panic!("{blocks:?}")
+        };
+        let Block::List(items) = &quote[0] else {
+            panic!("{quote:?}")
+        };
+        assert_eq!(
+            items[0].1[0],
+            Block::Paragraph(vec![mention("Sigurd Keyreader", "sigurd")])
+        );
+        let Block::Table(_, rows) = &blocks[2] else {
+            panic!("{blocks:?}")
+        };
+        assert_eq!(rows[1][0], vec![mention("Sigurd Keyreader", "sigurd")]);
+    }
+
+    #[test]
+    fn clicking_markdown_node_links_and_mentions_selects_the_node() {
+        for text in ["[Sigurd Keyreader](term:sigurd)", "Sigurd Keyreader"] {
+            let clicked = crate::ui::test_util::click_label("Sigurd Keyreader", |ui| {
+                let selected = markdown_with_labels(
+                    ui,
+                    text,
+                    &|id| (id == &NodeId::terminal("sigurd")).then(|| "Sigurd Keyreader".into()),
+                    None,
+                    &labels(),
+                );
+                assert!(ui.ctx().output(|o| o.commands.is_empty()));
+                selected
+            });
+            assert_eq!(clicked, Some(NodeId::terminal("sigurd")));
+        }
+    }
 
     #[test]
     fn local_markdown_destinations_are_links() {

@@ -120,6 +120,8 @@ pub struct ChatView<'a> {
     /// The name of a node id in the current snapshot, see [`node_names`]. Only nodes become
     /// links.
     pub node_name: &'a dyn Fn(&NodeId) -> Option<String>,
+    /// Unique live dwarf labels, longest first, from [`node_labels`].
+    pub node_labels: &'a [(String, NodeId)],
     /// The King's tool calls run without asking.
     pub auto_mode: bool,
     /// The King's replies are spoken aloud.
@@ -137,6 +139,54 @@ pub fn node_names(snapshot: Option<&ClanSnapshot>) -> impl Fn(&NodeId) -> Option
             label.to_owned()
         })
     }
+}
+
+/// Reverse lookup for exact prose mentions. Dead/parked nodes and generic labels do not
+/// identify a live dwarf; duplicate labels must never select an arbitrary node.
+pub fn node_labels(snapshot: Option<&ClanSnapshot>) -> Vec<(String, NodeId)> {
+    let mut labels = std::collections::HashMap::<String, Option<NodeId>>::new();
+    for node in snapshot.into_iter().flat_map(|s| &s.nodes) {
+        let label = node.label.trim();
+        let generic = label.to_ascii_lowercase();
+        if !node.live
+            || node.is_parked()
+            || node.released_at_ms.is_some()
+            || node.kind == crate::model::NodeKind::King
+            || label.chars().count() < 4
+            || matches!(
+                generic.as_str(),
+                "envoy"
+                    | "lorekeeper"
+                    | "inspector"
+                    | "codex"
+                    | "claude"
+                    | "codex ready"
+                    | "claude ready"
+                    | "worker"
+                    | "coordinator"
+                    | "attendant"
+                    | "terminal"
+                    | "dwarf"
+                    | "agent"
+            )
+        {
+            continue;
+        }
+        labels
+            .entry(label.to_owned())
+            .and_modify(|id| {
+                if id.as_ref() != Some(&node.id) {
+                    *id = None;
+                }
+            })
+            .or_insert_with(|| Some(node.id.clone()));
+    }
+    let mut labels: Vec<_> = labels
+        .into_iter()
+        .filter_map(|(name, id)| id.map(|id| (name, id)))
+        .collect();
+    labels.sort_by(|(a, _), (b, _)| b.len().cmp(&a.len()).then_with(|| a.cmp(b)));
+    labels
 }
 
 /// Footer note while auto mode is on.
@@ -169,6 +219,7 @@ pub fn chat_ui(ui: &mut Ui, state: &mut ChatPanelState, view: ChatView<'_>) -> V
         let thinking = view.transcript.running && !streaming_text(view.transcript);
         let cx = Cx {
             names: view.node_name,
+            labels: view.node_labels,
             base: None,
             voice: Voice {
                 name: "King",
@@ -241,6 +292,7 @@ fn initials(name: &str) -> String {
 /// What a conversation needs besides its transcript.
 struct Cx<'a> {
     names: &'a dyn Fn(&NodeId) -> Option<String>,
+    labels: &'a [(String, NodeId)],
     /// Relative links resolve against this (the agent's worktree).
     base: Option<&'a Path>,
     voice: Voice<'a>,
@@ -482,6 +534,7 @@ pub fn transcript_conversation_with_names(
     }
     let cx = Cx {
         names,
+        labels: &[],
         base,
         voice: Voice::agent(view.speaker.as_deref()),
     };
@@ -616,17 +669,20 @@ fn item_ui(
         ),
         ChatItem::Assistant { text, .. } => {
             let split = split_say(text);
+            let mut selected = None;
             if let Some(say) = split.say.as_deref().filter(|s| !s.is_empty()) {
-                say_line(ui, say);
+                selected = say_line(ui, say, cx);
                 if !split.rest.trim().is_empty() {
                     ui.add_space(space::XS);
                 }
             }
             if split.say.is_none() || !split.rest.trim().is_empty() {
-                let selected = markdown::markdown_with_names(ui, &split.rest, cx.names, cx.base);
+                selected =
+                    markdown::markdown_with_labels(ui, &split.rest, cx.names, cx.base, cx.labels)
+                        .or(selected);
                 shell_suggestions::show(ui, &split.rest, actions);
-                return selected;
             }
+            return selected;
         }
         // Other tool calls are grouped in their own rows.
         ChatItem::Tool(call) => {
@@ -708,11 +764,12 @@ fn inbox_card(
 }
 
 /// The reply's spoken line (`<say>…</say>`): a tinted summary above the rest.
-fn say_line(ui: &mut Ui, say: &str) {
-    let t = tokens::of(ui);
+fn say_line(ui: &mut Ui, say: &str, cx: &Cx<'_>) -> Option<NodeId> {
+    let mut selected = None;
     kit::callout(ui, Tone::Accent, icons::SPEAKER_HIGH, |ui| {
-        kit::text(ui, say, ty::BODY.weight(Weight::Medium), t.p.text);
+        selected = markdown::markdown_with_labels(ui, say, cx.names, cx.base, cx.labels);
     });
+    selected
 }
 
 /// Whether the body font draws the character `c` rather than the replacement glyph.
@@ -989,6 +1046,7 @@ mod tests {
             crate::ui::test_util::click_label(label, |ui| {
                 let cx = Cx {
                     names: &|_| None,
+                    labels: &[],
                     base: None,
                     voice: Voice::agent(None),
                 };
@@ -1135,6 +1193,7 @@ mod tests {
                         ChatView {
                             transcript: &transcript,
                             state: &session,
+                            node_labels: &[],
                             node_name: &|id| {
                                 (id.as_str() == "term:term_1").then(|| "Dvalin".into())
                             },
@@ -1166,6 +1225,7 @@ mod tests {
                     ChatView {
                         transcript: &transcript,
                         state: &SessionState::Ready,
+                        node_labels: &[],
                         node_name: &any_name,
                         auto_mode: false,
                         speak_replies: false,
@@ -1203,6 +1263,7 @@ mod tests {
                     ChatView {
                         transcript: &transcript,
                         state: &SessionState::Ready,
+                        node_labels: &[],
                         node_name: &any_name,
                         auto_mode: false,
                         speak_replies: false,
@@ -1355,6 +1416,7 @@ mod tests {
                     ChatView {
                         transcript,
                         state: &SessionState::Ready,
+                        node_labels: &[],
                         node_name: &any_name,
                         auto_mode,
                         speak_replies: false,
@@ -1682,6 +1744,7 @@ mod tests {
                         ChatView {
                             transcript: &t,
                             state: &SessionState::Ready,
+                            node_labels: &[],
                             node_name: &any_name,
                             auto_mode: false,
                             speak_replies: false,
@@ -1751,6 +1814,103 @@ mod tests {
     }
 
     #[test]
+    fn reverse_names_exclude_ambiguous_short_generic_and_non_live_labels() {
+        let mut snapshot = ClanSnapshot::default();
+        snapshot.add_king();
+        let template = snapshot.nodes[0].clone();
+        for (i, label) in [
+            "Sigurd",
+            "Sigurd Keyreader",
+            "Duplicate Name",
+            "Duplicate Name",
+            "Axe",
+            "Envoy",
+            "Codex ready",
+            "",
+            "Gone Dwarf",
+            "Parked Dwarf",
+            "Released Dwarf",
+            "Tóva Flint",
+        ]
+        .iter()
+        .enumerate()
+        {
+            let mut node = template.clone();
+            node.kind = crate::model::NodeKind::Terminal;
+            node.id = NodeId::terminal(&i.to_string());
+            node.label = (*label).into();
+            node.live = *label != "Gone Dwarf";
+            node.parked_at_ms = (*label == "Parked Dwarf").then_some(1);
+            node.released_at_ms = (*label == "Released Dwarf").then_some(1);
+            snapshot.nodes.push(node);
+        }
+        assert_eq!(
+            node_labels(Some(&snapshot))
+                .iter()
+                .map(|(name, _)| name.as_str())
+                .collect::<Vec<_>>(),
+            vec!["Sigurd Keyreader", "Tóva Flint", "Sigurd"]
+        );
+        assert!(node_labels(None).is_empty());
+    }
+
+    #[test]
+    fn only_assistant_prose_auto_links_dwarf_labels() {
+        let labels = vec![("Sigurd Keyreader".into(), NodeId::terminal("sigurd"))];
+        for assistant in [false, true] {
+            let item = if assistant {
+                ChatItem::Assistant {
+                    text: "Sigurd Keyreader".into(),
+                    streaming: false,
+                }
+            } else {
+                ChatItem::User("Sigurd Keyreader".into())
+            };
+            let selected = crate::ui::test_util::click_label("Sigurd Keyreader", |ui| {
+                item_ui(
+                    ui,
+                    &item,
+                    None,
+                    &Cx {
+                        names: &any_name,
+                        labels: &labels,
+                        base: None,
+                        voice: Voice::agent(Some("King")),
+                    },
+                    &mut vec![],
+                )
+            });
+            assert_eq!(selected, assistant.then(|| NodeId::terminal("sigurd")));
+        }
+    }
+
+    #[test]
+    fn spoken_summary_mentions_select_the_node_with_or_without_a_body() {
+        let labels = vec![("Sigurd Keyreader".into(), NodeId::terminal("sigurd"))];
+        for body in ["", "\n\nThe work is ready."] {
+            let item = ChatItem::Assistant {
+                text: format!("<say>Sigurd Keyreader</say>{body}"),
+                streaming: false,
+            };
+            let selected = crate::ui::test_util::click_label("Sigurd Keyreader", |ui| {
+                item_ui(
+                    ui,
+                    &item,
+                    None,
+                    &Cx {
+                        names: &any_name,
+                        labels: &labels,
+                        base: None,
+                        voice: Voice::agent(Some("King")),
+                    },
+                    &mut vec![],
+                )
+            });
+            assert_eq!(selected, Some(NodeId::terminal("sigurd")));
+        }
+    }
+
+    #[test]
     fn node_names_use_the_label_and_fall_back_to_the_handle() {
         let mut snapshot = crate::model::ClanSnapshot::default();
         snapshot.add_king();
@@ -1805,6 +1965,7 @@ mod tests {
                         ChatView {
                             transcript: &transcript,
                             state: &SessionState::Ready,
+                            node_labels: &[],
                             node_name: &any_name,
                             auto_mode: false,
                             speak_replies: false,
@@ -1890,6 +2051,7 @@ mod tests {
                     ChatView {
                         transcript: &transcript,
                         state: &SessionState::Ready,
+                        node_labels: &[],
                         node_name: &any_name,
                         auto_mode: false,
                         speak_replies: false,

@@ -8,7 +8,7 @@ use crate::chat::{ChatConfig, ChatSession, STATUS_REPORT_PROMPT};
 use crate::model::{ClanSnapshot, NodeId};
 use crate::traffic::{AgentMessage, MessageKind, Traffic};
 use crate::ui::chat::{
-    ChatAction, ChatPanelState, ChatView, chat_ui, king_menu, king_strip, node_names,
+    ChatAction, ChatPanelState, ChatView, chat_ui, king_menu, king_strip, node_labels, node_names,
 };
 
 /// The user writing (or speaking) to the King in the chat.
@@ -55,9 +55,11 @@ impl AppChat {
         traffic: &Traffic,
     ) -> Option<NodeId> {
         let node_name = node_names(snapshot);
+        let node_labels = node_labels(snapshot);
         let view = ChatView {
             transcript: &self.session.transcript,
             state: &self.session.state,
+            node_labels: &node_labels,
             node_name: &node_name,
             auto_mode: self.session.auto_mode(),
             speak_replies: self.speak_replies,

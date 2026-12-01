@@ -76,6 +76,7 @@ impl eframe::App for Demo {
                 ChatView {
                     transcript: &self.transcript,
                     state: &SessionState::Ready,
+                    node_labels: &[],
                     node_name: &|id: &NodeId| (id.as_str() == "term:term_1").then(|| id.0.clone()),
                     auto_mode: self.auto_mode,
                     speak_replies: false,
