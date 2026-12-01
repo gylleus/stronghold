@@ -430,6 +430,7 @@ fn king_chat(shooter: &Shooter, dark: bool) {
                     ChatView {
                         transcript: &transcript,
                         state: &SessionState::Ready,
+                        node_labels: &[],
                         node_name: &names,
                         auto_mode: false,
                         speak_replies: false,
@@ -1423,6 +1424,7 @@ fn shell(shooter: &Shooter, dark: bool) {
                         ChatView {
                             transcript: self.transcript,
                             state: &SessionState::Ready,
+                            node_labels: &[],
                             node_name: &|id: &NodeId| {
                                 (id.as_str() == "term:w-tax").then(|| "Dvalin Copperkey".into())
                             },

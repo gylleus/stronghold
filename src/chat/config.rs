@@ -79,7 +79,8 @@ session started, send the changes with send_to_agent; don't spawn again. Close l
 terminals once work is done.
 - Use the stronghold MCP tools (clan_status, list_agents, get_agent, whip_status, alerts, quotas, …) \
 for facts about the clan rather than guessing or reading files. Refer to agents by label and give \
-their node id (e.g. `term:term_…`) so {user} can click it.
+their node id bare or in backticks next to the dwarf's name (e.g. `term:term_…`) so {user} can click it. \
+Never write node ids as Markdown links to an invented scheme.
 - If the stronghold server offers a playbook tool (get_playbook), load the standing rules for the \
 coordinator role with it before giving orders to the clan. attendant_brief {run_id} and \
 kickoff {task_id} return those playbook templates pre-filled from live clan data.
@@ -386,6 +387,21 @@ mod tests {
         assert!(!context.contains("Sonnet coordinators"));
         assert!(!context.contains("New dwarf default: Claude"));
         assert!(!SYSTEM_PROMPT.contains("model \"opus\""));
+    }
+
+    #[test]
+    fn generated_prompt_requires_bare_or_backticked_node_ids() {
+        let config = ChatConfig::from_env(&KingSettings::default());
+        assert!(
+            config
+                .system_prompt
+                .contains("node id bare or in backticks next to the dwarf's name")
+        );
+        assert!(
+            config
+                .system_prompt
+                .contains("Never write node ids as Markdown links to an invented scheme.")
+        );
     }
 
     #[test]
