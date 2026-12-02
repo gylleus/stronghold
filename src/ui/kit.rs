@@ -957,6 +957,7 @@ pub struct Input<'a> {
     bare: bool,
     body: bool,
     char_limit: usize,
+    suggestion: bool,
 }
 
 /// A single-line text input, [`height::LG`] tall.
@@ -976,6 +977,7 @@ pub fn field<'a>(text: &'a mut String, placeholder: &'a str) -> Input<'a> {
         bare: false,
         body: false,
         char_limit: usize::MAX,
+        suggestion: false,
     }
 }
 
@@ -1058,6 +1060,18 @@ impl<'a> Input<'a> {
         self
     }
 
+    /// Offers `text` as ghost text with a Tab chip instead of the placeholder, while empty. The
+    /// caller takes the Tab press ([`take_accept_tab`]) before showing the input; until then Tab
+    /// doesn't move the focus.
+    pub fn suggestion(mut self, text: Option<&'a str>) -> Self {
+        if let Some(text) = text.filter(|_| self.text.is_empty()) {
+            self.placeholder = text;
+            self.kbd = Some("Tab");
+            self.suggestion = true;
+        }
+        self
+    }
+
     /// Returns the text edit's response (`changed`, `has_focus`, `lost_focus`), its rect the
     /// whole frame.
     pub fn show(self, ui: &mut Ui) -> Response {
@@ -1121,6 +1135,7 @@ impl<'a> Input<'a> {
             .hint_text(egui::RichText::new(self.placeholder).font(font))
             .password(self.password)
             .char_limit(self.char_limit)
+            .lock_focus(self.suggestion)
             // A disabled Ui doesn't stop a focused edit from taking keystrokes.
             .interactive(ui.is_enabled())
             .desired_width(width);
@@ -1176,6 +1191,23 @@ impl egui::Widget for Input<'_> {
     fn ui(self, ui: &mut Ui) -> Response {
         self.show(ui)
     }
+}
+
+/// Removes plain Tab presses (no modifiers) from `events`, returning whether there was one.
+pub fn take_accept_tab(events: &mut Vec<egui::Event>) -> bool {
+    let before = events.len();
+    events.retain(|event| {
+        !matches!(
+            event,
+            egui::Event::Key {
+                key: egui::Key::Tab,
+                pressed: true,
+                modifiers,
+                ..
+            } if !modifiers.any()
+        )
+    });
+    events.len() != before
 }
 
 /// Text inset inside a field's frame.

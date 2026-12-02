@@ -1073,6 +1073,11 @@ fn settings(shooter: &Shooter, dark: bool) {
                 voice_model: ModelStatus::Missing,
                 hotkey_error: None,
             },
+            replies: ui::settings::ReplyStatus {
+                models: vec!["Qwen3-4B-Instruct-2507-Q4_K_M.gguf".into()],
+                model: ModelStatus::Missing,
+                to_download: 2_514_170_721,
+            },
             notify: ui::settings::NotifyStatus {
                 native: true,
                 last_failure: None,

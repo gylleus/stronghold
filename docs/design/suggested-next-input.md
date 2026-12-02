@@ -1,9 +1,9 @@
 # Suggested next input (Tab to accept): investigation
 
 Investigated 2026-12-01 by Grimur Nextstep, Karl's AI agent, on Claude Code 2.1.333 and Codex
-0.162.1. This is research only; nothing is built yet. Follow-up beads, waiting for Karl's
-go-ahead: `myr-nu8d` (slice 1, the King) and `myr-940a` (slice 2, dwarves; it depends on
-`myr-nu8d`).
+0.162.1. Slice 2 (dwarves, bead `myr-940a`) is built, on a local model: see "As built" in §5,
+which replaces what §3 and §4 say about a Haiku generator. Slice 1 (the King, `myr-nu8d`) is
+not built and waits for Karl's go-ahead.
 
 ## The answer
 
@@ -15,10 +15,9 @@ go-ahead: `myr-nu8d` (slice 1, the King) and `myr-940a` (slice 2, dwarves; it de
 - **Dwarves need our own generator.** Their suggestion exists only in their own terminal
   input box. It is never written to the transcript or any file, and Claude Code doesn't
   generate it while the terminal is unfocused. Codex has no prompt-suggestion feature at all.
-- **A small local model can replace Haiku for dwarves (§5).** Qwen3-4B-Instruct (4-bit,
-  2.1 GB) matched Haiku on Karl's real replies, in 0.24 s, offline and free. Models under
-  2B were not good enough. Apple's built-in model needs Apple Intelligence, which is off
-  on this Mac.
+- **A small local model replaces Haiku for dwarves (§5).** Qwen3-4B-Instruct (4-bit) matched
+  Haiku on Karl's predictable replies, in about 0.25 s, offline and free. Models under 2B were
+  not good enough. Apple's built-in model needs Apple Intelligence, which is off on this Mac.
 - **Choice and permission prompts are already covered.** Stronghold's verified prompt cards
   (`src/prompt/`) and decision gates already offer their options as buttons. A suggestion
   matters for plain-text questions and offers at the end of a turn, such as "Should I run
@@ -172,9 +171,11 @@ about one more cache read of his quota per turn.
 Tested 2026-12-02 on this Mac (M5 Pro, 48 GB, macOS 26.3.1).
 
 **How it was tested:**
-- **Cases:** 65 in all. 58 are real: every Claude dwarf turn in the last 4 days whose final
-  paragraph asked a question, paired with what Karl actually typed next (automated messages
-  removed). The other 7 are synthetic, including a prompt injection.
+- **Cases:** 65 in all. 58 are real: Claude dwarf turns from the last 4 days whose final
+  paragraph asked a question, paired with what Karl actually typed next. Automated messages and
+  replies holding pasted text were left out, and 34 of the 58 come from two dwarves. The other 7
+  are synthetic, including a prompt injection.
+- **Scoring:** one agent's reading of each suggestion against Karl's reply, not blind.
 - **Setup:** every model got the same instructions and the last 1,500 characters of the
   agent's message, at temperature 0. The local models ran on MLX, Haiku through `claude -p`.
 - **Ceiling:** only 13 of Karl's 58 replies (22%) were short and predictable ("yes lets
@@ -206,32 +207,34 @@ Tested 2026-12-02 on this Mac (M5 Pro, 48 GB, macOS 26.3.1).
   question.
 - **Cost:** none. Haiku costs under a cent a day, so this isn't a reason.
 
-**What it costs:**
-- **A 2.1–2.5 GB opt-in download.** Download it from settings, like the speech models
-  (`src/voice/models.rs`). That code unpacks `.tar.bz2`; a GGUF is a single file.
-- **About 3 GB of memory while loaded.** Load it when a dwarf becomes NeedsInput and unload
-  it after a few idle minutes; loading takes about 0.5 s.
-- **A runtime.** MLX is Python, so not an option. The choices are:
-  1. **Recommended:** `llama-server` from Homebrew's `llama.cpp`, run as a child process on
-     localhost with an OpenAI-style API. It doesn't affect the build, model swaps are a
-     setting, and it fits how Stronghold already drives `claude` and `codex`. It needs one
-     `brew install llama.cpp`.
-  2. **In-process** through the `llama-cpp-2` crate with Metal. Nothing else to install,
-     but it compiles llama.cpp from C++ with cmake (not installed here) in every fresh
-     worktree's build, which slows every dwarf's gates.
-  3. **Apple Foundation Models** through a small Swift helper: no download, but Karl must
-     turn on Apple Intelligence first, and the quality is unmeasured.
-- **Effort:** about 1–2 days more than the Haiku version of slice 2. That covers the runner,
-  the download setting, load and unload, and a fake-runner test.
+### As built (2026-12-02)
 
-**Verdict:** a local model is viable for dwarves, and Qwen3-4B-Instruct-2507 is the smallest
-that's good enough. Smaller models are worse.
-- Ship slice 2 on Haiku first, behind a runner trait.
-- Add the local backend if Karl wants dwarf text kept on the Mac or quota-free. Running
-  both is fine.
-- The King keeps Claude Code's own suggestions either way. They see the whole conversation,
-  which a local model would have to be sent.
-- llama.cpp's latency wasn't measured; MLX's 0.24 s stands in for it.
+- **Runtime:** llama.cpp's own macOS build of its v1.1.0 release (`b12774`, 17 MB), run as a
+  child process on 127.0.0.1 with a random API key. Not Homebrew's: that would have upgraded
+  `ggml` and `libomp`, which the installed `whisper.cpp` uses.
+- **Model:** `Qwen3-4B-Instruct-2507-Q4_K_M.gguf` (2.5 GB). Both downloads are pinned by
+  checksum, resume, and start only from Settings → General → Suggested replies.
+- **Changing the model:** put any `.gguf` file in `<data dir>/reply-models/` and choose it in
+  that setting, or add an entry to `CATALOG` in `src/suggest/install.rs`. A different runtime
+  implements `Generator` (`src/suggest/server.rs`).
+- **When:** a live dwarf waits on an open question (`Asks::waiting`: a Claude turn that ended on
+  a question, or an `ask_user` call). Codex questions count only through `ask_user`.
+- **What the model sees:** the last 1,500 characters of the message that asked, or the question
+  alone for an `ask_user` call made mid-turn. Karl's own last message is not included.
+- **Accepting:** Tab, in a focused empty draft. Enter there sends nothing. A suggestion is
+  retired once a reply is sent.
+- **Loading:** on the first question, about 0.5 s; the first start after installing took about
+  20 s. Unloaded after 5 idle minutes, and stopped with Stronghold, even after a crash.
+
+**Measured through this server** on the same cases, with the final prompt ("they" for "he"):
+
+- **Quality:** 11 of the 13 predictable replies good, with the same close call and the same miss
+  as before. On the synthetic cases it was worse than the MLX run: "no, don't run it" for
+  deleting a file, and a guess ("add it to kit.rs") after an error, where silence was wanted.
+- **Speed:** 0.25 s median, 0.43 s at most.
+- **Memory:** 0.45 GB of its own, flat over 70 questions, plus the 2.5 GB model file mapped from
+  disk. With llama-server's default prompt cache it grew to 5.0 GB, so the cache is off
+  (`--cache-ram 0`); the answers were identical.
 
 ## Appendix: reproduce
 

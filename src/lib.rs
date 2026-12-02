@@ -52,6 +52,7 @@ pub mod spawn;
 pub mod stale;
 pub mod status_summary;
 mod subprocess;
+pub mod suggest;
 pub mod traffic;
 pub mod ui;
 pub mod update;

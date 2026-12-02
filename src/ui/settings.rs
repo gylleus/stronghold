@@ -34,6 +34,7 @@ use crate::voice::settings::VoiceSettings;
 use crate::whip::{Settings, WhipSettings, WhipStatus};
 
 pub use general::GeneralInfo;
+pub use general::ReplyStatus;
 pub use king::KingStatus;
 pub use notifications::NotifyStatus;
 pub use voice::{ModelStatus, VoiceModel, VoiceStatus};
@@ -141,7 +142,9 @@ impl Section {
             }
             Section::Art => "How the hold's pixel art is drawn.",
             Section::Worktrees => "Scheduled cleanup of merged worktrees.",
-            Section::General => "Interface colours, your name, spawning, paths and the build.",
+            Section::General => {
+                "Interface colours, your name, spawning, suggested replies, paths and the build."
+            }
         }
     }
 }
@@ -155,6 +158,8 @@ pub struct PaneContext<'a> {
     pub general: &'a GeneralInfo,
     /// Voices and speech model states for the Voice section.
     pub voice: VoiceStatus<'a>,
+    /// The reply model's state for the General section.
+    pub replies: ReplyStatus,
     /// Delivery state and sound names for the Notifications section.
     pub notify: NotifyStatus<'a>,
     pub cleanup: worktrees::Status<'a>,
@@ -181,6 +186,8 @@ pub struct PaneOutput {
     pub test_voice: Option<VoiceSettings>,
     /// A speech model's download button.
     pub download: Option<VoiceModel>,
+    /// The reply model's download button.
+    pub download_replies: bool,
     /// "Whip all stalled now" was clicked.
     pub whip_stalled: bool,
     /// Saved notification settings.
@@ -327,6 +334,10 @@ impl SettingsPane {
 
     pub fn voice(&self) -> &VoiceSettings {
         &self.applied.voice
+    }
+
+    pub fn suggest(&self) -> &crate::suggest::Settings {
+        &self.applied.suggest
     }
 
     pub fn bindings(&self) -> &crate::ui::keys::bindings::Bindings {
@@ -760,7 +771,7 @@ impl SettingsPane {
             }
             Section::Keyboard => keyboard::section(self, ui),
             Section::Worktrees => worktrees::section(self, ui, &cx.cleanup, out),
-            Section::General => general::section(self, ui, cx.general),
+            Section::General => general::section(self, ui, cx.general, &cx.replies, out),
         }
     }
 

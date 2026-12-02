@@ -142,22 +142,14 @@ pub fn voice_section(
     form::group(ui, "Speech models");
     form::card(ui, "voice_models", |ui| {
         form::row(ui, "Speech recognition (Parakeet)", None, |ui| {
-            model_row(
-                ui,
-                &status.speech_model,
-                &speech_download_label(),
-                VoiceModel::Speech,
-                out,
-            )
+            if model_row(ui, &status.speech_model, &speech_download_label()) {
+                out.download = Some(VoiceModel::Speech);
+            }
         });
         form::row(ui, "King's voice (Kokoro)", None, |ui| {
-            model_row(
-                ui,
-                &status.voice_model,
-                &voice_download_label(),
-                VoiceModel::Voice,
-                out,
-            )
+            if model_row(ui, &status.voice_model, &voice_download_label()) {
+                out.download = Some(VoiceModel::Voice);
+            }
         });
     });
     for (model, state) in [
@@ -216,13 +208,9 @@ fn voice_picker(ui: &mut egui::Ui, name: &mut String, voices: &[Voice]) {
     kit::select_groups(ui, "voice_voice", 260.0, name, &groups, "");
 }
 
-fn model_row(
-    ui: &mut egui::Ui,
-    status: &ModelStatus,
-    download_label: &str,
-    model: VoiceModel,
-    out: &mut PaneOutput,
-) {
+/// A model's state; returns whether its download was asked for.
+pub(super) fn model_row(ui: &mut egui::Ui, status: &ModelStatus, download_label: &str) -> bool {
+    let mut download = false;
     ui.spacing_mut().item_spacing.x = space::SM;
     match status {
         ModelStatus::Installed(detail) => {
@@ -231,9 +219,7 @@ fn model_row(
         }
         ModelStatus::Missing => {
             form::value(ui, "Not downloaded");
-            if form::action(download_label).show(ui).clicked() {
-                out.download = Some(model);
-            }
+            download = form::action(download_label).show(ui).clicked();
         }
         ModelStatus::Downloading(progress) => {
             ui.spinner();
@@ -256,9 +242,8 @@ fn model_row(
         }
         ModelStatus::Failed(err) => {
             kit::pill(ui, Tone::Danger, true, "Failed").on_hover_text(err);
-            if form::action("Retry").show(ui).clicked() {
-                out.download = Some(model);
-            }
+            download = form::action("Retry").show(ui).clicked();
         }
     }
+    download
 }
