@@ -10,12 +10,11 @@ protocol: lifecycle, reporting, hard rules, complexity and measurement disciplin
 below is only what is specific to this track.
 
 The coordinator assigns each new dwarf a character name as its `spawn_session` `label`.
-Choose either a dwarf-flavoured first name and surname, often tied to the task
-(**Bram Namewright**, **Tova Cinderhall**, **Orrin Stoneledger**), or a fitting title and
-task-inspired name (**Sir Flint**, **Captain Flake**; Master and Mr. also fit).
-The sprites have beards or stubble and no gender variant; do not assign Lady or Mrs. to
-new dwarves. Mix full and titled names, vary first-name sounds, and do not repeat
-surname/epithet endings among live dwarves (especially -wise, -keep and -well).
+Choose a dwarf-flavoured first name and last name, often tied to the task
+(**Bram Namewright**, **Tova Cinderhall**, **Orrin Stoneledger**).
+Do not use titles or honorifics (Sir, Captain, Master, Mr., Lady, Mrs. and the like) for
+new dwarves. Vary first-name sounds, and do not repeat surname endings among live
+dwarves (especially -wise, -keep and -well).
 Use 2-3 words, ideally under 20 characters. Check `list_agents` across the
 clan and sibling subagents for uniqueness and variety among live dwarves. Use that name below
 and when signing messages, e.g. `— Bram Namewright, {user}'s AI agent`. Route Slack/#agent-comms messages
