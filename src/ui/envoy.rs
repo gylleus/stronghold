@@ -21,6 +21,10 @@ use timestamps::{header, request_times, slack_ms};
 
 pub const DRY_RUN_BANNER: &str = "Dry run: approvals are recorded; nothing is sent or written";
 
+// Match the 30-day automatic-send history window in envoy::auto_reply. Display only:
+// retained messages still supply thread context, deduplication and the Envoy inbox API.
+const MESSAGE_HISTORY_MS: i64 = 30 * 86_400_000;
+
 #[derive(Debug, PartialEq, Eq)]
 pub enum DraftAction {
     TurnOffAutoReply,
@@ -114,6 +118,14 @@ struct View<'a> {
 }
 
 impl View<'_> {
+    fn events(&self) -> impl DoubleEndedIterator<Item = &InboundEvent> {
+        let ids: HashSet<_> = self.items.events.iter().map(String::as_str).collect();
+        self.inbox
+            .events()
+            .iter()
+            .filter(move |event| ids.contains(event.id().as_str()))
+    }
+
     fn drafts(&self) -> impl DoubleEndedIterator<Item = &Draft> {
         self.drafts
             .iter()
@@ -265,8 +277,12 @@ impl DraftsPanel {
         }
     }
 
-    /// Every request, draft and open event, sorted into its tab.
+    /// Requests, drafts and visible open events, sorted into their tabs.
     fn classify(&self, drafts: &[Draft], inbox: &Inbox) -> [PanelItems; 3] {
+        self.classify_at(drafts, inbox, crate::control::server::now_ms())
+    }
+
+    fn classify_at(&self, drafts: &[Draft], inbox: &Inbox, now_ms: i64) -> [PanelItems; 3] {
         let draft_ids = drafts.iter().map(|d| d.id.as_str()).collect();
         let mut tabs = <[PanelItems; 3]>::default();
         for request in &self.requests {
@@ -279,7 +295,16 @@ impl DraftsPanel {
                 .drafts
                 .push(draft.id.clone());
         }
-        tabs[Tab::Waiting as usize].events = inbox.open_events().map(|e| e.id()).collect();
+        for event in inbox.open_events() {
+            let id = event.id();
+            if !inbox.is_forwarded(&id) {
+                tabs[Tab::Waiting as usize].events.push(id);
+            } else if slack_ms(&event.ts)
+                .is_some_and(|at| now_ms.saturating_sub(at) <= MESSAGE_HISTORY_MS)
+            {
+                tabs[Tab::History as usize].events.push(id);
+            }
+        }
         tabs
     }
 
@@ -476,6 +501,14 @@ impl DraftsPanel {
         {
             self.clear_confirmation = None;
         }
+        if let Some((_, confirmed)) = &mut self.clear_confirmation {
+            // Acknowledgements and the history cutoff can move items while confirmation is open.
+            // Keep the original selection, but never delete an item that has left this tab.
+            confirmed.requests.retain(|id| items.requests.contains(id));
+            confirmed.drafts.retain(|id| items.drafts.contains(id));
+            confirmed.events.retain(|id| items.events.contains(id));
+            *confirmed = clearable(confirmed, drafts);
+        }
         if let Some((_, confirmed)) = &self.clear_confirmation {
             let count = confirmed.len();
             ui.horizontal(|ui| {
@@ -603,15 +636,7 @@ impl DraftsPanel {
             action = self.request_card(ui, view, request).or(action);
         }
         if !view.items.events.is_empty() {
-            action = recent_messages(
-                ui,
-                view.inbox,
-                &self.errors,
-                view.ready,
-                &mut self.expansion,
-                view.expand_all,
-            )
-            .or(action);
+            action = recent_messages(ui, view, &self.errors, &mut self.expansion).or(action);
         }
         if view.counts[Tab::Waiting as usize] == 0 {
             ui.weak("Nothing is waiting.");
@@ -619,12 +644,13 @@ impl DraftsPanel {
         action
     }
 
-    /// Finished drafts, requests and automatic sends, newest first under a heading per day.
+    /// Finished work and forwarded messages, newest first under a heading per day.
     fn history(&mut self, ui: &mut Ui, view: &View) -> Option<DraftAction> {
         enum Finished<'a> {
             Draft(&'a Draft),
             Request(&'a Request),
             Send(&'a auto_reply::Record),
+            Event(&'a InboundEvent),
         }
         let mut entries: Vec<(Option<i64>, Finished)> = view
             .drafts()
@@ -638,12 +664,16 @@ impl DraftsPanel {
                 view.sends(Tab::History)
                     .map(|r| (Some(r.updated_ms), Finished::Send(r))),
             )
+            .chain(view.events().map(|e| (slack_ms(&e.ts), Finished::Event(e))))
             .collect();
         entries.sort_by_key(|(at, _)| std::cmp::Reverse(*at));
         if view.counts[Tab::History as usize] == 0 && view.inbox.gmail.filtered.is_empty() {
             ui.weak("No history yet.");
         }
         let mut action = None;
+        ui.weak(
+            "Forwarded messages are shown for 30 days from receipt; older messages remain stored.",
+        );
         let mut shown_day = None;
         for (at, entry) in entries {
             let day = timestamps::day(at);
@@ -658,6 +688,14 @@ impl DraftsPanel {
                     auto_send_record(ui, record);
                     None
                 }
+                Finished::Event(event) => message_card(
+                    ui,
+                    view,
+                    event,
+                    &self.errors,
+                    &mut self.expansion,
+                    "Passed to the Envoy",
+                ),
             }
             .or(action);
         }
@@ -1106,7 +1144,7 @@ fn envoy_menu(ui: &mut Ui, live: bool, can_clear: bool, auto_send: bool) -> Opti
     }
     if deliberate_click(
         &menu_item(ui, "Clear this tab…", can_clear)
-            .on_hover_text("Delete every item on this tab after confirmation"),
+            .on_hover_text("Delete the selected items on this tab after confirmation. Ledger writes in progress and requests with drafts on another tab stay. Automatic-send records are kept."),
     ) {
         pick = Some(HeaderPick::Clear);
     }
@@ -1131,13 +1169,19 @@ fn menu_item(ui: &mut Ui, label: &str, enabled: bool) -> egui::Response {
     .inner
 }
 
-/// `items` without approved Ledger entries, which are still being written.
+/// Exclude Ledger writes in flight and requests whose deletion would cascade outside `items`.
 fn clearable(items: &PanelItems, drafts: &[Draft]) -> PanelItems {
     let mut items = items.clone();
     items.drafts.retain(|id| {
         !drafts.iter().any(|d| {
             d.id == *id && d.kind == DraftKind::LedgerProposal && d.status == DraftStatus::Approved
         })
+    });
+    items.requests.retain(|id| {
+        drafts
+            .iter()
+            .filter(|d| d.request.as_ref().is_some_and(|link| link.id == *id))
+            .all(|d| items.drafts.contains(&d.id))
     });
     items
 }
@@ -1968,67 +2012,86 @@ fn request_live(request: &crate::envoy::requests::Request, dismissed: &BTreeSet<
 
 fn recent_messages(
     ui: &mut Ui,
-    inbox: &Inbox,
+    view: &View,
     errors: &HashMap<String, String>,
-    ready: bool,
     expansion: &mut HashMap<String, ItemExpansion>,
-    expand_all: Option<bool>,
 ) -> Option<DraftAction> {
     let mut action = None;
-    egui::CollapsingHeader::new("Recent messages")
+    egui::CollapsingHeader::new("Waiting for the Envoy")
         .id_salt("envoy_recent_messages")
-        .open(expand_all)
+        .open(view.expand_all)
         .default_open(false)
         .show(ui, |ui| {
-            for event in inbox.open_events().rev() {
-                let summary = format!("{} · {} · Received", event.user_name, event.conversation);
-                if !item_header(
+            for event in view.events().rev() {
+                action = message_card(
                     ui,
+                    view,
+                    event,
+                    errors,
                     expansion,
-                    format!("event:{}", event.id()),
-                    &summary,
-                    (slack_ms(&event.ts), None),
-                    false,
-                    expand_all,
-                ) {
-                    continue;
-                }
-                let first_line: String = event
-                    .text
-                    .lines()
-                    .next()
-                    .unwrap_or_default()
-                    .chars()
-                    .take(200)
-                    .collect();
-                ui.label(first_line);
-                source_link(ui, &event.channel_kind, event.permalink.as_deref());
-                if let Some(error) = errors.get(&event.id()) {
-                    ui.colored_label(ui.visuals().error_fg_color, error);
-                }
-                ui.push_id(event.id(), |ui| {
-                    ui.horizontal_wrapped(|ui| {
-                        if ui.button("Start dwarf").clicked() {
-                            action = Some(DraftAction::StartDwarf(
-                                crate::spawn::kickoff::Kickoff::envoy(event),
-                            ));
-                        }
-                        if ui
-                            .button("Hide")
-                            .on_hover_text("Hide this message")
-                            .clicked()
-                        {
-                            action = Some(DraftAction::DismissEvent(event.id()));
-                        }
-                        ui.add_space(12.0);
-                        if delete_button(ui, ready, "Permanently delete this message") {
-                            action = Some(DraftAction::DeleteEvent(event.id()));
-                        }
-                    })
-                });
-                ui.separator();
+                    "Not yet passed to the Envoy",
+                )
+                .or(action.take());
             }
         });
+    action
+}
+
+fn message_card(
+    ui: &mut Ui,
+    view: &View,
+    event: &InboundEvent,
+    errors: &HashMap<String, String>,
+    expansion: &mut HashMap<String, ItemExpansion>,
+    status: &str,
+) -> Option<DraftAction> {
+    let summary = format!("{} · {} · {status}", event.user_name, event.conversation);
+    if !item_header(
+        ui,
+        expansion,
+        format!("event:{}", event.id()),
+        &summary,
+        (slack_ms(&event.ts), None),
+        false,
+        view.expand_all,
+    ) {
+        return None;
+    }
+    let mut action = None;
+    let first_line: String = event
+        .text
+        .lines()
+        .next()
+        .unwrap_or_default()
+        .chars()
+        .take(200)
+        .collect();
+    ui.label(first_line);
+    source_link(ui, &event.channel_kind, event.permalink.as_deref());
+    if let Some(error) = errors.get(&event.id()) {
+        ui.colored_label(ui.visuals().error_fg_color, error);
+    }
+    ui.push_id(event.id(), |ui| {
+        ui.horizontal_wrapped(|ui| {
+            if ui.button("Start dwarf").clicked() {
+                action = Some(DraftAction::StartDwarf(
+                    crate::spawn::kickoff::Kickoff::envoy(event),
+                ));
+            }
+            if ui
+                .button("Hide")
+                .on_hover_text("Hide this message")
+                .clicked()
+            {
+                action = Some(DraftAction::DismissEvent(event.id()));
+            }
+            ui.add_space(12.0);
+            if delete_button(ui, view.ready, "Permanently delete this message") {
+                action = Some(DraftAction::DeleteEvent(event.id()));
+            }
+        });
+    });
+    ui.separator();
     action
 }
 
@@ -2310,7 +2373,7 @@ mod tests {
         assert!(h.visible("Stop watching"));
         h.menu("Collapse all");
         assert!(!h.visible("Stop watching"));
-        h.click("Recent messages");
+        h.click("Waiting for the Envoy");
         assert!(!h.visible("Incoming fixture"));
         h.click("Needs you");
         h.menu("Collapse all");
@@ -2457,7 +2520,7 @@ mod tests {
         let mut h = Harness::new(vec![]);
         h.inbox.insert(event);
         h.click("Waiting");
-        h.click("Recent messages");
+        h.click("Waiting for the Envoy");
         assert!(h.visible("5 min ago"));
     }
 
@@ -2830,6 +2893,198 @@ mod tests {
     }
 
     #[test]
+    fn forwarding_moves_a_message_out_of_waiting_without_changing_inbox_reads() {
+        let now = crate::control::server::now_ms();
+        let event = thread_event("C1", &format!("{}.000000", now / 1000), None);
+        let mut inbox = Inbox::default();
+        inbox.insert(event.clone());
+        let panel = DraftsPanel::default();
+        assert_eq!(panel.counts(&panel.classify(&[], &inbox), &[]), [0, 1, 0]);
+        let before = inbox.since(None, 2000);
+        inbox.mark_forwarded(&[event.id()]);
+        let tabs = panel.classify(&[], &inbox);
+        assert_eq!(panel.counts(&tabs, &[]), [0, 0, 1]);
+        assert_eq!(tabs[Tab::History as usize].events, [event.id()]);
+        assert_eq!(inbox.since(None, 2000), before);
+        assert_eq!(inbox.thread(&event), [event]);
+        assert!(inbox.unforwarded().is_empty());
+    }
+
+    #[test]
+    fn message_history_cutoff_is_display_only_and_survives_restart() {
+        let now = 100 * 86_400_000;
+        let cutoff = now - MESSAGE_HISTORY_MS;
+        let mut inbox = Inbox::default();
+        let mut events = Vec::new();
+        for (conversation, at, forwarded) in [
+            ("old-waiting", cutoff - 1, false),
+            ("new-waiting", now, false),
+            ("old-forwarded", cutoff - 1, true),
+            ("edge-forwarded", cutoff, true),
+            ("recent-forwarded", now, true),
+            ("future-forwarded", now + 1, true),
+        ] {
+            let event = thread_event(
+                conversation,
+                &format!("{}.{:06}", at / 1000, at % 1000 * 1000),
+                None,
+            );
+            inbox.insert(event.clone());
+            if forwarded {
+                inbox.mark_forwarded(&[event.id()]);
+            }
+            events.push(event);
+        }
+        let panel = DraftsPanel::default();
+        let saved = serde_json::to_value(&inbox).unwrap();
+        let tabs = panel.classify_at(&[], &inbox, now);
+        assert_eq!(
+            tabs[Tab::Waiting as usize].events,
+            [events[0].id(), events[1].id()]
+        );
+        assert_eq!(
+            tabs[Tab::History as usize].events,
+            [events[3].id(), events[4].id(), events[5].id()]
+        );
+        assert_eq!(panel.counts(&tabs, &[]), [0, 2, 3]);
+        assert_eq!(serde_json::to_value(&inbox).unwrap(), saved);
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("inbox.json");
+        inbox.save(&path).unwrap();
+        let mut restarted = Inbox::load(&path).unwrap();
+        assert_eq!(panel.classify_at(&[], &restarted, now), tabs);
+        assert_eq!(restarted.unforwarded(), inbox.unforwarded());
+        assert_eq!(restarted.since(None, 2000), inbox.since(None, 2000));
+        for event in &events {
+            assert_eq!(restarted.thread(event), inbox.thread(event));
+            assert!(
+                !restarted.insert(event.clone()),
+                "even aged-out messages stay deduplicated"
+            );
+        }
+        let later = panel.classify_at(&[], &restarted, now + 1);
+        assert_eq!(panel.counts(&later, &[]), [0, 2, 2]);
+        restarted.resolve([events[0].id(), events[4].id()]);
+        assert_eq!(
+            panel.counts(&panel.classify_at(&[], &restarted, now), &[]),
+            [0, 1, 2]
+        );
+    }
+
+    #[test]
+    fn two_thousand_forwarded_messages_leave_only_two_open_requests_waiting() {
+        let now = crate::control::server::now_ms();
+        let mut inbox = Inbox::default();
+        for n in 0..2000 {
+            let event = thread_event("C1", &format!("{}.000000", now / 1000 - 2000 + n), None);
+            inbox.insert(event.clone());
+            inbox.mark_forwarded(&[event.id()]);
+        }
+        let mut panel = DraftsPanel::default();
+        panel.set_requests(&[watching_request("one"), watching_request("two")]);
+        assert_eq!(
+            panel.counts(&panel.classify(&[], &inbox), &[]),
+            [0, 2, 2000]
+        );
+    }
+
+    #[test]
+    fn message_tabs_render_and_clear_only_their_classified_events() {
+        let now = crate::control::server::now_ms() / 1000;
+        let pending = thread_event("C1", "1.000001", None);
+        let forwarded = thread_event("C1", &format!("{now}.000000"), None);
+        let expired = thread_event("C1", "2.000001", None);
+        let mut h = Harness::new(vec![]);
+        for event in [&pending, &forwarded, &expired] {
+            h.inbox.insert(event.clone());
+        }
+        h.inbox.mark_forwarded(&[forwarded.id(), expired.id()]);
+        h.click("Waiting");
+        h.menu("Expand all");
+        assert!(h.visible(&pending.text));
+        assert!(!h.visible(&forwarded.text));
+        assert!(!h.visible(&expired.text));
+        h.menu("Clear this tab…");
+        assert_eq!(
+            h.click("Yes, clear"),
+            Some(DraftAction::DeleteItems(PanelItems {
+                events: vec![pending.id()],
+                ..Default::default()
+            }))
+        );
+        h.click("History");
+        h.menu("Expand all");
+        assert!(h.visible(&forwarded.text));
+        assert!(!h.visible(&pending.text));
+        assert!(!h.visible(&expired.text));
+        h.menu("Clear this tab…");
+        assert_eq!(
+            h.click("Yes, clear"),
+            Some(DraftAction::DeleteItems(PanelItems {
+                events: vec![forwarded.id()],
+                ..Default::default()
+            }))
+        );
+    }
+
+    #[test]
+    fn clear_confirmation_drops_messages_forwarded_while_it_was_open() {
+        let now = crate::control::server::now_ms() / 1000;
+        let event = thread_event("C1", &format!("{now}.000000"), None);
+        let mut h = Harness::new(vec![]);
+        h.inbox.insert(event.clone());
+        h.click("Waiting");
+        h.menu("Clear this tab…");
+        h.inbox.mark_forwarded(&[event.id()]);
+        assert_eq!(
+            h.click("Yes, clear"),
+            Some(DraftAction::DeleteItems(PanelItems::default()))
+        );
+    }
+
+    #[test]
+    fn clear_tab_keeps_requests_with_drafts_outside_the_confirmed_selection() {
+        use crate::envoy::drafts::RequestLink;
+        let mut draft = reply();
+        draft.request = Some(RequestLink {
+            id: "watching".into(),
+            turn_id: 1,
+            original_ask: "Review".into(),
+            requester: "Build dwarf".into(),
+            why: "Release".into(),
+            agent: true,
+            karl_asked: None,
+        });
+        let mut panel = DraftsPanel::default();
+        panel.set_requests(&[watching_request("watching")]);
+        let drafts = [draft];
+        let tabs = panel.classify(&drafts, &Inbox::default());
+        assert_eq!(tabs[Tab::Waiting as usize].requests, ["watching"]);
+        assert!(
+            clearable(&tabs[Tab::Waiting as usize], &drafts)
+                .requests
+                .is_empty()
+        );
+        let selected = PanelItems {
+            requests: vec!["watching".into()],
+            drafts: vec![drafts[0].id.clone()],
+            events: vec![],
+        };
+        assert_eq!(clearable(&selected, &drafts), selected);
+
+        // A linked draft can arrive after the clear preview was opened.
+        let mut h = Harness::new(vec![]);
+        h.panel = panel;
+        h.click("Waiting");
+        h.menu("Clear this tab…");
+        h.drafts = drafts.to_vec();
+        assert_eq!(
+            h.click("Yes, clear"),
+            Some(DraftAction::DeleteItems(PanelItems::default()))
+        );
+    }
+
+    #[test]
     fn each_item_lands_in_exactly_one_tab() {
         use crate::envoy::auto_reply::{Record, Status};
         let draft = |id: &str, change: fn(&mut Draft)| {
@@ -2921,11 +3176,11 @@ mod tests {
             (
                 "History",
                 "Failed to send · hidden-failed",
-                "Recent messages",
+                "Waiting for the Envoy",
             ),
             (
                 "Waiting",
-                "Recent messages",
+                "Waiting for the Envoy",
                 "Failed to send · hidden-failed",
             ),
         ] {
@@ -3758,7 +4013,7 @@ mod tests {
             });
         }
         h.click("Waiting");
-        assert!(h.visible("Recent messages"));
+        assert!(h.visible("Waiting for the Envoy"));
         assert!(!h.visible("Latest message"));
         assert!(h.menu("Expand all").is_none());
         let output = h.frame(vec![]).0;
