@@ -23,6 +23,7 @@ pub enum Pane {
     Reviews,
     Chronicle,
     Files,
+    Board,
     /// The King's chat, the selected agent's screen and input, a subagent's transcript or the
     /// multi-selection.
     Conversation,
@@ -255,6 +256,11 @@ impl PaneLayout {
     pub fn open_files(&mut self) {
         self.ensure_beside(Pane::Details, Pane::Files);
         self.activate(Pane::Files);
+    }
+
+    pub fn open_board(&mut self) {
+        self.ensure_beside(Pane::Details, Pane::Board);
+        self.activate(Pane::Board);
     }
 
     /// Adds `pane`, when absent, as a background tab of `anchor`'s group, or as a right

@@ -45,13 +45,22 @@ pub struct Hints {
     pub king: String,
 }
 
+/// What fills the main window.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum MainView {
+    /// The panes.
+    #[default]
+    Hold,
+    Files,
+    Board,
+}
+
 /// Everything the bar shows.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct TopBar {
     pub can_back: bool,
     pub can_forward: bool,
-    /// The Files view fills the window instead of the panes.
-    pub files: bool,
+    pub view: MainView,
     pub meters: Vec<Meter>,
     pub bell: Bell,
     pub hints: Hints,
@@ -66,6 +75,7 @@ pub enum TopBarAction {
     Forward,
     Hold,
     Files,
+    Board,
     Search,
     /// An item picked from the needs-you pill or its popover.
     Needs(NeedsTarget),
@@ -81,7 +91,7 @@ pub enum TopBarAction {
 const SEARCH_WIDTH: f32 = 360.0;
 /// The away pill's widest, and the narrowest it truncates to before it folds.
 const AWAY_WIDTH: f32 = 240.0;
-const AWAY_MIN_WIDTH: f32 = 120.0;
+const AWAY_MIN_WIDTH: f32 = 100.0;
 /// Narrower than this, the search field becomes an icon button.
 const SEARCH_MIN_WIDTH: f32 = 160.0;
 const SEARCH_PLACEHOLDER: &str = "Search dwarves, files and commands";
@@ -108,7 +118,7 @@ enum Fold {
     QuotaIcon,
     /// The app name drops; the crown stays.
     NoTitle,
-    /// Hold/Files show icons only.
+    /// Hold/Files/Board show icons only.
     ViewIcons,
     /// Broadcast, Whip and Settings move into a `···` menu, which the following join in turn.
     Overflow,
@@ -244,7 +254,7 @@ pub(crate) fn cluster(ui: &mut Ui, rect: Rect, layout: Layout) -> Ui {
     child
 }
 
-/// The crown and app name, back and forward, the Hold/Files switch and the away pill, which it
+/// The crown and app name, back and forward, the Hold/Files/Board switch and the away pill, which it
 /// returns.
 fn leading(
     ui: &mut Ui,
@@ -295,18 +305,20 @@ fn leading(
         ui.add_space(space::MD);
         let hold = icons::HARD_HAT.to_string();
         let files = icons::FILE_TEXT.to_string();
+        let board = icons::KANBAN.to_string();
         let items = if fold < Fold::ViewIcons {
-            ["Hold", "Files"]
+            ["Hold", "Files", "Board"]
         } else {
-            [hold.as_str(), files.as_str()]
+            [hold.as_str(), files.as_str(), board.as_str()]
         };
-        let views = ui.scope(|ui| kit::segmented(ui, &items, usize::from(bar.files)));
+        let views = ui.scope(|ui| kit::segmented(ui, &items, bar.view as usize));
         // `segmented` returns no response; a hover-only one over it carries the hint.
         ui.interact(views.response.rect, ui.id().with("views"), Sense::hover())
             .on_hover_text(&bar.hints.views);
         match views.inner {
-            Some(0) if bar.files => *action = Some(TopBarAction::Hold),
-            Some(1) if !bar.files => *action = Some(TopBarAction::Files),
+            Some(0) if bar.view != MainView::Hold => *action = Some(TopBarAction::Hold),
+            Some(1) if bar.view != MainView::Files => *action = Some(TopBarAction::Files),
+            Some(2) if bar.view != MainView::Board => *action = Some(TopBarAction::Board),
             _ => {}
         }
     }
@@ -415,8 +427,13 @@ fn overflow(ui: &mut Ui, bar: &TopBar, fold: Fold) -> Option<TopBarAction> {
         item(ui, true, "Search…", TopBarAction::Search);
     }
     if fold >= Fold::ViewsInMenu {
-        item(ui, bar.files, "Show Hold", TopBarAction::Hold);
-        item(ui, !bar.files, "Show Files", TopBarAction::Files);
+        for (view, label, action) in [
+            (MainView::Hold, "Show Hold", TopBarAction::Hold),
+            (MainView::Files, "Show Files", TopBarAction::Files),
+            (MainView::Board, "Show Board", TopBarAction::Board),
+        ] {
+            item(ui, bar.view != view, label, action);
+        }
     }
     if fold >= Fold::HistoryInMenu {
         item(ui, bar.can_back, "Back", TopBarAction::Back);

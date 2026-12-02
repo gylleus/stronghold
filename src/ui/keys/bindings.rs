@@ -62,6 +62,7 @@ definitions![
     ("reviews", "Open / close Reviews", ToggleReviews, "Cmd+R"),
     ("show_hold", "Switch to Hold", ShowHold, "Cmd+Shift+H"),
     ("show_files", "Switch to Files", ShowFiles, "Cmd+Shift+F"),
+    ("show_board", "Switch to Board", ShowBoard, "Cmd+Shift+B"),
     ("whip", "Whip selected dwarves", Whip, "w"),
     ("settings", "Open Settings", OpenSettings, "Cmd+Comma"),
     ("reports", "Open Reports", OpenReports, "Cmd+Shift+R"),
@@ -471,7 +472,7 @@ mod tests {
 
     #[test]
     fn view_shortcuts_work_in_inputs_and_can_be_remapped() {
-        for (key_code, command) in [(Key::H, ShowHold), (Key::F, ShowFiles)] {
+        for (key_code, command) in [(Key::H, ShowHold), (Key::F, ShowFiles), (Key::B, ShowBoard)] {
             for typing in [false, true] {
                 assert_eq!(
                     Bindings::default().command_for_event(
@@ -483,7 +484,7 @@ mod tests {
             }
         }
         let bindings = compile(&settings(&[
-            ("show_hold", "Cmd+Shift+B"),
+            ("show_hold", "Cmd+Shift+Y"),
             ("show_files", "Cmd+Shift+G"),
         ]))
         .unwrap();

@@ -14,7 +14,7 @@ use crate::ui::{
     keys::KeyCommand,
     status_bar::{StatusBar, StatusClick, StatusMenu, WhipMode},
     tokens::Tone,
-    top_bar::{Bell, Hints, TopBar, TopBarAction},
+    top_bar::{Bell, Hints, MainView, TopBar, TopBarAction},
 };
 
 impl StrongholdApp {
@@ -30,6 +30,7 @@ impl StrongholdApp {
             TopBarAction::Forward => ActionId::HistoryForward,
             TopBarAction::Hold => ActionId::ShowHold,
             TopBarAction::Files => ActionId::ShowFiles,
+            TopBarAction::Board => ActionId::ShowBoard,
             TopBarAction::Broadcast => ActionId::Broadcast,
             TopBarAction::Whip => ActionId::WhipSettings,
             TopBarAction::Notifications => ActionId::ToggleNotifications,
@@ -71,7 +72,13 @@ impl StrongholdApp {
         TopBar {
             can_back: self.history.can_back(self.selected.as_ref()),
             can_forward: self.history.can_forward(),
-            files: self.files.focused,
+            view: if self.files.focused {
+                MainView::Files
+            } else if self.board.view.focused {
+                MainView::Board
+            } else {
+                MainView::Hold
+            },
             meters: ui::top_bar::meters(&self.quotas, now_ms),
             away: self.away_pill(now_ms),
             bell: Bell {
@@ -91,9 +98,10 @@ impl StrongholdApp {
                 ),
                 forward: format!("Forward — {}", key(KeyCommand::HistoryForward)),
                 views: format!(
-                    "{}: Hold · {}: Files",
+                    "{}: Hold · {}: Files · {}: Board",
                     key(KeyCommand::ShowHold),
-                    key(KeyCommand::ShowFiles)
+                    key(KeyCommand::ShowFiles),
+                    key(KeyCommand::ShowBoard)
                 ),
                 whip: format!(
                     "Whip settings (now {})",

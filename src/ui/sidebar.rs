@@ -427,6 +427,11 @@ impl SidebarCache {
         *self = Self::default();
     }
 
+    /// The repos in the clan, with their agent counts.
+    pub fn repos(&mut self, snapshot: &ClanSnapshot) -> &BTreeMap<String, usize> {
+        &self.derived(snapshot).repos
+    }
+
     fn derived(&mut self, snapshot: &ClanSnapshot) -> &Derived {
         self.derived.get_or_insert_with(|| Derived {
             groups: repo_groups(snapshot)

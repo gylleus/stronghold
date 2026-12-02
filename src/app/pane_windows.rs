@@ -62,7 +62,7 @@ impl StrongholdApp {
                 for command in
                     crate::ui::keys::take_view_commands(ui.ctx(), self.whip_window.bindings())
                 {
-                    self.switch_file_view(ui.ctx(), command);
+                    self.switch_main_view(ui.ctx(), command);
                 }
                 if pane == Pane::Files && !self.modal_open() {
                     self.files.keyboard(ui.ctx());

@@ -1,6 +1,7 @@
 # The Board: lanes, labels and lane agents
 
-Status: design agreed with Karl on 2026-11-30. No code yet. Rows marked **(default)** are Ulf's
+Status: design agreed with Karl on 2026-11-30. Step 1 is built (bead `myr-seng.1`, 2026-12-02; how to
+use it: [board.md](board.md)); the later steps are not. Rows marked **(default)** are Ulf's
 fill-ins, which Karl accepted as starting points. Bead `myr-seng`. Written by Ulf Lanewright
 (Karl's AI agent) against `ba5455ab`.
 
@@ -179,8 +180,8 @@ blocks the whole lane.
 
 ## Build slices
 
-1. **Store and view.** `board.json`, the Board view, manual cards, lanes, tags and drag. No
-   agents.
+1. **Store and view** (built). `board.json`, the Board view, manual cards, lanes, tags and drag.
+   No agents.
 2. **One lane agent.** The engine, claims, `move_card` / `card_note`, the In review lane with a
    fresh reviewer, the bounce limit and Needs Karl.
 3. **Implementers.** Auto-pickup from To do, `per_card` sessions with park and wake, worktree per

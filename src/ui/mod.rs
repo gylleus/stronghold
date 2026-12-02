@@ -4,6 +4,7 @@ pub mod agent_reports;
 pub mod art;
 pub mod automations;
 pub mod beam;
+pub mod board;
 pub mod broadcast;
 pub mod chat;
 pub mod chronicle;

@@ -9,6 +9,7 @@
 
 pub mod automations;
 pub mod backend;
+mod board;
 mod gates;
 pub mod graveyard;
 pub mod king_inbox;

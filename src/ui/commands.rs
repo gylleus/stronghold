@@ -12,6 +12,7 @@ use crate::ui::keys::KeyCommand;
 pub enum ActionId {
     ShowHold,
     ShowFiles,
+    ShowBoard,
     OpenChat,
     OpenLedger,
     OpenGraveyard,
@@ -109,6 +110,13 @@ pub const ACTIONS: &[Action] = &[
         "Switch to Files",
         "reader image markdown report view",
         Some("⌘⇧F"),
+    ),
+    action(
+        ActionId::ShowBoard,
+        "show_board",
+        "Switch to Board",
+        "cards lanes kanban tasks to do view",
+        Some("⌘⇧B"),
     ),
     action(
         ActionId::OpenLedger,
@@ -700,6 +708,7 @@ pub fn dispatch(id: ActionId) -> Dispatch {
     match id {
         A::ShowHold => Dispatch::Key(KeyCommand::ShowHold),
         A::ShowFiles => Dispatch::Key(KeyCommand::ShowFiles),
+        A::ShowBoard => Dispatch::Key(KeyCommand::ShowBoard),
         A::OpenChat => Dispatch::OpenChat,
         A::OpenLedger => Dispatch::OpenLedger,
         A::OpenGraveyard => Dispatch::OpenGraveyard,
@@ -877,6 +886,7 @@ mod tests {
         let cases = [
             (A::ShowHold, Dispatch::Key(KeyCommand::ShowHold)),
             (A::ShowFiles, Dispatch::Key(KeyCommand::ShowFiles)),
+            (A::ShowBoard, Dispatch::Key(KeyCommand::ShowBoard)),
             (A::OpenChat, Dispatch::OpenChat),
             (A::OpenLedger, Dispatch::OpenLedger),
             (A::OpenGraveyard, Dispatch::OpenGraveyard),

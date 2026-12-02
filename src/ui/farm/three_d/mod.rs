@@ -107,15 +107,18 @@ impl View {
         self.state = state;
     }
 
-    pub fn controls(&mut self, ui: &mut egui::Ui) {
+    /// The view switcher and camera controls; true when Board was picked.
+    pub fn controls(&mut self, ui: &mut egui::Ui) -> bool {
         // Headless egui tests and older non-wgpu examples retain their original canvas.
         if self.state.is_none() {
             self.enabled = false;
-            return;
+            return false;
         }
+        let mut open_board = false;
         ui.horizontal_wrapped(|ui| {
             ui.selectable_value(&mut self.enabled, false, "2D");
             ui.selectable_value(&mut self.enabled, true, "3D preview");
+            open_board = ui.selectable_label(false, "Board").clicked();
             if self.enabled {
                 ui.separator();
                 if ui
@@ -163,6 +166,7 @@ impl View {
                 });
             }
         });
+        open_board
     }
 
     /// Called after all panes, including when the Hold is hidden or a modal opens.

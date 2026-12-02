@@ -69,6 +69,7 @@ pub const SHIELD: char = '\u{e40c}';
 pub const KEY: char = '\u{e2d6}';
 pub const USER: char = '\u{e4c4}';
 pub const FILE_TEXT: char = '\u{e23a}';
+pub const KANBAN: char = '\u{eb54}';
 pub const TRASH: char = '\u{e4a6}';
 pub const LOCK: char = '\u{e308}';
 pub const PLUG: char = '\u{e946}';
