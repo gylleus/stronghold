@@ -121,6 +121,11 @@ impl Inbox {
         }
     }
 
+    /// Delivery acknowledgement, independent of whether the event has been resolved.
+    pub fn is_forwarded(&self, id: &str) -> bool {
+        self.forwarded.contains(id)
+    }
+
     pub fn resolve(&mut self, ids: impl IntoIterator<Item = String>) {
         self.resolved.extend(ids);
     }
