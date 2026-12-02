@@ -40,6 +40,8 @@ pub struct Settings {
     #[serde(alias = "queen")]
     pub king: KingSettings,
     pub voice: VoiceSettings,
+    /// Suggested replies to dwarves.
+    pub suggest: crate::suggest::Settings,
     /// How notifications reach the user: pop-ups, sounds, quiet mode.
     pub notifications: NotifySettings,
     /// The Envoy session and its channels.

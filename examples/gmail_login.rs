@@ -148,6 +148,7 @@ fn mounted(ctx: &egui::Context, path: &str, narrow: bool) {
         },
         general: &general,
         voice: Default::default(),
+        replies: Default::default(),
         notify: NotifyStatus {
             native: true,
             last_failure: None,

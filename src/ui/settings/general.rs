@@ -6,7 +6,8 @@ use std::path::{Path, PathBuf};
 
 use eframe::egui;
 
-use super::{SettingsPane, form};
+use super::voice::model_row;
+use super::{ModelStatus, PaneOutput, SettingsPane, form};
 use crate::ui::kit;
 use crate::ui::tokens::{self, Direction, Tone, space, ty};
 
@@ -24,6 +25,17 @@ pub struct GeneralInfo {
     pub playbook_dir: Result<PathBuf, String>,
     /// The playbook's current version (`1b0b685 (clean) · hash 3f9a1c2`).
     pub playbook_version: Option<String>,
+}
+
+/// The suggested replies' model, for the General section.
+#[derive(Debug, Clone, Default)]
+pub struct ReplyStatus {
+    /// Model files to choose from.
+    pub models: Vec<String>,
+    /// The chosen one's state.
+    pub model: ModelStatus,
+    /// Bytes its download fetches; 0 when there is nothing to fetch.
+    pub to_download: u64,
 }
 
 impl GeneralInfo {
@@ -47,11 +59,18 @@ pub const DOCS: &[(&str, &str)] = &[
 ];
 
 /// Draws the section. Everything but the name saves at once; the name waits for Save.
-pub(super) fn section(pane: &mut SettingsPane, ui: &mut egui::Ui, info: &GeneralInfo) {
+pub(super) fn section(
+    pane: &mut SettingsPane,
+    ui: &mut egui::Ui,
+    info: &GeneralInfo,
+    replies: &ReplyStatus,
+    out: &mut PaneOutput,
+) {
     let a = &pane.applied;
     let mut palette = a.interface_palette;
     let mut show = !a.hide_plain_terminals;
     let mut spawn = a.spawn.clone();
+    let mut suggest = a.suggest.clone();
     form::card(ui, "general_look", |ui| {
         form::row(ui, "Interface colours", Some(palette.description()), |ui| {
             let items = Direction::ALL.map(|d| (d, d.name()));
@@ -83,12 +102,29 @@ pub(super) fn section(pane: &mut SettingsPane, ui: &mut egui::Ui, info: &General
     form::group(ui, "Spawning");
     form::card(ui, "general_spawn", |ui| spawn_preferences(ui, &mut spawn));
     spawn_notes(ui, &spawn);
+    form::group(ui, "Suggested replies");
+    form::card(ui, "general_replies", |ui| {
+        out.download_replies |= suggested_replies(ui, &mut suggest, replies);
+    });
+    if let ModelStatus::Failed(err) = &replies.model {
+        form::callout(ui, Tone::Danger, &format!("Reply model: failed: {err}"));
+    }
+    form::note(
+        ui,
+        "Downloaded only when you ask. It runs on this Mac. To use another model, put its .gguf \
+         file in the data dir's reply-models folder.",
+    );
     let a = &pane.applied;
-    if palette != a.interface_palette || show == a.hide_plain_terminals || spawn != a.spawn {
+    if palette != a.interface_palette
+        || show == a.hide_plain_terminals
+        || spawn != a.spawn
+        || suggest != a.suggest
+    {
         let mut next = a.clone();
         next.interface_palette = palette;
         next.hide_plain_terminals = !show;
         next.spawn = spawn;
+        next.suggest = suggest;
         pane.commit(next);
     }
     form::group(ui, "About");
@@ -108,6 +144,43 @@ pub(super) fn section(pane: &mut SettingsPane, ui: &mut egui::Ui, info: &General
             });
         });
     });
+}
+
+/// Returns whether the model's download was asked for.
+fn suggested_replies(
+    ui: &mut egui::Ui,
+    settings: &mut crate::suggest::Settings,
+    status: &ReplyStatus,
+) -> bool {
+    form::toggle_row(
+        ui,
+        "Suggest replies to dwarves",
+        Some("When a dwarf asks something, Tab in an empty reply box takes the suggestion"),
+        &mut settings.enabled,
+    );
+    form::row(ui, "Model", None, |ui| {
+        let name = |file: &str| file.trim_end_matches(".gguf").to_owned();
+        let mut options: Vec<(String, String)> = status
+            .models
+            .iter()
+            .map(|file| (file.clone(), name(file)))
+            .collect();
+        // One set in the file stays shown.
+        if !status.models.contains(&settings.model) {
+            options.push((settings.model.clone(), name(&settings.model)));
+        }
+        let groups = [("", options.as_slice())];
+        kit::select_groups(ui, "reply_model", 280.0, &mut settings.model, &groups, "");
+    });
+    let label = format!("Download ({:.1} GB)", status.to_download as f64 / 1e9);
+    form::row(ui, "Status", None, |ui| {
+        if status.model == ModelStatus::Missing && status.to_download == 0 {
+            form::value(ui, "The file is not in reply-models");
+            return false;
+        }
+        model_row(ui, &status.model, &label)
+    })
+    .inner
 }
 
 /// Paths, the control socket, the build and the playbook.
@@ -210,4 +283,25 @@ fn path_label(ui: &mut egui::Ui, path: &Path) {
         .selectable(true)
         .wrap(),
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_reply_model_downloads_only_from_its_button() {
+        let status = ReplyStatus {
+            models: vec!["other.gguf".into()],
+            model: ModelStatus::Missing,
+            to_download: 2_514_170_721,
+        };
+        let mut settings = crate::suggest::Settings::default();
+        let mut asked = false;
+        crate::ui::test_util::click_label("Download (2.5 GB)", |ui| {
+            asked |= suggested_replies(ui, &mut settings, &status);
+        });
+        assert!(asked);
+        assert_eq!(settings, crate::suggest::Settings::default());
+    }
 }

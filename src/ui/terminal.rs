@@ -13,6 +13,7 @@ use crate::detect::{PromptKind, detect_prompt};
 use crate::model::{Node, NodeId, NodeKind, NodeState};
 use crate::orca::{Terminal, TerminalInput, TerminalStatus};
 use crate::poller::ScreenUpdate;
+use crate::suggest::Suggestion;
 use crate::ui::chat::TranscriptView;
 use crate::ui::icons;
 use crate::ui::kit::{self, Face, Kind};
@@ -190,6 +191,10 @@ pub struct InputPanelState {
     /// Bound to the terminal selected when the suggestion was clicked.
     command_review: Option<(String, String)>,
     prompt_text: HashMap<(String, String, u32), String>,
+    /// Replies suggested for dwarves' open questions, by terminal handle.
+    suggestions: HashMap<String, Suggestion>,
+    /// When the question was asked whose reply was already sent, by terminal handle.
+    replied: HashMap<String, i64>,
 }
 
 impl Default for InputPanelState {
@@ -206,11 +211,23 @@ impl Default for InputPanelState {
             scrollback: scrollback::Scrollback::default(),
             command_review: None,
             prompt_text: HashMap::new(),
+            suggestions: HashMap::new(),
+            replied: HashMap::new(),
         }
     }
 }
 
 impl InputPanelState {
+    pub fn set_suggestions(&mut self, suggestions: HashMap<String, Suggestion>) {
+        self.suggestions = suggestions;
+    }
+
+    /// The reply suggested for `handle`, until one was sent.
+    fn suggestion(&self, handle: &str) -> Option<&str> {
+        let s = self.suggestions.get(handle)?;
+        (self.replied.get(handle) != Some(&s.at_ms)).then_some(s.text.as_str())
+    }
+
     pub fn review_command(&mut self, handle: String, command: String) {
         self.show_screen = false;
         self.command_review = Some((handle, command));
@@ -273,6 +290,11 @@ impl InputPanelState {
             ) => Some(self.draft(&handle).to_owned()),
             _ => None,
         };
+        if sent_draft.is_some()
+            && let Some(s) = self.suggestions.get(&handle)
+        {
+            self.replied.insert(handle.clone(), s.at_ms);
+        }
         if request.kind == InputKind::Answer {
             self.answers.remove(&handle);
         } else {
@@ -560,14 +582,18 @@ pub fn focus_text_input_shortcut(
     {
         return false;
     }
+    cursor_to_end(ctx, id, draft);
+    ctx.memory_mut(|m| m.request_focus(id));
+    true
+}
+
+fn cursor_to_end(ctx: &egui::Context, id: egui::Id, draft: &str) {
     let mut edit = egui::TextEdit::load_state(ctx, id).unwrap_or_default();
     edit.cursor
         .set_char_range(Some(egui::text::CCursorRange::one(
             egui::text::CCursor::new(draft.chars().count()),
         )));
     edit.store(ctx, id);
-    ctx.memory_mut(|m| m.request_focus(id));
-    true
 }
 
 /// Text of the switch to the agent's conversation.
@@ -1455,11 +1481,25 @@ fn input_area(
         ui.memory(|m| m.has_focus(edit_id)) && ui.input_mut(|i| take_submit_enter(&mut i.events));
     let mut send_text = enter_pressed && can_send;
 
+    // Tab fills an empty draft with the suggestion; after Enter, so one frame can't do both.
+    let suggestion = state
+        .suggestion(handle)
+        .filter(|_| composer_enabled && !text_pending && state.draft(handle).is_empty())
+        .map(str::to_owned);
+    if let Some(text) = &suggestion
+        && ui.memory(|m| m.has_focus(edit_id))
+        && ui.input_mut(|i| kit::take_accept_tab(&mut i.events))
+    {
+        state.draft_mut(handle).clone_from(text);
+        cursor_to_end(ui.ctx(), edit_id, text);
+    }
+
     composer_field(
         ui,
         edit_id,
         state.draft_mut(handle),
         policy.composer_blocked,
+        suggestion.as_deref(),
     );
     // An empty field shows the reason as its hint; a draft hides it.
     if let Some(reason) = policy
@@ -1625,8 +1665,15 @@ fn input_area(
 }
 
 /// The reply box: a lock and the reason while replies are blocked, the focus shortcut as a
-/// kbd chip otherwise. It stays editable either way, so a draft survives a prompt.
-fn composer_field(ui: &mut egui::Ui, id: egui::Id, draft: &mut String, blocked: Option<&str>) {
+/// kbd chip otherwise. It stays editable either way, so a draft survives a prompt. A suggested
+/// reply takes the hint's place, its Tab chip the shortcut's.
+fn composer_field(
+    ui: &mut egui::Ui,
+    id: egui::Id,
+    draft: &mut String,
+    blocked: Option<&str>,
+    suggestion: Option<&str>,
+) {
     let focus_hint = ui.ctx().format_shortcut(&FOCUS_SHORTCUT);
     // The text faces fall back to the icon font, so the lock draws inline.
     let placeholder = match blocked {
@@ -1634,13 +1681,19 @@ fn composer_field(ui: &mut egui::Ui, id: egui::Id, draft: &mut String, blocked: 
         None => "Reply, ! command or /command…".to_owned(),
     };
     let empty = draft.is_empty();
-    let response = ui
-        .add(kit::text_area(draft, &placeholder, 1..=COMPOSER_MAX_ROWS).id(id))
-        .on_hover_text(format!(
-            "{focus_hint}: focus at the end of your draft. Enter sends; Shift+Enter adds a line."
-        ));
+    let focused = ui.memory(|m| m.has_focus(id));
+    let mut area = kit::text_area(draft, &placeholder, 1..=COMPOSER_MAX_ROWS)
+        .id(id)
+        .suggestion(suggestion);
+    if suggestion.is_some() && !focused {
+        // Tab only takes it from inside the field.
+        area = area.kbd(&focus_hint);
+    }
+    let response = ui.add(area).on_hover_text(format!(
+        "{focus_hint}: focus at the end of your draft. Enter sends; Shift+Enter adds a line."
+    ));
     // Only over the placeholder: typed text would run under it.
-    if empty && blocked.is_none() && !response.has_focus() {
+    if empty && blocked.is_none() && suggestion.is_none() && !response.has_focus() {
         // A child Ui: drawing over the field must not move the parent's cursor.
         let mut chip = ui.new_child(
             egui::UiBuilder::new()
@@ -1908,6 +1961,129 @@ mod tests {
             repeat: false,
             modifiers,
         }
+    }
+
+    fn key(key: egui::Key, modifiers: egui::Modifiers) -> egui::Event {
+        egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers,
+        }
+    }
+
+    /// One composer for "t1" over frames, focused from the start.
+    struct Composer {
+        ctx: egui::Context,
+        state: InputPanelState,
+        requests: Vec<ActionRequest>,
+        policy_blocked: Option<&'static str>,
+    }
+
+    impl Composer {
+        fn new(suggestion: &str) -> Self {
+            let mut c = Self {
+                ctx: egui::Context::default(),
+                state: InputPanelState::default(),
+                requests: vec![],
+                policy_blocked: None,
+            };
+            c.suggest(suggestion, 1);
+            c.ctx.memory_mut(|m| m.request_focus(input_id("t1")));
+            c.frame(vec![]);
+            c
+        }
+
+        fn suggest(&mut self, text: &str, at_ms: i64) {
+            let suggestion = Suggestion {
+                text: text.into(),
+                at_ms,
+            };
+            self.state
+                .set_suggestions([("t1".to_owned(), suggestion)].into());
+        }
+
+        /// The texts drawn.
+        fn frame(&mut self, events: Vec<egui::Event>) -> Vec<String> {
+            let Self {
+                ctx,
+                state,
+                requests,
+                policy_blocked,
+            } = self;
+            let input = egui::RawInput {
+                events,
+                ..Default::default()
+            };
+            let mut output = ctx.run_ui(input, |ui| {
+                let policy = InputPolicy {
+                    composer_blocked: *policy_blocked,
+                    ..Default::default()
+                };
+                input_area(ui, "t1", state, policy, 0, requests);
+            });
+            output.textures_delta.clear();
+            crate::ui::test_util::texts(&output)
+        }
+    }
+
+    #[test]
+    fn tab_fills_an_empty_draft_with_the_suggestion_and_sends_nothing() {
+        let mut c = Composer::new("yes, merge it");
+        let texts = c.frame(vec![]);
+        assert!(texts.iter().any(|t| t == "yes, merge it"), "{texts:?}");
+        assert!(texts.iter().any(|t| t == "Tab"), "{texts:?}");
+        c.frame(vec![key(egui::Key::Tab, egui::Modifiers::NONE)]);
+        assert_eq!(c.state.draft("t1"), "yes, merge it");
+        assert!(c.requests.is_empty());
+        // Still in the field, with the cursor at the end.
+        c.frame(vec![egui::Event::Text("!".into())]);
+        assert_eq!(c.state.draft("t1"), "yes, merge it!");
+    }
+
+    #[test]
+    fn enter_on_an_untaken_suggestion_sends_nothing() {
+        let mut c = Composer::new("yes, merge it");
+        c.frame(vec![key(egui::Key::Enter, egui::Modifiers::NONE)]);
+        // Both in one frame: Tab still takes it, but the Enter was for the empty draft.
+        c.frame(vec![
+            key(egui::Key::Tab, egui::Modifiers::NONE),
+            key(egui::Key::Enter, egui::Modifiers::NONE),
+        ]);
+        assert!(c.requests.is_empty());
+        assert_eq!(c.state.draft("t1"), "yes, merge it");
+    }
+
+    #[test]
+    fn a_typed_draft_a_blocked_composer_and_shift_tab_leave_the_suggestion_alone() {
+        let mut c = Composer::new("yes, merge it");
+        c.state.draft_mut("t1").push_str("wait");
+        let texts = c.frame(vec![key(egui::Key::Tab, egui::Modifiers::NONE)]);
+        assert_eq!(c.state.draft("t1"), "wait");
+        assert!(!texts.iter().any(|t| t == "yes, merge it"), "{texts:?}");
+
+        let mut c = Composer::new("yes, merge it");
+        c.policy_blocked = Some("Answer the prompt above before sending a message.");
+        let texts = c.frame(vec![key(egui::Key::Tab, egui::Modifiers::NONE)]);
+        assert_eq!(c.state.draft("t1"), "");
+        assert!(!texts.iter().any(|t| t == "yes, merge it"), "{texts:?}");
+
+        let mut c = Composer::new("yes, merge it");
+        c.frame(vec![key(egui::Key::Tab, egui::Modifiers::SHIFT)]);
+        assert_eq!(c.state.draft("t1"), "");
+    }
+
+    #[test]
+    fn a_sent_reply_retires_its_suggestion_until_the_next_question() {
+        let mut c = Composer::new("yes, merge it");
+        let request = ActionRequest::send("t1", InputKind::Text, TerminalInput::line("no"));
+        c.state.submitted(1, &request);
+        assert_eq!(c.state.suggestion("t1"), None);
+        c.suggest("yes, merge it", 1);
+        assert_eq!(c.state.suggestion("t1"), None, "the same question");
+        c.suggest("push it", 2);
+        assert_eq!(c.state.suggestion("t1"), Some("push it"));
     }
 
     /// The Chat tab shows node references by the names the app passes in.

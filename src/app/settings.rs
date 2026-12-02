@@ -77,6 +77,7 @@ impl StrongholdApp {
             },
             general: &general,
             voice: self.talk.voice_status(super::talk::speech_model_found()),
+            replies: self.suggest.status(&self.whip_window.suggest().model),
             notify: NotifyStatus {
                 native,
                 last_failure: last_failure.as_deref(),
@@ -108,6 +109,10 @@ impl StrongholdApp {
         }
         if let Some(model) = out.download {
             self.download_voice_model(model);
+        }
+        if out.download_replies {
+            let model = self.whip_window.suggest().model.clone();
+            self.suggest.download(&model, ctx);
         }
         if out.notifications.is_some() {
             log::info!("settings: notification settings saved");

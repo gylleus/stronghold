@@ -31,6 +31,7 @@ fn cx<'a>(
         king,
         general,
         voice: VoiceStatus::default(),
+        replies: ReplyStatus::default(),
         notify: NotifyStatus::default(),
         cleanup: worktrees::Status::default(),
     }
@@ -158,6 +159,8 @@ fn each_section_renders_headless() {
             Section::General,
             &[
                 general::FOCUS_NEW_LABEL,
+                "Suggest replies to dwarves",
+                "Qwen3-4B-Instruct-2507-Q4_K_M",
                 "/data/stronghold",
                 "/data/stronghold/control.sock",
                 "Listening",

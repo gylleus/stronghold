@@ -36,6 +36,7 @@ mod settings;
 mod shell;
 mod spawn;
 mod status_summary;
+mod suggest;
 mod talk;
 mod traffic;
 mod whip_now;
@@ -220,6 +221,8 @@ pub struct StrongholdApp {
     lorekeeper: lorekeeper::AppLorekeeper,
     inspector: inspector::AppInspector,
     status_summaries: crate::status_summary::Service,
+    /// Suggested replies to dwarves, from a local model.
+    suggest: suggest::AppSuggest,
     /// Turns death certificates into ghosts in the background.
     embalmer: crate::graveyard::embalm::Embalmer,
     /// Health checks for silent misconfigurations, and the badge showing them.
@@ -370,6 +373,7 @@ impl StrongholdApp {
             ),
             lorekeeper: lorekeeper::AppLorekeeper::new(&crate::claude::hook::data_dir()),
             status_summaries: crate::status_summary::Service::new(&crate::claude::hook::data_dir()),
+            suggest: suggest::AppSuggest::new(ctx),
             embalmer: crate::graveyard::embalm::Embalmer::new(&crate::claude::hook::data_dir()),
             inspector: inspector::AppInspector::new(&crate::claude::hook::data_dir()),
             health: health::AppHealth::start(ctx),
@@ -1518,6 +1522,7 @@ impl eframe::App for StrongholdApp {
             self.search.snapshot_changed();
             self.whip_log.snapshot_changed();
             self.feed_whip();
+            self.sync_suggestions();
             self.notify_needs_input();
             self.notify_gates();
             self.spawn_select_pending();
@@ -1564,6 +1569,7 @@ impl eframe::App for StrongholdApp {
         self.talk_logic(ctx);
         let envoy_before = self.envoy_status();
         self.poll_status_summaries(ctx);
+        self.poll_suggestions();
         self.poll_graveyard(ctx);
         self.poll_control(ctx);
         self.recovery_panel.poll(ctx);
