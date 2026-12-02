@@ -515,6 +515,7 @@ fn tools_list_has_every_tool_with_schemas_and_annotations() {
         "run_automation",
         "create_automation",
         "standup",
+        "board",
     ];
     assert_eq!(names, expected);
     let reads = [
@@ -537,6 +538,7 @@ fn tools_list_has_every_tool_with_schemas_and_annotations() {
         "review_queue",
         "king_inbox",
         "standup",
+        "board",
         "quick_commands",
         "automations",
         "reach_out_status",

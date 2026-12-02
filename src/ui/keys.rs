@@ -45,6 +45,7 @@ pub enum KeyCommand {
     ToggleReviews,
     ShowHold,
     ShowFiles,
+    ShowBoard,
     /// Nudge the selected agents now (manual whip).
     Whip,
     /// Open the Settings window (⌘,).
@@ -61,7 +62,7 @@ pub enum KeyCommand {
 
 impl KeyCommand {
     /// Every command, for checks that each one is reachable from the command palette.
-    pub const ALL: [KeyCommand; 33] = [
+    pub const ALL: [KeyCommand; 34] = [
         KeyCommand::NextNode,
         KeyCommand::PrevNode,
         KeyCommand::NextRun,
@@ -80,6 +81,7 @@ impl KeyCommand {
         KeyCommand::ToggleReviews,
         KeyCommand::ShowHold,
         KeyCommand::ShowFiles,
+        KeyCommand::ShowBoard,
         KeyCommand::Whip,
         KeyCommand::OpenSettings,
         KeyCommand::OpenReports,
@@ -164,7 +166,15 @@ pub fn take_commands_with_walk(
     bindings: &bindings::Bindings,
     walking: bool,
 ) -> Vec<KeyCommand> {
-    take_commands_filtered(ctx, bindings, walking, false)
+    take_commands_filtered(ctx, bindings, walking, false, false)
+}
+
+/// On the Board the hold's bare keys do nothing: they would act on a selection out of sight.
+pub fn take_commands_on_board(
+    ctx: &egui::Context,
+    bindings: &bindings::Bindings,
+) -> Vec<KeyCommand> {
+    take_commands_filtered(ctx, bindings, false, false, true)
 }
 
 /// Child windows only consume view switches; their other shortcuts remain local.
@@ -177,7 +187,10 @@ pub fn take_view_commands(ctx: &egui::Context, bindings: &bindings::Bindings) ->
     ctx.input_mut(|input| {
         input.events.retain(
             |event| match bindings.command_for_event(event, text_focused) {
-                Some(command @ (KeyCommand::ShowHold | KeyCommand::ShowFiles)) => {
+                Some(
+                    command
+                    @ (KeyCommand::ShowHold | KeyCommand::ShowFiles | KeyCommand::ShowBoard),
+                ) => {
                     commands.push(command);
                     false
                 }
@@ -193,7 +206,7 @@ pub fn take_search_history_commands(
     ctx: &egui::Context,
     bindings: &bindings::Bindings,
 ) -> Vec<KeyCommand> {
-    take_commands_filtered(ctx, bindings, false, true)
+    take_commands_filtered(ctx, bindings, false, true, false)
 }
 
 fn take_commands_filtered(
@@ -201,6 +214,7 @@ fn take_commands_filtered(
     bindings: &bindings::Bindings,
     walking: bool,
     search_open: bool,
+    on_board: bool,
 ) -> Vec<KeyCommand> {
     // Search explicitly allows history; other modal and popup widgets own their keys.
     if !search_open
@@ -208,7 +222,7 @@ fn take_commands_filtered(
     {
         return Vec::new();
     }
-    let text_focused = search_open || ctx.text_edit_focused();
+    let text_focused = search_open || on_board || ctx.text_edit_focused();
     let hold_focused = ctx.memory(|m| m.has_focus(hold_focus_id()));
     let mut commands = Vec::new();
     ctx.input_mut(|i| {
@@ -683,6 +697,27 @@ mod tests {
                 );
             },
         );
+        output.textures_delta.clear();
+    }
+
+    #[test]
+    fn on_the_board_bare_keys_never_reach_the_hold() {
+        let ctx = egui::Context::default();
+        let input = egui::RawInput {
+            events: vec![
+                text("w"),
+                text("o"),
+                key(Key::Delete, Modifiers::NONE),
+                key(Key::J, Modifiers::COMMAND),
+            ],
+            ..Default::default()
+        };
+        let mut output = ctx.run_ui(input, |ui| {
+            assert_eq!(
+                take_commands_on_board(ui.ctx(), &bindings::Bindings::default()),
+                [KeyCommand::ToggleChat]
+            );
+        });
         output.textures_delta.clear();
     }
 

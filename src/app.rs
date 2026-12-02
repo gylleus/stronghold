@@ -6,6 +6,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use eframe::egui;
 
 mod attention;
+mod board;
 mod call;
 mod chat;
 mod chronicle;
@@ -94,6 +95,7 @@ pub struct StrongholdApp {
     clan: ClanView,
     farm: ui::farm::FarmView,
     files: ui::file_viewer::FileViewer,
+    board: board::AppBoard,
     /// Node selected in the clan, shared with the side panels.
     selected: Option<NodeId>,
     /// Selection focus applied after the dock panes finish drawing.
@@ -284,6 +286,7 @@ impl StrongholdApp {
             snapshot: None,
             clan: ClanView::new(),
             files: ui::file_viewer::FileViewer::default(),
+            board: board::AppBoard::start(),
             farm: {
                 let mut farm = ui::farm::FarmView::new();
                 farm.three_d.set_render_state(cc.wgpu_render_state.clone());
@@ -820,11 +823,16 @@ impl StrongholdApp {
             self.files.keyboard(ctx);
         }
         self.focus_selected_input_shortcut(ctx);
-        for command in ui::keys::take_commands_with_walk(
-            ctx,
-            self.whip_window.bindings(),
-            self.farm.three_d.walk_input_active(ctx),
-        ) {
+        let commands = if self.board.view.focused {
+            ui::keys::take_commands_on_board(ctx, self.whip_window.bindings())
+        } else {
+            ui::keys::take_commands_with_walk(
+                ctx,
+                self.whip_window.bindings(),
+                self.farm.three_d.walk_input_active(ctx),
+            )
+        };
+        for command in commands {
             self.run_key_command(ctx, command);
         }
         let talk_hotkey = self.talk_hotkey_label();
@@ -838,7 +846,7 @@ impl StrongholdApp {
 
     fn run_key_command(&mut self, ctx: &egui::Context, command: ui::keys::KeyCommand) {
         use ui::keys::KeyCommand;
-        if self.switch_file_view(ctx, command) {
+        if self.switch_main_view(ctx, command) {
             return;
         }
         if command == KeyCommand::ToggleReviews {
@@ -947,6 +955,7 @@ impl StrongholdApp {
             }
             KeyCommand::ShowHold
             | KeyCommand::ShowFiles
+            | KeyCommand::ShowBoard
             | KeyCommand::ToggleReviews
             | KeyCommand::ToggleChat
             | KeyCommand::OpenSettings
@@ -1645,7 +1654,7 @@ impl eframe::App for StrongholdApp {
         let now_ms = now_ms();
         self.orca_link_dialog(ui.ctx());
         let modal_open = self.modal_open();
-        if !modal_open && !self.files.focused && !self.panes.is_popped(ui::dock::Pane::Farm) {
+        if !modal_open && self.panes_shown() && !self.panes.is_popped(ui::dock::Pane::Farm) {
             self.prepare_hold_focus(ui.ctx());
         }
         self.ledger_modal(ui.ctx(), now_ms);
@@ -1679,13 +1688,17 @@ impl eframe::App for StrongholdApp {
             self.reports_panel.close();
             self.ledger_panel.close_for_file(ui.ctx());
             self.files.focused = !self.panes.is_popped(ui::dock::Pane::Files);
-            if !self.files.focused {
+            if self.files.focused {
+                self.board.view.focused = false;
+            } else {
                 self.panes.activate(ui::dock::Pane::Files);
             }
             self.farm.three_d.release_mouse();
         }
         if self.files.focused {
             egui::CentralPanel::default().show(ui, |ui| self.files.show(ui));
+        } else if self.board.view.focused {
+            egui::CentralPanel::default().show(ui, |ui| self.board_pane(ui, now_ms));
         } else {
             self.panes(ui, now_ms);
         }
@@ -1694,8 +1707,13 @@ impl eframe::App for StrongholdApp {
             self.panes.open_files();
             self.panes.pop_out(ui::dock::Pane::Files);
         }
+        if std::mem::take(&mut self.board.view.pop_requested) {
+            self.board.view.focused = false;
+            self.panes.open_board();
+            self.panes.pop_out(ui::dock::Pane::Board);
+        }
         self.pane_windows(ui.ctx(), now_ms);
-        if !self.files.focused && !self.panes.is_popped(ui::dock::Pane::Farm) {
+        if self.panes_shown() && !self.panes.is_popped(ui::dock::Pane::Farm) {
             self.focus_hold(ui.ctx());
         }
         self.notification_toasts(ui.ctx(), toast_top);

@@ -48,6 +48,7 @@ pub const READ_ONLY_TOOLS: &[&str] = &[
     "standup",
     "quick_commands",
     "automations",
+    "board",
     "get_playbook",
     "list_playbook",
     "attendant_brief",

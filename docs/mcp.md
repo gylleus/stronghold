@@ -84,6 +84,7 @@ Every tool returns a compact, chat-ready text block. Most also return `structure
 | `run_quick_command` | `id` or exact `label`, `worktree` | `spawn` for agent prompts; Orca terminal create for shells | destructive |
 | `clean_worktrees` | `dry_run` (**default true**), `ids` (needed with `dry_run: false`) | – (runs `orca`, `git`, `gh` itself) | destructive |
 | `automations` | – | – (reads Orca directly) | read-only |
+| `board` | `lane` (id or name), `tag` | – (reads `board.json`) | read-only |
 | `run_automation` | `id` | – (runs Orca directly) | destructive, not idempotent |
 | `create_automation` | `name`, `trigger`, `prompt`, `provider`, exactly one of `repo` / `workspace`, `precheck?` | – (runs Orca directly) | destructive, not idempotent |
 | `graveyard` | `query`, `repo`, `since` (`YYYY-MM-DD`, RFC 3339, or `12h` / `7d` / `2w`), `cause`, `limit` (default 20, max 200) | – (reads the graveyard itself; `graveyard_list` runs the same code) | read-only |
@@ -692,6 +693,12 @@ Stronghold. If it crosses the deadline, the scheduled run waits until the Loreke
 then runs once; missed intervals do not produce a burst. Scheduled attempts start a new
 interval. Schedule changes start a fresh interval. The deadline is persisted separately from
 manual run history in `lorekeeper/schedule.json` under the app data directory.
+
+## Board
+
+`board {lane?, tag?}` returns the lanes from left to right with their cards from top to bottom,
+read from `board.json`, so it also works while Stronghold is down. Read-only: only the app writes
+the file. See [board.md](board.md).
 
 ## Daily standup notes
 

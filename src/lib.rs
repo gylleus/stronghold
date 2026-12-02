@@ -9,6 +9,7 @@ pub mod agent_reports;
 pub mod app;
 pub mod ask;
 pub mod attention;
+pub mod board;
 pub mod broadcast;
 pub mod chat;
 pub mod clan;

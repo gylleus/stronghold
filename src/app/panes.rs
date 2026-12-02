@@ -75,6 +75,7 @@ impl TabViewer for Panes<'_> {
                     | Pane::Reviews
                     | Pane::Chronicle
                     | Pane::Files
+                    | Pane::Board
             )
     }
 
@@ -151,6 +152,7 @@ impl StrongholdApp {
             Pane::Reviews => "Reviews".into(),
             Pane::Chronicle => "Chronicle".into(),
             Pane::Files => "Files".into(),
+            Pane::Board => "Board".into(),
             Pane::Linear => "Linear issues".into(),
             Pane::Ledger => "Ledger".into(),
         }
@@ -180,6 +182,7 @@ impl StrongholdApp {
             Pane::Reviews => self.reviews_pane(ui, now_ms),
             Pane::Chronicle => self.chronicle_pane(ui),
             Pane::Files => self.files.show(ui),
+            Pane::Board => self.board_pane(ui, now_ms),
             Pane::Linear => self.linear_pane(ui, now_ms),
             Pane::Ledger => self.ledger_panel.open_requested = true,
         }
@@ -486,6 +489,9 @@ impl StrongholdApp {
                 }
                 if response.open_reviews {
                     self.open_review_queue();
+                }
+                if response.open_board {
+                    self.switch_main_view(ui.ctx(), ui::keys::KeyCommand::ShowBoard);
                 }
                 if response.open_envoy {
                     self.envoy_core.open_request = true;

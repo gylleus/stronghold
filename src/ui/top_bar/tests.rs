@@ -112,12 +112,16 @@ fn the_shown_view_and_missing_history_click_to_nothing() {
         assert_eq!(click_label(&label, draw(1200.0, &bar)), None, "{label}");
     }
     let files = TopBar {
-        files: true,
+        view: MainView::Files,
         ..fixture()
     };
     assert_eq!(
         click_label("Hold", draw(1200.0, &files)),
         Some(TopBarAction::Hold)
+    );
+    assert_eq!(
+        click_label("Board", draw(1200.0, &files)),
+        Some(TopBarAction::Board)
     );
 }
 

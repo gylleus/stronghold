@@ -171,6 +171,8 @@ pub struct FarmResponse {
     pub clicked_empty: bool,
     pub open_envoy: bool,
     pub open_reviews: bool,
+    /// Board was picked in the view switcher.
+    pub open_board: bool,
     /// Open the read-only Ledger pane.
     pub open_ledger: bool,
     /// Open the Graveyard window, at `open_ghost` when a stone was clicked.
@@ -760,7 +762,7 @@ impl FarmView {
         clan: &mut ClanView,
     ) -> FarmResponse {
         self.pr_cheers.tick(ui.input(|i| i.time));
-        self.three_d.controls(ui);
+        let open_board = self.three_d.controls(ui);
         self.gold_dashboard
             .window(ui.ctx(), &mut self.gold_open, &self.spend);
         if self.three_d.enabled {
@@ -782,7 +784,7 @@ impl FarmView {
                 .get(&crate::spend::today())
                 .map_or(0, |d| d.tokens.output);
             let still = self.still();
-            let (response, open_gold) = self.three_d.show(
+            let (mut response, open_gold) = self.three_d.show(
                 ui,
                 &input,
                 clan,
@@ -794,6 +796,7 @@ impl FarmView {
                 &mut self.command_pulses,
             );
             self.gold_open |= open_gold;
+            response.open_board = open_board;
             return response;
         }
         let (rect, response) = ui.allocate_exact_size(ui.available_size(), Sense::click_and_drag());
@@ -1288,6 +1291,7 @@ impl FarmView {
                 && !resting_toggle
                 && heap_hovered.is_none(),
             open_reviews: response.clicked() && reviews_hovered,
+            open_board,
             open_envoy: response.clicked() && (tray_hovered || temple_hovered),
             open_ledger: response.clicked() && ledger_hovered,
             open_graveyard: response.clicked() && grave_hit.is_some(),
