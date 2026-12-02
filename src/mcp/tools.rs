@@ -431,13 +431,11 @@ pub fn definitions() -> Vec<Value> {
              copy. The plain shell Orca opens in a new worktree is closed once the agent runs. \
              After an interrupted or rejected spawn_session, run list_agents for that repo \
              before trying again: if the session started, use send_to_agent. Give every \
-             new session a label: a dwarf-flavoured first name and surname, often tied to its \
-             task (\"Bram Namewright\", \"Tova Cinderhall\", \"Orrin Stoneledger\"), or a fitting \
-             title and task-inspired name (\"Sir Flint\", \"Captain Flake\"; Master and Mr. also \
-             fit). The sprites have beards or stubble and no gender variant; do not assign Lady \
-             or Mrs. to new dwarves. Mix full and titled names, vary first-name sounds, and do \
-             not repeat surname/epithet endings among live dwarves (especially -wise, -keep and \
-             -well). Use 2-3 words, ideally under 20 characters. Check list_agents across the \
+             new session a label: a dwarf-flavoured first name and last name, often tied to its \
+             task (\"Bram Namewright\", \"Tova Cinderhall\", \"Orrin Stoneledger\"). Do not use titles or \
+             honorifics (Sir, Captain, Master, Mr., Lady, Mrs. and the like) for new dwarves. Vary \
+             first-name sounds, and do not repeat surname endings among live dwarves (especially \
+             -wise, -keep and -well). Use 2-3 words, ideally under 20 characters. Check list_agents across the \
              clan for uniqueness and variety, including siblings started together. Put ticket \
              ids and task details in the task/prompt, not the \
              label. Include the assigned name in the kickoff so the dwarf uses it when \
@@ -466,7 +464,7 @@ pub fn definitions() -> Vec<Value> {
                     "run_id": { "type": "string", "description": "Run to add a worker to (worker mode)." },
                     "terminal": { "type": "string", "description": "Worker mode: agent id, handle or label of a live agent terminal to run the task in." },
                     "title": { "type": "string", "description": "Worker task title (default: the prompt's first line)." },
-                    "label": { "type": "string", "description": "Dwarf-flavoured first name and surname, often task-inspired (Bram Namewright, Tova Cinderhall, Orrin Stoneledger), or fitting title and task-inspired name (Sir Flint, Captain Flake; Master and Mr. also fit). No Lady or Mrs. for new dwarves: sprites have beards or stubble, with no gender variant. Mix full and titled names, vary first-name sounds, and avoid repeated surname/epithet endings (-wise/-keep/-well) among live dwarves. Use 2-3 words, ideally under 20 characters. Check list_agents for uniqueness and variety, including siblings started together; no ticket ids or task summaries. Sets the worktree's Orca display name, or a worker's task display name. Preserve an existing live dwarf's name when reusing it." },
+                    "label": { "type": "string", "description": "Dwarf-flavoured first name and last name, often task-inspired (Bram Namewright, Tova Cinderhall, Orrin Stoneledger). Do not use titles or honorifics (Sir, Captain, Master, Mr., Lady, Mrs. and the like) for new dwarves. Vary first-name sounds, and avoid repeated surname endings (-wise/-keep/-well) among live dwarves. Use 2-3 words, ideally under 20 characters. Check list_agents for uniqueness and variety, including siblings started together; no ticket ids or task summaries. Sets the worktree's Orca display name, or a worker's task display name. Preserve an existing live dwarf's name when reusing it." },
                     "agent": { "type": "string", "enum": ["claude", "codex"], "description": "Omit to use Settings and quota-aware defaults. An explicit agent wins." },
                     "coordinator": { "type": "boolean", "default": false, "description": "This session coordinates work (not worker mode). Uses the saved default agent, including Codex. For Claude coordinators at the weekly threshold, a missing model defaults to Sonnet with medium effort." },
                     "model": { "type": "string", "description": "Model alias or id, e.g. fable, opus, sonnet, gpt-6-astra. An explicit model wins and uses the saved provider if agent is omitted; specify agent to use another provider. Otherwise Claude uses the Dwarves model in Settings (or quota Sonnet for coordinators), Codex uses its saved Dwarves defaults." },
