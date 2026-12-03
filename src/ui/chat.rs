@@ -33,8 +33,8 @@ pub struct ChatPanelState {
     pub focus_input: bool,
     /// Scroll position and row heights of the message list.
     pub list: MessageList,
-    /// In a dock tab strip that carries the header's controls ([`king_strip`],
-    /// [`king_menu`]), so the pane draws no header row.
+    /// In a dock tab strip that carries the state and overflow menu ([`king_strip`],
+    /// [`king_menu`]); the pane keeps its dedicated New chat button.
     pub docked: bool,
 }
 
@@ -2034,9 +2034,72 @@ mod tests {
         assert!(!texts.iter().any(|t| t.contains("term:w-tax")), "{texts:?}");
     }
 
-    /// Docked, the pane drops its header row; the strip and the menu carry its controls.
     #[test]
-    fn docked_the_tab_strip_and_menu_carry_the_header() {
+    fn new_chat_stays_visible_and_clickable_in_narrow_busy_headers() {
+        for width in [320.0, 390.0, 900.0] {
+            for running in [false, true] {
+                let mut transcript = scripted_transcript();
+                transcript.running = running;
+                transcript.model = Some("claude-opus-4-6-long-model-name".into());
+                transcript.context_tokens = Some(150_000);
+                transcript.context_window = Some(200_000);
+                let ctx = egui::Context::default();
+                let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width, 600.0));
+                let mut state = ChatPanelState {
+                    docked: true,
+                    ..Default::default()
+                };
+                let mut frame = |events| {
+                    let mut actions = Vec::new();
+                    let mut output = ctx.run_ui(
+                        egui::RawInput {
+                            screen_rect: Some(screen),
+                            events,
+                            ..Default::default()
+                        },
+                        |ui| {
+                            actions = chat_ui(
+                                ui,
+                                &mut state,
+                                ChatView {
+                                    transcript: &transcript,
+                                    state: &SessionState::Ready,
+                                    node_labels: &[],
+                                    node_name: &any_name,
+                                    speak_replies: false,
+                                    auto_mode: true,
+                                },
+                            );
+                        },
+                    );
+                    output.textures_delta.clear();
+                    (output, actions)
+                };
+                frame(vec![]);
+                let (output, actions) = frame(vec![]);
+                assert!(actions.is_empty());
+                let at = crate::ui::test_util::visible_text_center(&output, "New chat")
+                    .expect("dedicated header button is drawn without opening a menu");
+                assert!(
+                    screen.contains(at) && at.y < 40.0,
+                    "button outside header: {at:?}"
+                );
+                let click = |pressed| egui::Event::PointerButton {
+                    pos: at,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                };
+                frame(vec![egui::Event::PointerMoved(at), click(true)]);
+                let (_, actions) = frame(vec![click(false)]);
+                assert_eq!(actions, vec![ChatAction::NewChat]);
+            }
+        }
+    }
+
+    /// Docked, New chat stays in the pane; the strip carries state and the menu keeps its actions.
+    #[test]
+    fn docked_new_chat_stays_in_the_pane_and_menu() {
         let texts = |docked: bool| {
             let ctx = egui::Context::default();
             let mut state = ChatPanelState {
@@ -2064,7 +2127,7 @@ mod tests {
         assert!(texts(false).iter().any(|t| t == "New chat"));
         let docked = texts(true);
         assert!(
-            !docked.iter().any(|t| t == "New chat" || t == "King"),
+            docked.iter().any(|t| t == "New chat") && !docked.iter().any(|t| t == "King"),
             "{docked:?}"
         );
 
@@ -2073,13 +2136,9 @@ mod tests {
             move |ui: &mut Ui| king_strip(ui, area, &SessionState::Ready, false, None)
         };
         let plus = icons::PLUS.to_string();
-        assert_eq!(
-            crate::ui::test_util::click_label(&plus, strip(300.0)),
-            Some(ChatAction::NewChat)
-        );
         let ctx = egui::Context::default();
         let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
-            assert_eq!(strip(20.0)(ui), None);
+            strip(20.0)(ui);
         });
         output.textures_delta.clear();
         assert!(
@@ -2093,7 +2152,7 @@ mod tests {
         let narrow = crate::ui::test_util::texts(&output);
         assert!(
             narrow.iter().any(|t| t == "ready") && !narrow.contains(&plus),
-            "the + goes first: {narrow:?}"
+            "the strip only carries state: {narrow:?}"
         );
 
         let menu = |docked: bool| {
