@@ -64,7 +64,10 @@ pub fn connection_error(lines: &[String], agent: Option<&AgentIdentity>) -> Opti
         .iter()
         .rposition(|l| l.trim_start().starts_with(glyph))?;
     let mut block = Vec::new();
-    for line in lines[..at].iter().rev().take(8) {
+    for line in lines[..at].iter().rev().take(super::SCREEN_WINDOW) {
+        if turn_summary(line, agent?) {
+            continue;
+        }
         let cli_error = line.trim_start().starts_with('■');
         // Claude's assistant bullet and shell/tool errors are not CLI failures.
         if line.trim_start().starts_with('⏺') {
@@ -112,9 +115,73 @@ pub fn connection_error(lines: &[String], agent: Option<&AgentIdentity>) -> Opti
     None
 }
 
+/// The CLIs render a completed-turn duration between their reply/error and the composer.
+/// Match its shape narrowly; a normal reply or a question must still stop the backward scan.
+fn turn_summary(line: &str, agent: &AgentIdentity) -> bool {
+    let line = line.trim();
+    let marked = match agent {
+        AgentIdentity::Claude => line.starts_with(super::CLAUDE_SPINNERS),
+        AgentIdentity::Codex => line
+            .trim_start_matches('─')
+            .trim_start()
+            .starts_with("Worked for "),
+        _ => false,
+    };
+    if !marked {
+        return false;
+    }
+    let rest = line
+        .trim_start_matches(super::CLAUDE_SPINNERS)
+        .trim_start_matches('─')
+        .trim_start();
+    let Some((verb, duration)) = rest.split_once(" for ") else {
+        return false;
+    };
+    let duration = duration.split_whitespace().next().unwrap_or_default();
+    let digits = duration.trim_end_matches(['s', 'm', 'h']);
+    verb.chars().all(char::is_alphabetic)
+        && !digits.is_empty()
+        && digits.len() < duration.len()
+        && digits.chars().all(|c| c.is_ascii_digit())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn real_cli_duration_and_composer_layouts_preserve_only_current_errors() {
+        for (agent, fixture, summary) in [
+            (
+                AgentIdentity::Claude,
+                include_str!("../../tests/fixtures/screens/claude_envoy_dont_ask.txt"),
+                "✻ Cooked for",
+            ),
+            (
+                AgentIdentity::Codex,
+                include_str!("../../tests/fixtures/screens/spawn_codex_yolo_0162.txt"),
+                "Worked for",
+            ),
+        ] {
+            let footer: Vec<String> = fixture
+                .lines()
+                .skip_while(|l| !l.trim().starts_with(summary))
+                .map(str::to_owned)
+                .collect();
+            let mut lines = vec!["API Error: Connection error".into()];
+            lines.extend(footer.clone());
+            assert!(
+                connection_error(&lines, Some(&agent)).is_some(),
+                "{agent:?}"
+            );
+            lines = vec![
+                "API Error: Connection error".into(),
+                "Do you want me to continue?".into(),
+            ];
+            lines.extend(footer);
+            assert!(connection_error(&lines, Some(&agent)).is_none());
+        }
+    }
 
     #[test]
     fn final_connection_errors_for_both_clis_only() {

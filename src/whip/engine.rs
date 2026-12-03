@@ -624,7 +624,7 @@ fn perform(action: &WhipAction, executor: &dyn WhipExecutor, settings: &WhipSett
                 return "notifications off".into();
             }
             executor.notify("Stronghold: network recovery needs your help",
-                &format!("Automatic recovery stopped for {} dwarf/ves: {}. Check their terminals before retrying.", handles.len(), handles.join(", ")));
+                &format!("Automatic recovery stopped for {} dwarves: {}. Check their terminals before retrying.", handles.len(), handles.join(", ")));
             Ok(())
         }
         WhipAction::Nudge {
