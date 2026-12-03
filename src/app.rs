@@ -448,6 +448,17 @@ impl StrongholdApp {
             data: data.clone(),
             needs_input,
             parked: self.parking.handles(),
+            recovery_blocked: snapshot
+                .nodes
+                .iter()
+                .filter(|n| {
+                    matches!(n.state, NodeState::Done | NodeState::Failed)
+                        || n.terminal_handle
+                            .as_deref()
+                            .is_some_and(|h| !self.input.draft(h).trim().is_empty())
+                })
+                .filter_map(|n| n.terminal_handle.clone())
+                .collect(),
             waiting_on_karl: snapshot.waiting_on_karl.clone(),
         });
     }

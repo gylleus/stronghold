@@ -61,6 +61,8 @@ pub struct ClanData {
     /// [`ClanData::needs_input`]: the preview cannot tell (see
     /// [`crate::detect::composer_state`]).
     pub composers: BTreeMap<String, crate::detect::ComposerState>,
+    /// Connection errors from the same idle screen samples as the composer verdicts.
+    pub network_errors: BTreeMap<String, String>,
     /// Terminals each Claude terminal forwarded input to with `orca terminal send`, read from
     /// its transcript by the Claude worker, by sender handle. Only declared coordinators are
     /// scanned; see [`ClanData::run_roles`].

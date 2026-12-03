@@ -27,6 +27,14 @@ pub(super) fn section(
         form::toggle_row(ui, "Enabled", None, &mut d.enabled);
         form::toggle_row(
             ui,
+            "Resume after connection errors",
+            Some(
+                "Resume interrupted Claude and Codex turns when the connection returns. Respects dry run.",
+            ),
+            &mut d.network_resume,
+        );
+        form::toggle_row(
+            ui,
             "Dry run",
             Some("Log nudges, send none."),
             &mut d.dry_run,
@@ -137,6 +145,13 @@ fn status_view(ui: &mut egui::Ui, status: &WhipStatus, now_ms: i64) -> bool {
             )
             .clicked();
     });
+    if status.network_offline {
+        ui.weak(format!(
+            "offline — will resume {} dwarves{}",
+            status.network_waiting,
+            if status.dry_run { " (dry run)" } else { "" }
+        ));
+    }
     if !status.escalated.is_empty() {
         let list: Vec<&str> = status.escalated.iter().map(String::as_str).collect();
         form::callout(ui, Tone::Danger, &format!("Escalated: {}", list.join(", ")));
