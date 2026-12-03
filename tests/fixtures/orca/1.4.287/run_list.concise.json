@@ -1,0 +1,12 @@
+{
+  "ok": true,
+  "result": {
+    "runs": [
+      {
+        "id": "run_11a8c311b758",
+        "objective": "Full record fixture"
+      }
+    ],
+    "nextCursor": "eyJjcmVhdGVkQXQiOiIyMDI2LTEwLTI5IDE0OjU2OjE5IiwiaWQiOiJydW5fNmEzNzQ2N2I0YjM5In0"
+  }
+}

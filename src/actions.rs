@@ -884,7 +884,7 @@ printf '%s\n' '{{"ok":true,"result":{{"send":{{"accepted":{accepted}}}}}}}'
         };
         assert_eq!(
             stop.cli_args(),
-            vec!["orchestration", "worker-stop", "--dispatch=d1"]
+            vec!["orchestration", "worker-stop", "--full", "--dispatch=d1"]
         );
         assert_eq!(stop.handle(), "t1");
         let bare = Action::WorkerStop {
