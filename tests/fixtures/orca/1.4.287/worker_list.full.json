@@ -1,0 +1,50 @@
+{
+  "id": "862660bc-6eb0-4752-8651-4e5ec964f920",
+  "ok": true,
+  "result": {
+    "workers": [
+      {
+        "dispatchId": "ctx_d9cb97fa17bf",
+        "taskId": "task_f16bbc628f7c",
+        "runId": "run_de6b5d03cf99",
+        "workerState": "succeeded",
+        "dispatchStatus": "completed",
+        "agentTerminalHandle": "term_99674984-0591-4549-a241-cffccf87ba7c",
+        "terminalState": "retained",
+        "coordinatedFrom": null,
+        "resource": {
+          "id": "wtr_e48b30a88e2a",
+          "ownershipState": "external",
+          "releaseState": "not_requested",
+          "retainedReason": "external_terminal",
+          "terminalHandle": "term_99674984-0591-4549-a241-cffccf87ba7c",
+          "worktreeId": "fixture-repo::/fixture/worktree",
+          "endpointId": "faf4cca9-181d-41a7-aff4-2d225928f256",
+          "endpointIncarnation": "fixture-repo::/fixture/worktree@@fixture-process",
+          "originDispatchId": "ctx_d9cb97fa17bf",
+          "ownerDispatchId": "ctx_d9cb97fa17bf",
+          "priorOwnerDispatchIds": [],
+          "releaseRequestedAt": null,
+          "releaseCompletedAt": null,
+          "releaseError": null,
+          "recoveryAttemptCount": 0,
+          "lastRecoveryAt": null,
+          "autoReleaseAt": null,
+          "archive": {
+            "source": null,
+            "status": null
+          }
+        }
+      }
+    ],
+    "counts": {
+      "active": 1,
+      "retained": 198,
+      "release_unknown": 6,
+      "released": 288
+    }
+  },
+  "_meta": {
+    "runtimeId": "ce00a48d-bc68-4558-9727-ebcf6feb8194"
+  }
+}

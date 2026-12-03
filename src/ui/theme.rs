@@ -104,10 +104,12 @@ pub fn bold_family(ctx: &egui::Context) -> egui::FontFamily {
 
 /// The style for one system theme: shared type, spacing and shape, themed palette.
 pub fn style(theme: egui::Theme) -> egui::Style {
-    let mut style = egui::Style::default();
-    style.visuals = match theme {
-        egui::Theme::Dark => dark(),
-        egui::Theme::Light => light(),
+    let mut style = egui::Style {
+        visuals: match theme {
+            egui::Theme::Dark => dark(),
+            egui::Theme::Light => light(),
+        },
+        ..Default::default()
     };
     style.spacing.item_spacing = vec2(8.0, 6.0);
     style.spacing.button_padding = vec2(10.0, 5.0);
