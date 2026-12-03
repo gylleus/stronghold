@@ -330,6 +330,14 @@ impl Forwarder {
         actions
     }
 
+    /// A whip safety hold postponed input before any send. Keep the durable events queued
+    /// without counting it as a delivery failure or leaving an in-flight attempt behind.
+    pub fn defer(&mut self, keys: &[String]) {
+        for key in keys {
+            self.in_flight.remove(key);
+        }
+    }
+
     /// Records how a `Forward` of `keys` to `handle` went. Sent marks the events forwarded and
     /// clears the Runs' failures; an error keeps them pending and backs the Runs off.
     pub fn record(

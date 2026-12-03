@@ -69,10 +69,70 @@ pub(super) fn accepts_nudge(terminal: &Terminal, screen: &TerminalRead) -> bool 
     }
 }
 
+/// Recovery also requires the same terminal incarnation and a still-current connection
+/// error. This guard runs on the fresh screen immediately before typing `continue`.
+pub(super) fn accepts_network_resume(
+    observed: &Terminal,
+    terminal: &Terminal,
+    screen: &TerminalRead,
+) -> bool {
+    observed.handle == terminal.handle
+        && observed.pty_id == terminal.pty_id
+        && observed.incarnation_id == terminal.incarnation_id
+        && !screen.limited
+        && accepts_nudge(terminal, screen)
+        && crate::detect::connection_error(&screen.tail, terminal.effective_identity()).is_some()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn recovery_rechecks_error_draft_prompt_process_and_incarnation() {
+        for (agent, glyph) in [(AgentIdentity::Claude, "❯"), (AgentIdentity::Codex, "›")] {
+            let terminal = Terminal {
+                handle: "t".into(),
+                pty_id: Some("pty".into()),
+                connected: true,
+                writable: true,
+                agent_process: AgentProcess::Running {
+                    agent,
+                    foreground: true,
+                },
+                ..Default::default()
+            };
+            let screen: TerminalRead = serde_json::from_value(json!({
+                "status":"running", "source":"screen", "tail":["API Error: Connection error", glyph]
+            }))
+            .unwrap();
+            assert!(accepts_network_resume(&terminal, &terminal, &screen));
+            for change in 0..7 {
+                let mut live = terminal.clone();
+                let mut read = screen.clone();
+                match change {
+                    0 => read.tail = vec!["Finished the task.".into(), glyph.into()],
+                    1 => read.draft = Some("Karl is typing".into()),
+                    2 => {
+                        read.tail = vec![
+                            "Do you want to proceed?".into(),
+                            "❯ 1. Yes".into(),
+                            "2. No".into(),
+                        ]
+                    }
+                    3 => live.agent_process = AgentProcess::Absent,
+                    4 => live.incarnation_id = Some("replacement".into()),
+                    5 => read.limited = true,
+                    _ => read.source = Some(ReadSource::ScreenUnavailable),
+                }
+                assert!(
+                    !accepts_network_resume(&terminal, &live, &read),
+                    "change {change}"
+                );
+            }
+        }
+    }
 
     #[test]
     fn mapped_identity_can_nudge_only_a_live_empty_composer() {

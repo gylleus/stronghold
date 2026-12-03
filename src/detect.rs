@@ -5,8 +5,10 @@
 //! The legacy projection bounds history using a composer heuristic. Structured prompt
 //! parsing additionally recognizes modals and notes editors that reuse composer glyphs.
 
+mod connection;
 mod legacy;
 use crate::orca::AgentIdentity;
+pub use connection::connection_error;
 
 /// What kind of input a waiting terminal asks for.
 #[derive(Debug, Clone, PartialEq, Eq)]

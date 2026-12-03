@@ -35,6 +35,8 @@ pub fn mode_badge(ui: &mut egui::Ui, whip: &WhipSettings) {
 pub(super) fn form(pane: &mut SettingsPane, ui: &mut egui::Ui) -> Option<WhipSettings> {
     let d = &mut pane.whip_draft;
     ui.checkbox(&mut d.enabled, "Enabled");
+    ui.checkbox(&mut d.network_resume, "Resume after connection errors")
+        .on_hover_text("Checks provider reachability without tokens; sends only continue, at most three times. Respects dry run.");
     ui.checkbox(&mut d.dry_run, "Dry run (log nudges, send none)")
         .on_hover_text("Event forwarding to coordinators stays live in dry run");
     if d.enabled && !d.dry_run {
@@ -138,6 +140,13 @@ pub(super) fn status_view(ui: &mut egui::Ui, status: &WhipStatus, now_ms: i64) {
         ui.separator();
         ui.label(format!("{} actions logged", status.actions_logged));
     });
+    if status.network_offline {
+        ui.weak(format!(
+            "offline — will resume {} dwarves{}",
+            status.network_waiting,
+            if status.dry_run { " (dry run)" } else { "" }
+        ));
+    }
     if !status.escalated.is_empty() {
         let list: Vec<&str> = status.escalated.iter().map(String::as_str).collect();
         ui.colored_label(
