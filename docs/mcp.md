@@ -85,6 +85,8 @@ Every tool returns a compact, chat-ready text block. Most also return `structure
 | `clean_worktrees` | `dry_run` (**default true**), `ids` (needed with `dry_run: false`) | – (runs `orca`, `git`, `gh` itself) | destructive |
 | `automations` | – | – (reads Orca directly) | read-only |
 | `board` | `lane` (id or name), `tag` | – (reads `board.json`) | read-only |
+| `board_create_card` | `title`, `description`, `lane` (id or name; default Backlog), `labels`, `tags` | `board_create_card` (refused while the app is down) | not destructive |
+| `board_move_card` | `id` (`B-12`), `lane` (id or name), `note` | `board_move_card` (refused while the app is down) | not destructive, idempotent |
 | `run_automation` | `id` | – (runs Orca directly) | destructive, not idempotent |
 | `create_automation` | `name`, `trigger`, `prompt`, `provider`, exactly one of `repo` / `workspace`, `precheck?` | – (runs Orca directly) | destructive, not idempotent |
 | `graveyard` | `query`, `repo`, `since` (`YYYY-MM-DD`, RFC 3339, or `12h` / `7d` / `2w`), `cause`, `limit` (default 20, max 200) | – (reads the graveyard itself; `graveyard_list` runs the same code) | read-only |
@@ -697,8 +699,15 @@ manual run history in `lorekeeper/schedule.json` under the app data directory.
 ## Board
 
 `board {lane?, tag?}` returns the lanes from left to right with their cards from top to bottom,
-read from `board.json`, so it also works while Stronghold is down. Read-only: only the app writes
-the file. See [board.md](board.md).
+and who made each card, read from `board.json`, so it also works while Stronghold is down.
+
+`board_create_card {title, description?, lane?, labels?, tags?}` adds a card to the bottom of a
+lane (Backlog by default; a lane id or name such as `todo` or `To do`) and returns its id
+(`B-12`). `board_move_card {id, lane, note?}` moves a card to the bottom of another lane; a card
+already there stays put. Both go through the running app, which is `board.json`'s only writer,
+and fail while Stronghold is closed. The app records the caller in the card's history: the King
+(its chat sets `STRONGHOLD_KING_CHAT`), or the dwarf whose Orca terminal called, by its label.
+Neither tool lets the caller say who it is. See [board.md](board.md).
 
 ## Daily standup notes
 

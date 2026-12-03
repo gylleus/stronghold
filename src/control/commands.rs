@@ -178,6 +178,8 @@ pub enum ControlCommand {
     Spawn(crate::spawn::SpawnArgs),
     /// A notification from an agent to the user, through the app's dispatcher.
     Notify(crate::notify::agent::AgentNotice),
+    /// An agent creates or moves a Board card.
+    Board(crate::board::request::BoardRequest),
     /// An agent's question to the user (`ask_user`): notifies them and persists an answerable item for the Envoy.
     Ask(crate::ask::AskRequest),
     /// An agent ending its own session (`finish_session`), or with `dry_run` checking whether
@@ -417,6 +419,9 @@ impl ControlCommand {
             })(),
             "spawn" => crate::spawn::SpawnArgs::parse(params).map(Self::Spawn),
             "notify" => crate::notify::agent::AgentNotice::from_params(params).map(Self::Notify),
+            m @ (crate::board::request::CREATE | crate::board::request::MOVE) => {
+                crate::board::request::BoardRequest::from_params(m, params)?.map(Self::Board)
+            }
             "ask" => crate::ask::AskRequest::from_params(params).map(Self::Ask),
             "finish" => crate::finish::FinishRequest::from_params(params).map(Self::Finish),
             "agent_message" => {

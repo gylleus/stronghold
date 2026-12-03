@@ -1,5 +1,5 @@
-//! The Board: lanes of cards the user creates, edits, filters by tag and drags. Drawn from a
-//! [`Board`]; changes come back as [`Action`]s.
+//! The Board: lanes of cards the user creates, edits, filters by tag and drags, and agents add
+//! through MCP. Drawn from a [`Board`]; the user's changes come back as [`Action`]s.
 
 mod editor;
 #[cfg(test)]
@@ -9,7 +9,7 @@ use std::collections::BTreeSet;
 
 use eframe::egui::{self, DragAndDrop, Id, Rect, Response, Sense, Stroke, Ui, UiBuilder, vec2};
 
-use crate::board::{Board, Card, CardDraft, CardId, Lane};
+use crate::board::{Actor, Board, Card, CardDraft, CardId, Lane};
 use crate::ui::tokens::{self, Tone, radius, space, ty};
 use crate::ui::{icons, kit, widgets};
 use editor::{Editor, Outcome};
@@ -20,7 +20,12 @@ const LANE_MIN_WIDTH: f32 = 210.0;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Action {
     Create(CardDraft),
-    Update(CardId, CardDraft),
+    /// An edit made from `base`, the card as the editor opened it.
+    Update {
+        card: CardId,
+        base: CardDraft,
+        draft: CardDraft,
+    },
     Move {
         card: CardId,
         lane: String,
@@ -151,7 +156,7 @@ impl BoardView {
         match outcome {
             Outcome::Closed => action,
             Outcome::Create(draft) => Some(Action::Create(draft)),
-            Outcome::Update(id, draft) => Some(Action::Update(id, draft)),
+            Outcome::Update { card, base, draft } => Some(Action::Update { card, base, draft }),
             Outcome::Delete(id) => Some(Action::Delete(id)),
         }
     }
@@ -332,11 +337,19 @@ fn tile_contents(ui: &mut Ui, card: &Card, stroke: Stroke) {
             ui.style_mut().interaction.selectable_labels = false;
             ui.set_width(ui.available_width());
             ui.spacing_mut().item_spacing.y = space::XS;
-            kit::text_line(ui, &card.id.to_string(), ty::MONO_SMALL, t.p.text_tertiary);
+            // Rows as tall as their text or pills, not a button.
+            ui.spacing_mut().interact_size.y = 0.0;
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = space::XS;
+                kit::text_line(ui, &card.id.to_string(), ty::MONO_SMALL, t.p.text_tertiary);
+                if let Some((glyph, name)) = card.created_by().and_then(maker) {
+                    ui.add_space(space::XS);
+                    kit::icon_text(ui, glyph, ty::SMALL.size, t.p.text_tertiary);
+                    kit::text_line(ui, &name, ty::SMALL, t.p.text_tertiary);
+                }
+            });
             kit::text(ui, &card.title, ty::LABEL, t.p.text);
             if !card.labels.is_empty() || !card.tags.is_empty() {
-                // Rows as tall as a pill, not a button.
-                ui.spacing_mut().interact_size.y = 0.0;
                 ui.horizontal_wrapped(|ui| {
                     ui.spacing_mut().item_spacing = vec2(space::XS, space::XS);
                     for label in &card.labels {
@@ -348,6 +361,15 @@ fn tile_contents(ui: &mut Ui, card: &Card, stroke: Stroke) {
                 });
             }
         });
+}
+
+/// The icon and name a tile shows for a card an agent made; nothing for the user's own.
+fn maker(by: &Actor) -> Option<(char, String)> {
+    match by {
+        Actor::User => None,
+        Actor::King => Some((icons::CROWN, "King".to_owned())),
+        Actor::Agent { .. } => Some((icons::HARD_HAT, by.name())),
+    }
 }
 
 /// The dragged card under the pointer.

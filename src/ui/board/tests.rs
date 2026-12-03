@@ -63,8 +63,8 @@ impl Run {
         let board = self.board.as_mut().unwrap();
         match action {
             Action::Create(draft) => drop(board.create(draft, Actor::User, 2).unwrap()),
-            Action::Update(id, draft) => {
-                board.update(id, draft, Actor::User, 2).unwrap();
+            Action::Update { card, base, draft } => {
+                board.update(card, &base, draft, Actor::User, 2).unwrap();
             }
             Action::Move { card, lane, before } => {
                 board
@@ -268,4 +268,60 @@ fn a_failed_save_is_shown() {
     });
     output.textures_delta.clear();
     assert!(texts(&output).join("\n").contains("disk full"));
+}
+
+#[test]
+fn cards_agents_made_or_moved_say_who_and_why() {
+    let mut run = Run::new(&[("Mine", "todo", &[])]);
+    let board = run.board.as_mut().unwrap();
+    let ulf = Actor::Agent {
+        name: Some("Ulf Lanewright".into()),
+        terminal: None,
+    };
+    let draft = |title: &str| CardDraft {
+        title: title.into(),
+        lane: "backlog".into(),
+        ..Default::default()
+    };
+    board.create(draft("Ulf's"), ulf.clone(), 1).unwrap();
+    board.create(draft("King's"), Actor::King, 1).unwrap();
+    board
+        .move_with_note(CardId(1), "done", Some("PR #3 merged"), ulf, 2)
+        .unwrap();
+    for shown in ["Ulf Lanewright", "King"] {
+        assert!(run.shows(shown), "{shown}");
+    }
+    assert_eq!(
+        texts(&run.settle())
+            .iter()
+            .filter(|t| t.as_str() == "Ulf Lanewright")
+            .count(),
+        1,
+        "only the card Ulf made names him"
+    );
+    run.click("Mine");
+    let history = texts(&run.settle()).join("\n");
+    assert!(
+        history.contains("Ulf Lanewright moved it from To do to Done: PR #3 merged"),
+        "{history}"
+    );
+}
+
+#[test]
+fn saving_an_edit_keeps_a_move_an_agent_made_while_the_dialog_was_open() {
+    let mut run = Run::new(&[("Fix login", "todo", &[])]);
+    run.click("Fix login");
+    let ulf = Actor::Agent {
+        name: Some("Ulf Lanewright".into()),
+        terminal: None,
+    };
+    let board = run.board.as_mut().unwrap();
+    board
+        .move_with_note(CardId(1), "in_review", None, ulf, 2)
+        .unwrap();
+    run.click("needs-qa");
+    run.click("Save");
+    let card = &run.board.as_ref().unwrap().cards()[0];
+    assert_eq!(card.lane, "in_review");
+    assert_eq!(card.labels, BTreeSet::from(["needs-qa".to_owned()]));
 }

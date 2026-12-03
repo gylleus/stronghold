@@ -61,9 +61,31 @@ fn board() -> Board {
             labels: set(labels),
             tags: set(tags),
         };
-        board.create(draft, Actor::User, 1_764_600_000_000).unwrap();
+        let by = match *title {
+            "Cache search facets" => ulf(),
+            "Retry failed webhook deliveries" => Actor::King,
+            _ => Actor::User,
+        };
+        let lane = draft.lane.clone();
+        let made_in = if by == ulf() { "in_progress" } else { &lane };
+        let draft = CardDraft {
+            lane: made_in.to_owned(),
+            ..draft
+        };
+        let id = board.create(draft, by.clone(), 1_764_600_000_000).unwrap();
+        let note = Some("PR #41 is open and CI is green");
+        board
+            .move_with_note(id, &lane, note, by, 1_764_603_600_000)
+            .unwrap();
     }
     board
+}
+
+fn ulf() -> Actor {
+    Actor::Agent {
+        name: Some("Ulf Lanewright".into()),
+        terminal: None,
+    }
 }
 
 fn main() {

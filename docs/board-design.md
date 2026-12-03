@@ -1,7 +1,8 @@
 # The Board: lanes, labels and lane agents
 
 Status: design agreed with Karl on 2026-11-30. Step 1 is built (bead `myr-seng.1`, 2026-12-02; how to
-use it: [board.md](board.md)); the later steps are not. Rows marked **(default)** are Ulf's
+use it: [board.md](board.md)), and agents can add and move cards since 2026-12-03 (bead
+`myr-seng.2`); the later steps are not. Rows marked **(default)** are Ulf's
 fill-ins, which Karl accepted as starting points. Bead `myr-seng`. Written by Ulf Lanewright
 (Karl's AI agent) against `ba5455ab`.
 
@@ -32,7 +33,8 @@ the playbook's token rule that no agent sits watching for events.
 | Default lanes | Backlog → To do → In progress → In review → Ready to merge → Done, plus a **Needs Karl** flag. Default labels: `needs-review`, `needs-qa`. You can change all of them. |
 | Lane agent instructions | Markdown files in the playbook (`playbook/lanes/<lane>.md`), served by `get_playbook`. Everything else about a lane lives in Settings → Board. |
 | Epics | Epic cards group and link child cards. No agent works on them. They show progress (n of m Done). |
-| Agent-created cards | **(default)** An agent may create a follow-up card, but it lands in **Backlog**. Only you move cards into To do, so auto-pickup never starts work you didn't approve. |
+| Agent-created cards | The King and dwarves create cards with `board_create_card`. A card lands in **Backlog** unless the agent names another lane (Karl, 2026-12-03). The card records who made it. **(default)** Auto-pickup takes a card only if you put it in To do (you created it there or moved it there), so it never starts work you didn't approve. |
+| Agents moving cards | **(default)** Agents move cards with `board_move_card`, with a note that goes in the history under their name. Until step 2's lane rules, nothing checks a move. The tool and the playbook tell agents to move only cards they made or ones you asked them to move. Step 2 adds the lane checks to this same tool. Agents can't edit or delete cards. |
 | Runs and coordinators | **(default)** Kept unchanged, for work outside the Board. The Board doesn't use Runs. Retiring them is a later decision, once the Board has proven itself. |
 | Store | **(default)** `<data dir>/board.json`, written atomically. This matches `review-queue.json`. |
 
@@ -73,6 +75,7 @@ Backlog ──Karl──▶ To do ──auto pickup──▶ In progress ──i
 
 - **To do → In progress.** On each tick, the engine picks eligible cards. A card is eligible when:
   - it isn't claimed;
+  - you put it in To do (an agent's move into To do doesn't count);
   - every card in its `blocked_by` is Done;
   - the lane is under its cap;
   - quota is OK.
@@ -135,13 +138,14 @@ blocks the whole lane.
   A claim is tied to the dwarf. It's released when the dwarf finishes, fails or is closed. If a
   dwarf fails, the card gets a note and the Needs Karl flag; it is never retried silently.
 - **MCP tools** (for lane dwarves and the King):
+  - `board {lane?, tag?}`: a list view (built).
+  - `board_create_card {title, description?, lane?, labels?, tags?}`: lands in Backlog unless
+    a lane is named (built). Later: `epic?`, `blocked_by?`.
+  - `board_move_card {id, lane, note?}` (built, unchecked). From step 2 it's checked against
+    the lane's `moves` and `requires`, and a refusal explains why.
   - `board_card {id}`: the card with its history.
-  - `move_card {id, to, note}`: checked against the lane's `moves` and `requires`. A refusal
-    explains why.
   - `card_note {id, text, kind: finding|note}`: adds to the history.
   - `card_label {id, add?, remove?}`.
-  - `create_card {title, description, tags, epic?, blocked_by?}`: always lands in Backlog.
-  - `board {lane?, tag?}`: a list view.
 - **Existing parts reused:**
   - The **review queue** supplies the facts behind Ready to merge.
   - The **whip** treats lane dwarves like any other dwarf (parked ones are exempt).
@@ -181,7 +185,8 @@ blocks the whole lane.
 ## Build slices
 
 1. **Store and view** (built). `board.json`, the Board view, manual cards, lanes, tags and drag.
-   No agents.
+   Then **agent cards** (built): `board_create_card` and `board_move_card` through the app, with
+   the maker on the tile and every change in the history. No lane agents.
 2. **One lane agent.** The engine, claims, `move_card` / `card_note`, the In review lane with a
    fresh reviewer, the bounce limit and Needs Karl.
 3. **Implementers.** Auto-pickup from To do, `per_card` sessions with park and wake, worktree per

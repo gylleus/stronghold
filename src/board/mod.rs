@@ -1,6 +1,8 @@
 //! The Board: cards in lanes, saved to `<data dir>/board.json`. The app is the file's only
-//! writer; `stronghold mcp` processes read it. Design: `docs/board-design.md`.
+//! writer; `stronghold mcp` processes read it, and agents' changes reach it through the app.
+//! Design: `docs/board-design.md`.
 
+pub mod request;
 mod store;
 #[cfg(test)]
 mod tests;
@@ -26,6 +28,8 @@ const DEFAULT_LANES: [(&str, &str); 6] = [
 const DEFAULT_LABELS: [&str; 2] = ["needs-review", "needs-qa"];
 
 pub const MAX_TITLE_CHARS: usize = 200;
+/// Longest note on a move.
+pub const MAX_NOTE_CHARS: usize = 1_000;
 /// Longest label or tag.
 pub const MAX_TAG_CHARS: usize = 40;
 
@@ -58,6 +62,16 @@ pub struct Lane {
     pub name: String,
 }
 
+impl Card {
+    /// Who created the card, from its history.
+    pub fn created_by(&self) -> Option<&Actor> {
+        self.history
+            .first()
+            .filter(|e| matches!(e.what, Change::Created { .. }))
+            .map(|e| &e.by)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Card {
     pub id: CardId,
@@ -86,17 +100,46 @@ pub struct Event {
 }
 
 /// Who changed a card.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Actor {
     User,
+    King,
+    /// A dwarf or another agent, through the MCP tools.
+    Agent {
+        /// Its label, e.g. "Ulf Lanewright"; `None` when Stronghold couldn't tell who called.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        name: Option<String>,
+        /// Its Orca terminal handle.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        terminal: Option<String>,
+    },
+}
+
+impl Actor {
+    /// Who it is, for a sentence: the user's name, "the King", or the agent's label.
+    pub fn name(&self) -> String {
+        match self {
+            Self::User => crate::user::name(),
+            Self::King => "the King".to_owned(),
+            Self::Agent { name, .. } => name.clone().unwrap_or_else(|| "an agent".to_owned()),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "change", rename_all = "snake_case")]
 pub enum Change {
-    Created { lane: String },
-    Moved { from: String, to: String },
+    Created {
+        lane: String,
+    },
+    Moved {
+        from: String,
+        to: String,
+        /// Why, when an agent said.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        note: Option<String>,
+    },
 }
 
 /// The fields a person edits.
@@ -156,6 +199,16 @@ impl Board {
         self.lanes.iter().find(|l| l.id == id)
     }
 
+    /// The lane `text` names: its id, or its name in any case (`todo`, `To do`, `to do`).
+    pub fn find_lane(&self, text: &str) -> Option<&Lane> {
+        let text = text.trim();
+        self.lane(text).or_else(|| {
+            self.lanes
+                .iter()
+                .find(|l| l.name.eq_ignore_ascii_case(text))
+        })
+    }
+
     pub fn cards(&self) -> &[Card] {
         &self.cards
     }
@@ -205,28 +258,37 @@ impl Board {
         Ok(id)
     }
 
-    /// Saves an edit; a changed lane moves the card to that lane's bottom. Returns whether
-    /// anything changed.
+    /// Saves an edit made from `base`, the card as the editor opened it: only the fields the
+    /// edit changed are written, so a move an agent made meanwhile stays. A changed lane moves
+    /// the card to that lane's bottom. Returns whether anything changed.
     pub fn update(
         &mut self,
         id: CardId,
+        base: &CardDraft,
         draft: CardDraft,
         by: Actor,
         now_ms: i64,
     ) -> Result<bool, String> {
         let draft = self.checked(draft)?;
         let card = self.card_mut(id)?;
-        if CardDraft::from(&*card) == draft {
-            return Ok(false);
+        let before = CardDraft::from(&*card);
+        if draft.title != base.title.trim() {
+            card.title = draft.title;
         }
-        card.title = draft.title;
-        card.description = draft.description;
-        card.labels = draft.labels;
-        card.tags = draft.tags;
-        if card.lane != draft.lane {
+        if draft.description != base.description.trim_end() {
+            card.description = draft.description;
+        }
+        if draft.labels != base.labels {
+            card.labels = draft.labels;
+        }
+        if draft.tags != base.tags {
+            card.tags = draft.tags;
+        }
+        if draft.lane != base.lane && card.lane != draft.lane {
             self.move_card(id, &draft.lane, None, by, now_ms)?;
         }
-        Ok(true)
+        let card = self.card(id).expect("the card was just edited");
+        Ok(CardDraft::from(card) != before)
     }
 
     /// Puts a card in `lane`, above `before` or at the bottom. Returns whether it moved.
@@ -236,6 +298,41 @@ impl Board {
         lane: &str,
         before: Option<CardId>,
         by: Actor,
+        now_ms: i64,
+    ) -> Result<bool, String> {
+        self.place(id, lane, before, by, None, now_ms)
+    }
+
+    /// Moves a card to the bottom of another lane, saying why in its history. A card already in
+    /// `lane` stays where it is. Returns whether it moved.
+    pub fn move_with_note(
+        &mut self,
+        id: CardId,
+        lane: &str,
+        note: Option<&str>,
+        by: Actor,
+        now_ms: i64,
+    ) -> Result<bool, String> {
+        let note = note.map(str::trim).filter(|n| !n.is_empty());
+        if note.is_some_and(|n| n.chars().count() > MAX_NOTE_CHARS) {
+            return Err(format!("A note has at most {MAX_NOTE_CHARS} characters"));
+        }
+        let card = self
+            .card(id)
+            .ok_or_else(|| format!("There is no card {id}"))?;
+        if card.lane == lane {
+            return Ok(false);
+        }
+        self.place(id, lane, None, by, note.map(str::to_owned), now_ms)
+    }
+
+    fn place(
+        &mut self,
+        id: CardId,
+        lane: &str,
+        before: Option<CardId>,
+        by: Actor,
+        note: Option<String>,
         now_ms: i64,
     ) -> Result<bool, String> {
         if self.lane(lane).is_none() {
@@ -255,6 +352,7 @@ impl Board {
                 what: Change::Moved {
                     from: std::mem::replace(&mut card.lane, lane.to_owned()),
                     to: lane.to_owned(),
+                    note,
                 },
             });
         }
