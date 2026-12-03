@@ -1,5 +1,5 @@
 //! The King pane's header; rarely used actions sit in its overflow menu. In a dock, the tab
-//! strip carries the state, New chat and the menu instead.
+//! strip carries the state and menu; New chat stays in the pane where it always fits.
 
 use eframe::egui::{self, Align, Layout, Rect, Response, Sense, Ui, UiBuilder, pos2, vec2};
 
@@ -10,6 +10,8 @@ use crate::ui::kit::{self, Face, Kind};
 use crate::ui::tokens::{self, Tone, Weight, height, space, ty};
 
 const HEIGHT: f32 = 52.0;
+const NEW_CHAT_TOOLTIP: &str = "Clear the conversation and start a fresh King session. \
+                               Stops the current turn if one is running.";
 
 const AUTO_TOOLTIP: &str = "Auto mode: every tool call of the King's (Stronghold sends, keys, \
                             closes, spawns and whip changes, file reads, web fetches, other MCP \
@@ -22,7 +24,14 @@ pub(super) fn header(
     docked: bool,
     actions: &mut Vec<ChatAction>,
 ) {
-    if !docked {
+    if docked {
+        ui.horizontal(|ui| {
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                new_chat_button(ui, actions);
+            });
+        });
+        ui.add_space(space::SM);
+    } else {
         header_row(ui, view, actions);
     }
     if let SessionState::Unavailable(hint) = view.state {
@@ -53,17 +62,7 @@ fn header_row(ui: &mut Ui, view: &ChatView<'_>, actions: &mut Vec<ChatAction>) {
     );
     right.spacing_mut().item_spacing.x = space::SM;
     overflow_menu(&mut right, view, actions);
-    if right
-        .add(
-            kit::button(Kind::Secondary, "New chat")
-                .icon(icons::PLUS)
-                .small(),
-        )
-        .on_hover_text("Start a fresh conversation")
-        .clicked()
-    {
-        actions.push(ChatAction::NewChat);
-    }
+    new_chat_button(&mut right, actions);
     right.add_space(space::XS);
     auto_switch(&mut right, view.auto_mode, actions);
     let used = right.min_rect().width() + space::LG;
@@ -102,6 +101,20 @@ fn header_row(ui: &mut Ui, view: &ChatView<'_>, actions: &mut Vec<ChatAction>) {
         .hline(rect.x_range(), rect.bottom() - 0.5, t.hairline());
 }
 
+fn new_chat_button(ui: &mut Ui, actions: &mut Vec<ChatAction>) {
+    if ui
+        .add(
+            kit::button(Kind::Secondary, "New chat")
+                .icon(icons::PLUS)
+                .small(),
+        )
+        .on_hover_text(NEW_CHAT_TOOLTIP)
+        .clicked()
+    {
+        actions.push(ChatAction::NewChat);
+    }
+}
+
 /// The pill's hover: why the session crashed, else what it is.
 fn state_hover(state: &SessionState, model: Option<&str>) -> String {
     match (state, model.map(str::trim).filter(|m| !m.is_empty())) {
@@ -111,27 +124,22 @@ fn state_hover(state: &SessionState, model: Option<&str>) -> String {
     }
 }
 
-/// The King's state pill and New chat button for a dock's tab strip, right-aligned in `area`;
-/// nothing when they don't fit.
+/// The King's state pill for a dock's tab strip, right-aligned in `area`;
+/// nothing when it doesn't fit. New chat lives in the pane independently of tab-strip space.
 pub fn king_strip(
     ui: &mut Ui,
     area: Rect,
     state: &SessionState,
     running: bool,
     model: Option<&str>,
-) -> Option<ChatAction> {
-    // Short of room, the + goes first (New chat is in the menu too), then the pill.
-    let draw = |ui: &mut Ui, plus: bool| {
+) {
+    let draw = |ui: &mut Ui| {
         ui.spacing_mut().item_spacing.x = space::SM;
         let (text, tone) = state_look(state, running);
         kit::pill(ui, tone, true, &text).on_hover_text(state_hover(state, model));
-        plus && ui
-            .add(kit::icon_button(icons::PLUS).small())
-            .on_hover_text("New chat")
-            .clicked()
     };
     let ltr = Layout::left_to_right(Align::Center);
-    let width = |ui: &mut Ui, plus: bool| {
+    let width = {
         let mut probe = ui.new_child(
             UiBuilder::new()
                 .max_rect(area)
@@ -139,20 +147,19 @@ pub fn king_strip(
                 .sizing_pass()
                 .invisible(),
         );
-        draw(&mut probe, plus);
+        draw(&mut probe);
         probe.min_rect().width()
     };
-    let (plus, width) = [true, false]
-        .into_iter()
-        .map(|plus| (plus, width(ui, plus)))
-        .find(|(_, width)| *width <= area.width())?;
+    if width > area.width() {
+        return;
+    }
     let placed = Rect::from_min_max(pos2(area.right() - width, area.top()), area.max);
     let mut strip = ui.new_child(UiBuilder::new().max_rect(placed).layout(ltr));
-    draw(&mut strip, plus).then_some(ChatAction::NewChat)
+    draw(&mut strip);
 }
 
-/// The King's actions as `···` menu items, and the one picked. `docked`: there is no header
-/// row, so the menu also carries New chat and Auto, styled as the dock's pane menu.
+/// The King's actions as `···` menu items, and the one picked. Docked, the menu also
+/// keeps New chat and Auto, styled as the dock's pane menu.
 pub fn king_menu(
     ui: &mut Ui,
     state: &SessionState,
@@ -164,7 +171,7 @@ pub fn king_menu(
     if docked
         && ui
             .button("New chat")
-            .on_hover_text("Start a fresh conversation")
+            .on_hover_text(NEW_CHAT_TOOLTIP)
             .clicked()
     {
         pick = Some(ChatAction::NewChat);

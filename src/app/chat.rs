@@ -117,18 +117,16 @@ impl AppChat {
         self.panel.docked = docked;
     }
 
-    /// The King's state pill and New chat in `area` of the dock's tab strip.
+    /// The King's state pill in `area` of the dock's tab strip.
     pub(super) fn strip(&mut self, ui: &mut egui::Ui, area: egui::Rect) {
         let transcript = &self.session.transcript;
-        if let Some(action) = king_strip(
+        king_strip(
             ui,
             area,
             &self.session.state,
             transcript.running,
             transcript.model.as_deref(),
-        ) {
-            self.run(action);
-        }
+        );
     }
 
     /// The King's items in the dock's `···` menu; true when one was picked.
