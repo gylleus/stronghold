@@ -1,6 +1,10 @@
-//! The update pill is independent of the review badge and exposes no control/MCP action.
+//! The status bar's update item and its menu; no control/MCP action.
 use crate::update::{self, Event, Snapshot, Worker};
 use eframe::egui;
+
+use crate::ui::kit;
+use crate::ui::tokens::{self, Tone, space, ty};
+use crate::ui::widgets::{self, hint};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Action {
@@ -8,32 +12,18 @@ pub enum Action {
     Install,
 }
 
-pub fn pill(
-    ui: &mut egui::Ui,
-    state: &Snapshot,
-    installing: bool,
-    log: &str,
-    error: Option<&str>,
-) -> Option<Action> {
-    let label = if installing {
+/// The status bar item's text, `None` when the build is current.
+pub fn label(state: &Snapshot, installing: bool, error: Option<&str>) -> Option<String> {
+    if installing {
         Some("Installing update…".into())
     } else if error.is_some() {
         Some("Update failed · Details".into())
     } else {
         state.label()
-    }?;
-    let mut action = None;
-    ui.menu_button(
-        egui::RichText::new(label).color(ui.visuals().warn_fg_color),
-        |ui| {
-            ui.set_max_width(480.0);
-            details(ui, state, installing, log, error, &mut action);
-        },
-    );
-    action
+    }
 }
 
-/// Shared by the popover and the scratch screenshot example.
+/// Shared by the menu and the scratch screenshot example.
 pub fn details(
     ui: &mut egui::Ui,
     state: &Snapshot,
@@ -42,43 +32,56 @@ pub fn details(
     error: Option<&str>,
     action: &mut Option<Action>,
 ) {
-    ui.label(format!("Window build: {}", update::Build::current().commit));
+    let t = tokens::of(ui);
+    ui.spacing_mut().item_spacing.y = space::XS;
+    let line = |ui: &mut egui::Ui, text: &str| {
+        kit::text(ui, text, ty::UI, t.p.text);
+    };
+    line(
+        ui,
+        &format!("Window build: {}", update::Build::current().commit),
+    );
     if let Some(commit) = &state.installed_commit {
-        ui.label(format!("Installed: {commit}"));
+        line(ui, &format!("Installed: {commit}"));
     }
-    ui.weak(state.installed_binary.display().to_string());
+    hint(ui, &state.installed_binary.display().to_string());
     if let Some(mtime) = state
         .installed_mtime
         .and_then(|t| jiff::Timestamp::from_second(t as i64).ok())
     {
-        ui.weak(format!("Installed binary changed: {mtime}"));
+        hint(ui, &format!("Installed binary changed: {mtime}"));
     }
     if state.restart_ready
         && ui
-            .add_enabled(!installing, egui::Button::new("Restart"))
+            .add_enabled(
+                !installing,
+                kit::button(kit::Kind::Primary, "Restart").small(),
+            )
             .clicked()
     {
         *action = Some(Action::Restart);
         ui.close();
     }
     if state.commits_behind > 0 {
-        ui.separator();
-        ui.label("Not installed from main:");
+        ui.add_space(space::XS);
+        kit::hairline(ui);
+        ui.add_space(space::XS);
+        kit::caption(ui, "Not installed from main");
         egui::ScrollArea::vertical()
             .id_salt("update_merges")
             .max_height(180.0)
             .show(ui, |ui| {
                 for subject in &state.merges {
-                    ui.label(subject);
+                    kit::text(ui, subject, ty::SMALL, t.p.text_secondary);
                 }
                 if state.merges.is_empty() {
-                    ui.label(format!("{} commits", state.commits_behind));
+                    line(ui, &format!("{} commits", state.commits_behind));
                 }
             });
         if ui
             .add_enabled(
                 !installing && state.main_checkout.is_some(),
-                egui::Button::new("Install & restart"),
+                kit::button(kit::Kind::Primary, "Install & restart").small(),
             )
             .clicked()
         {
@@ -88,14 +91,14 @@ pub fn details(
     if installing {
         ui.horizontal(|ui| {
             ui.spinner();
-            ui.label("Building and installing; this may take a few minutes.");
+            hint(ui, "Building and installing; this may take a few minutes.");
         });
     }
     if let Some(error) = error {
-        ui.colored_label(ui.visuals().error_fg_color, error);
+        widgets::callout_text(ui, Tone::Danger, error);
     }
     if let Some(error) = &state.error {
-        ui.weak(error);
+        hint(ui, error);
     }
     if !log.is_empty() {
         egui::ScrollArea::vertical()
@@ -103,7 +106,7 @@ pub fn details(
             .max_height(180.0)
             .stick_to_bottom(true)
             .show(ui, |ui| {
-                ui.monospace(log);
+                kit::code_block(ui, None, log);
             });
     }
 }
@@ -165,14 +168,23 @@ impl UpdatePill {
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
         }
     }
-    pub fn show(&mut self, ui: &mut egui::Ui) {
-        match pill(
+    pub fn label(&self) -> Option<String> {
+        label(&self.snapshot, self.installing, self.error.as_deref())
+    }
+
+    /// The status bar item's menu: build details, Restart, Install & restart.
+    pub fn menu(&mut self, ui: &mut egui::Ui) {
+        ui.set_max_width(480.0);
+        let mut action = None;
+        details(
             ui,
             &self.snapshot,
             self.installing,
             &self.log,
             self.error.as_deref(),
-        ) {
+            &mut action,
+        );
+        match action {
             Some(Action::Restart) => self.restart(ui.ctx()),
             Some(Action::Install) => {
                 if let Some(repo) = self.snapshot.main_checkout.clone()

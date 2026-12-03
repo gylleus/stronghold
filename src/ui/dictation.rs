@@ -275,6 +275,7 @@ pub fn level_meter(ui: &mut egui::Ui, level: f32) {
     let (rect, _) = ui.allocate_exact_size(egui::vec2(40.0, 14.0), egui::Sense::hover());
     let lit = (level.clamp(0.0, 1.0) * BARS as f32).ceil() as usize;
     let w = rect.width() / BARS as f32;
+    let accent = crate::ui::tokens::of(ui).p.accent;
     for i in 0..BARS {
         let h = rect.height() * (0.4 + 0.6 * (i as f32 + 1.0) / BARS as f32);
         let bar = egui::Rect::from_min_size(
@@ -282,7 +283,7 @@ pub fn level_meter(ui: &mut egui::Ui, level: f32) {
             egui::vec2(w - 2.0, h),
         );
         let color = if i < lit {
-            ui.visuals().selection.bg_fill
+            accent
         } else {
             ui.visuals().widgets.inactive.bg_fill
         };

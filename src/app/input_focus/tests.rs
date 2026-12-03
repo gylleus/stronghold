@@ -207,8 +207,10 @@ impl Harness {
                 ui::chat::ChatView {
                     transcript: &Default::default(),
                     state: &crate::chat::SessionState::Ready,
-                    is_node: &|_| false,
+                    node_labels: &[],
+                    node_name: &|_| None,
                     auto_mode: false,
+                    speak_replies: false,
                 },
             );
         } else if let Some(node) = self.selected.as_ref().and_then(|id| self.snapshot.node(id)) {
@@ -223,7 +225,7 @@ impl Harness {
                     sampled_pending: None,
                     prompt_transcript: None,
                     conversation: None,
-                    is_node: &|_| false,
+                    names: &|_| None,
                     review_rows: &[],
                 },
                 0,

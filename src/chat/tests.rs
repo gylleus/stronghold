@@ -560,6 +560,34 @@ fn new_chat_starts_a_fresh_session_and_forgets_allowances() {
 }
 
 #[test]
+fn new_chat_stops_a_running_turn_and_accepts_a_fresh_message() {
+    let fake = Fake::new();
+    let mut chat = ChatSession::spawn(fake.config(&[]), None);
+    wait_until(&mut chat, "ready", |c| c.state == SessionState::Ready);
+    assert!(chat.send("permit"));
+    wait_until(&mut chat, "pending permission", |c| {
+        c.transcript.pending_permission().is_some()
+    });
+    assert!(chat.transcript.running);
+    let old_pid = fake.pid();
+    let first = session::SessionStore::open(&fake.root.join("chat")).record;
+
+    chat.new_chat();
+    assert!(chat.transcript.items.is_empty());
+    assert!(!chat.transcript.running);
+    wait_until(&mut chat, "fresh session", |c| {
+        c.state == SessionState::Ready && fake.args_log().len() == 2
+    });
+    assert!(!alive(&old_pid), "the old turn's process must stop");
+    let second = session::SessionStore::open(&fake.root.join("chat")).record;
+    assert_ne!(first.session_id, second.session_id);
+    assert!(chat.transcript.pending_permission().is_none());
+    assert!(chat.send("ping"));
+    wait_until(&mut chat, "fresh reply", |c| !c.transcript.running);
+    assert_eq!(last_result(&chat).as_deref(), Some("pong"));
+}
+
+#[test]
 fn compact_sends_the_bare_slash_command_even_in_auto_mode() {
     let fake = Fake::new();
     let mut chat = ChatSession::spawn(fake.config(&[]), None);

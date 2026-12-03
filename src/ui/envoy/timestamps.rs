@@ -47,12 +47,17 @@ pub(super) fn header(
     created: Option<i64>,
     updated: Option<i64>,
 ) {
-    let (label, tooltip) = display_text(created, updated);
     ui.horizontal_wrapped(|ui| {
         ui.strong(title.into());
-        ui.label(egui::RichText::new(label).small().weak())
-            .on_hover_text(tooltip);
+        age(ui, created, updated);
     });
+}
+
+/// How long ago something was created and updated, absolute times on hover.
+pub(super) fn age(ui: &mut Ui, created: Option<i64>, updated: Option<i64>) {
+    let (label, tooltip) = display_text(created, updated);
+    ui.label(egui::RichText::new(label).small().weak())
+        .on_hover_text(tooltip);
     ui.ctx()
         .request_repaint_after(std::time::Duration::from_secs(60));
 }
@@ -64,6 +69,31 @@ pub(super) fn display_text(created: Option<i64>, updated: Option<i64>) -> (Strin
         crate::control::server::now_ms(),
         &TimeZone::system(),
     )
+}
+
+/// Day heading: "Today", "Yesterday", the local date, or "Time unknown".
+pub(super) fn day(ms: Option<i64>) -> String {
+    day_label(ms, crate::control::server::now_ms(), &TimeZone::system())
+}
+
+fn day_label(ms: Option<i64>, now: i64, zone: &TimeZone) -> String {
+    let date = |ms| {
+        Timestamp::from_millisecond(ms)
+            .ok()
+            .map(|t| t.to_zoned(zone.clone()).date())
+    };
+    let (Some(day), Some(today)) = (ms.and_then(date), date(now)) else {
+        return "Time unknown".into();
+    };
+    if day == today {
+        "Today".into()
+    } else if today.yesterday().is_ok_and(|yesterday| yesterday == day) {
+        "Yesterday".into()
+    } else if day.year() == today.year() {
+        day.strftime("%b %-d").to_string()
+    } else {
+        day.strftime("%b %-d %Y").to_string()
+    }
 }
 
 fn timestamp_text(
@@ -157,6 +187,22 @@ mod tests {
         let summer = timestamp_text(Some(ms("2025-07-10T13:32:00Z")), None, now, &zone);
         assert_eq!(summer.0, "Jul 10 2025 15:32");
         assert!(summer.1.ends_with("+02:00"));
+    }
+
+    #[test]
+    fn days_are_local_today_yesterday_or_a_date() {
+        let zone = TimeZone::get("Europe/Stockholm").unwrap();
+        let now = ms("2026-11-12T12:00:00Z");
+        for (at, expected) in [
+            ("2026-11-12T00:30:00Z", "Today"),
+            ("2026-11-11T22:59:00Z", "Yesterday"),
+            ("2026-11-11T23:00:00Z", "Today"),
+            ("2026-11-10T22:59:00Z", "Nov 10"),
+            ("2025-11-12T12:00:00Z", "Nov 12 2025"),
+        ] {
+            assert_eq!(day_label(Some(ms(at)), now, &zone), expected, "{at}");
+        }
+        assert_eq!(day_label(None, now, &zone), "Time unknown");
     }
 
     #[test]

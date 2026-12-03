@@ -19,8 +19,8 @@ The maintainer's rule for every agent working in this repo. It is the repository
 it overrides the "Conservative" default below for commits and the local merge (not for pushes):
 
 1. Work on your own branch in your worktree; commit there.
-2. Run the gates, all green: `cargo fmt --check`, `cargo clippy --all-targets` (no new
-   warnings; the old `src/ui/theme.rs` one is tracked as a bead), `cargo test`.
+2. Run the gates, all green: `cargo fmt --check`, `cargo clippy --all-targets` (no
+   warnings), `cargo test`.
 3. Merge your branch into `main` directly, in the main checkout at `~/repo/saker/myrstack`:
    `git -C ~/repo/saker/myrstack merge --no-ff <your-branch>`. Leave unrelated uncommitted
    files there (such as `.beads/issues.jsonl`) alone; don't stash, reset or commit them. If the

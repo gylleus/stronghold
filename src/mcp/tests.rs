@@ -446,13 +446,17 @@ fn tools_list_has_every_tool_with_schemas_and_annotations() {
         "whip_agents",
         "spawn_session",
         "focus_agent",
+        "open_line",
         "set_filter",
         "open_whip_settings",
         "alerts",
         "quotas",
         "health",
+        "mcp_status",
         "lorekeeper_report",
+        "lorekeeper_archive",
         "lorekeeper_lookup",
+        "lorekeeper_index",
         "run_lorekeeper",
         "inspector_fix",
         "inspector_nudge",
@@ -511,6 +515,9 @@ fn tools_list_has_every_tool_with_schemas_and_annotations() {
         "run_automation",
         "create_automation",
         "standup",
+        "board",
+        "board_create_card",
+        "board_move_card",
     ];
     assert_eq!(names, expected);
     let reads = [
@@ -522,7 +529,9 @@ fn tools_list_has_every_tool_with_schemas_and_annotations() {
         "alerts",
         "quotas",
         "health",
+        "mcp_status",
         "lorekeeper_lookup",
+        "lorekeeper_index",
         "gates",
         "get_playbook",
         "list_playbook",
@@ -531,6 +540,7 @@ fn tools_list_has_every_tool_with_schemas_and_annotations() {
         "review_queue",
         "king_inbox",
         "standup",
+        "board",
         "quick_commands",
         "automations",
         "reach_out_status",
@@ -558,6 +568,7 @@ fn tools_list_has_every_tool_with_schemas_and_annotations() {
         "run_quick_command",
         "finish_session",
         "run_lorekeeper",
+        "lorekeeper_archive",
         "clean_worktrees",
         "clean_shells",
         "run_automation",
@@ -927,6 +938,18 @@ fn control_errors_map_to_readable_tool_errors() {
     let mut server = McpServer::new(control);
     let r = call(&mut server, "focus_agent", json!({"id": "x"}));
     assert_eq!(text(&r), "Couldn't talk to Stronghold: broken pipe");
+}
+
+#[test]
+fn open_line_is_refused_outside_the_kings_chat() {
+    // Tests never run inside the King's chat, so the marker is absent.
+    assert!(std::env::var_os(crate::chat::config::KING_ENV).is_none());
+    let control = FakeControl::default().reply("open_line", Ok(json!({"connected": "Sir Quill"})));
+    let mut server = McpServer::new(control);
+    let r = call(&mut server, "open_line", json!({"id": "term:t1"}));
+    assert!(is_error(&r));
+    assert!(text(&r).contains("only for the King"), "{}", text(&r));
+    assert!(server.control().calls.is_empty(), "nothing reached the app");
 }
 
 // ---------------------------------------------------------------------------
@@ -4047,4 +4070,194 @@ fn bare_shells_are_visible_without_synthesizing_agent_rows() {
             assert_eq!(data["agents"], json!([]));
         }
     }
+}
+
+#[test]
+fn mcp_status_requires_app_and_does_not_fallback_or_leak_connection_fields() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut control = super::backend::SocketControl::new(dir.path().join("missing.sock"));
+    let output = super::tools::call(
+        &mut control,
+        &crate::review::Origin::default(),
+        "mcp_status",
+        &json!({}),
+    )
+    .unwrap();
+    assert!(output.is_error);
+    assert!(output.text.contains("Stronghold isn't running"));
+    assert!(crate::control::server::READ_METHODS.contains(&"mcp_status"));
+    assert!(!crate::control::server::ACTION_METHODS.contains(&"mcp_status"));
+    assert_eq!(
+        crate::control::ControlCommand::parse("mcp_status", &json!({}))
+            .unwrap()
+            .unwrap(),
+        crate::control::ControlCommand::McpStatus
+    );
+}
+
+/// Saves a live coordinator's question, a closed dwarf's question and a 4-day-old run
+/// failure, and loads them as the app does; returns the store's directory and the queue.
+fn archive_fixture() -> (tempfile::TempDir, crate::attention::AttentionQueue) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join(crate::attention::FILE);
+    let mut store =
+        crate::agent_reports::Store::open(&path.with_file_name(crate::agent_reports::FILE))
+            .unwrap();
+    for handle in [COORDINATOR, "gone"] {
+        let report = crate::agent_reports::Report::new(
+            &json!({"kind": "question", "summary": format!("Question from {handle}")}),
+            crate::review::mark::Origin {
+                terminal_handle: Some(handle.into()),
+                ..Default::default()
+            },
+            NOW - 60_000,
+        )
+        .unwrap();
+        store.accept(report).unwrap();
+    }
+    let mut failure = crate::agent_reports::Report::new(
+        &json!({"kind": "blocked", "summary": "1 failed, no retry"}),
+        crate::review::mark::Origin {
+            terminal_handle: Some("unused".into()),
+            ..Default::default()
+        },
+        NOW - 4 * crate::wrap_up::DAY_MS,
+    )
+    .unwrap();
+    failure.node_id = "run-failures:run-x".into();
+    failure.origin = Default::default();
+    store.reports.push(failure);
+    store.save().unwrap();
+    drop(store);
+    let queue = crate::attention::AttentionQueue::load(path);
+    (dir, queue)
+}
+
+#[test]
+fn attention_queue_and_clan_status_exclude_archived_reports() {
+    let (_dir, queue) = archive_fixture();
+    let mut view = status_view();
+    let coordinator = format!("term:{COORDINATOR}");
+    view.agents
+        .iter_mut()
+        .find(|a| a.id == coordinator)
+        .unwrap()
+        .parked = true;
+    view.set_attention_queue(&queue);
+    let mut server = McpServer::new(HeadlessControl::from_view(view, Arc::new(Screens)));
+    let result = call(&mut server, "attention_queue", json!({}));
+    let status = call(&mut server, "clan_status", json!({}));
+    assert_eq!(
+        result["structuredContent"],
+        status["structuredContent"]["attention_queue"]
+    );
+    let queue = &result["structuredContent"];
+    assert_eq!(queue["archived_count"], 2);
+    assert!(queue.get("archived").is_none());
+    let reports = queue["reports"].as_array().unwrap();
+    assert_eq!(reports.len(), 1);
+    assert_eq!(reports[0]["node_id"], coordinator);
+    assert_eq!(reports[0]["parked"], true, "parked, not archived");
+    assert!(text(&result).contains("Archived reports: 2 (Reports → Archived)"));
+    assert!(text(&result).contains(&format!("Question from {COORDINATOR} · parked")));
+
+    let listed = call(
+        &mut server,
+        "attention_queue",
+        json!({"include_archived": true}),
+    );
+    let archived = listed["structuredContent"]["archived"].as_array().unwrap();
+    let reasons: BTreeSet<_> = archived
+        .iter()
+        .map(|e| e["archive_reason"].as_str().unwrap())
+        .collect();
+    assert_eq!(reasons, BTreeSet::from(["closed", "run_failure"]));
+    assert_eq!(listed["structuredContent"]["archived_count"], 2);
+    let text = text(&listed);
+    assert!(text.contains("Archived reports (restore from Reports → Archived):"));
+    // Ages in the text come from the real clock.
+    assert!(text.contains("`term:gone` · dwarf closed · age "), "{text}");
+    assert!(
+        text.contains("`run-failures:run-x` · run failure · age "),
+        "{text}"
+    );
+}
+
+#[test]
+fn saved_data_without_liveness_archives_by_age_only() {
+    let (_dir, queue) = archive_fixture();
+    // The headless poll failed: no agent is live, so nothing reads as closed.
+    let mut view = view_for(&ClanData::default());
+    assert_eq!(view.clan.live, 0);
+    view.set_attention_queue(&queue);
+    let reports: BTreeSet<_> = view
+        .attention_queue
+        .reports
+        .iter()
+        .map(|e| e.node_id.as_str())
+        .collect();
+    assert_eq!(
+        reports,
+        BTreeSet::from([format!("term:{COORDINATOR}").as_str(), "term:gone"])
+    );
+    assert_eq!(view.attention_queue.archived.len(), 1);
+    assert_eq!(
+        view.attention_queue.archived[0].node_id,
+        "run-failures:run-x"
+    );
+}
+
+#[test]
+fn the_view_and_the_window_agree_on_what_is_archived() {
+    let (dir, mut queue) = archive_fixture();
+    // CODEX stands in for the Envoy, with a 4-day-old report of its own.
+    let envoy = format!("term:{CODEX}");
+    let report = crate::agent_reports::Report::new(
+        &json!({"kind": "blocked", "summary": "A relay expired"}),
+        crate::review::mark::Origin {
+            terminal_handle: Some(CODEX.into()),
+            ..Default::default()
+        },
+        NOW - 4 * crate::wrap_up::DAY_MS,
+    )
+    .unwrap();
+    crate::agent_reports::Store::open(&dir.path().join(crate::agent_reports::FILE))
+        .unwrap()
+        .accept(report)
+        .unwrap();
+    queue.reload_reports().unwrap();
+    let mut snapshot = ClanSnapshot::build(&clan(), NOW);
+    for node in snapshot.nodes.iter_mut().filter(|n| n.id.as_str() == envoy) {
+        node.kind = crate::model::NodeKind::Envoy;
+    }
+    let mut view = status_view();
+    for agent in view.agents.iter_mut().filter(|a| a.id == envoy) {
+        agent.kind = "envoy".into();
+    }
+    view.set_attention_queue(&queue);
+    let window: BTreeSet<_> = queue
+        .ordered_entries()
+        .iter()
+        .filter_map(|e| e.report.as_ref())
+        .filter(|r| {
+            let reporter = crate::attention::needs::Reporter::of(&snapshot, &r.node_id);
+            queue.restores().archive_reason(r, reporter, NOW).is_some()
+        })
+        .map(|r| r.id.clone())
+        .collect();
+    let mcp: BTreeSet<_> = view
+        .attention_queue
+        .archived
+        .iter()
+        .map(|e| e.report.as_ref().unwrap().item_id.clone().unwrap())
+        .collect();
+    assert_eq!(window.len(), 3);
+    assert_eq!(window, mcp);
+    assert!(
+        view.attention_queue
+            .archived
+            .iter()
+            .any(|e| e.report.as_ref().unwrap().archive_reason
+                == Some(crate::attention::needs::ArchiveReason::EnvoyReport))
+    );
 }

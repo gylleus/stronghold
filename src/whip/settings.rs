@@ -3,7 +3,7 @@
 //!
 //! Stored as JSON in the user's config dir (`~/Library/Application Support/Stronghold/settings.json`
 //! on macOS) with one top-level key per section (`whip`, `king`, `voice`, `notifications`, `envoy`,
-//! `spawn`, `dwarves`, `art`, `keyboard`, `user`). Missing sections and fields take their defaults, so older files load. A missing file gives the defaults; an
+//! `spawn`, `dwarves`, `art`, `keyboard`, `user`, `interface_palette`). Missing sections and fields take their defaults, so older files load. A missing file gives the defaults; an
 //! unreadable or invalid one gives the defaults plus a warning.
 
 use std::fs;
@@ -33,11 +33,15 @@ pub struct Settings {
     pub keyboard: crate::ui::keys::bindings::Settings,
     /// Plain terminal lanterns stay visible by default, without counting as dwarves.
     pub hide_plain_terminals: bool,
+    /// Settings → General → Interface colours. The hold's pixel art has its own `art.palette`.
+    pub interface_palette: crate::ui::tokens::Direction,
     pub whip: WhipSettings,
     /// The King's chat process: model and effort. Saved as `queen` before the dwarf theme.
     #[serde(alias = "queen")]
     pub king: KingSettings,
     pub voice: VoiceSettings,
+    /// Suggested replies to dwarves.
+    pub suggest: crate::suggest::Settings,
     /// How notifications reach the user: pop-ups, sounds, quiet mode.
     pub notifications: NotifySettings,
     /// The Envoy session and its channels.

@@ -119,6 +119,7 @@ pub fn tool_definitions() -> Vec<Value> {
     all.extend(super::quick_commands::definitions());
     all.extend(super::automations::definitions());
     all.push(super::standup::definition());
+    all.extend(super::board::definitions());
     all
 }
 
@@ -467,6 +468,7 @@ impl<C: Control> McpServer<C> {
             .or_else(|| super::quick_commands::call(&mut self.control, name, &args))
             .or_else(|| super::automations::call(name, &args))
             .or_else(|| super::standup::call(&mut self.control, &self.review, name, &args))
+            .or_else(|| super::board::call(&mut self.control, &self.review.origin, name, &args))
             .or_else(|| tools::call(&mut self.control, &self.review.origin, name, &args))
             .ok_or_else(|| (INVALID_PARAMS, format!("unknown tool: {name}")))?;
         let mut output = output;

@@ -1,22 +1,25 @@
 //! The King panel's playbook line ("Playbook 1b0b685 · 3 coordinators current · 1 on an older
 //! version") and the list of agents on an older version (click selects).
 
-use eframe::egui::{RichText, Ui};
+use eframe::egui::Ui;
 
 use crate::model::NodeId;
 use crate::playbook::fetches::{NodeFetch, PlaybookStatus};
 use crate::quota::format_duration;
 use crate::ui::clan_view::kind_label;
+use crate::ui::kit;
+use crate::ui::tokens::{self, Tone, space, ty};
 
 /// The compact line for the King's header; hover lists every agent's newest fetch. Drawn in
 /// the warning colour when someone runs an older version.
 pub fn playbook_line(ui: &mut Ui, status: &PlaybookStatus, now_ms: i64) {
-    let text = RichText::new(status.line()).small();
-    let line = if status.stale().next().is_some() {
-        ui.label(text.color(ui.visuals().warn_fg_color))
+    let t = tokens::of(ui);
+    let color = if status.stale().next().is_some() {
+        t.tone_text(Tone::Warning)
     } else {
-        ui.label(text.weak())
+        t.p.text_tertiary
     };
+    let line = kit::text_line(ui, &status.line(), ty::SMALL, color);
     if !status.nodes.is_empty() {
         line.on_hover_text(hover_text(status, now_ms));
     }
@@ -29,20 +32,27 @@ pub fn stale_list(ui: &mut Ui, status: &PlaybookStatus, now_ms: i64) -> Option<N
         return None;
     }
     let mut select = None;
-    ui.add_space(4.0);
-    ui.label(RichText::new(format!("Older playbook ({})", stale.len())).strong());
-    let warn = ui.visuals().warn_fg_color;
+    let t = tokens::of(ui);
+    ui.add_space(space::XS);
+    let heading = format!("Older playbook ({})", stale.len());
+    kit::text_line(ui, &heading, ty::LABEL, t.p.text);
     for n in stale {
-        let text = RichText::new(format!(
+        let text = format!(
             "{} · {} · fetched {} ({} ago)",
             n.label,
             kind_label(n.kind),
             n.fetch.record.version_label(),
             ago(n, now_ms)
-        ))
-        .color(warn);
+        );
+        let job = kit::job(
+            ui.ctx(),
+            &text,
+            ty::SMALL,
+            t.tone_text(Tone::Warning),
+            f32::INFINITY,
+        );
         if ui
-            .selectable_label(false, text)
+            .selectable_label(false, job)
             .on_hover_text(format!(
                 "{} got \"{}\" via {}; the playbook has changed since. Click to select.",
                 n.fetch.handle, n.fetch.record.target, n.fetch.record.via

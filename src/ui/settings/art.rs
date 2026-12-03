@@ -5,12 +5,15 @@ use std::sync::mpsc::{self, Receiver};
 
 use eframe::egui;
 
+use super::form;
 use crate::ui::dwarf::{
     cutout::Outline,
     palettes::{self, Imported, Input, Library},
     pixel,
 };
 use crate::ui::farm::art::{ArtSettings, Pixels, Preview};
+use crate::ui::kit;
+use crate::ui::tokens::{self, Tone, space, ty};
 
 pub const PIXELS_LABEL: &str = "Pixels";
 pub const PALETTE_LABEL: &str = "Palette";
@@ -124,98 +127,104 @@ impl PaletteEditor {
                 Err(mpsc::TryRecvError::Empty) => {}
             }
         }
-        egui::Grid::new("art_settings")
-            .num_columns(2)
-            .spacing([12.0, 8.0])
-            .show(ui, |ui| {
-                ui.label(PIXELS_LABEL);
-                ui.horizontal_wrapped(|ui| {
-                    for choice in Pixels::CHOICES {
-                        ui.selectable_value(&mut art.pixels, choice, choice.label());
-                    }
+        let t = tokens::of(ui);
+        form::card(ui, "art_look", |ui| {
+            form::row(ui, PIXELS_LABEL, None, |ui| {
+                let items = Pixels::CHOICES.map(|p| (p, p.label()));
+                let items: Vec<(Pixels, &str)> =
+                    items.iter().map(|(p, l)| (*p, l.as_str())).collect();
+                form::segmented(ui, &mut art.pixels, &items)
+            });
+            form::row(ui, "Outline", None, |ui| {
+                let items = Outline::ALL.map(|o| (o, o.label()));
+                form::segmented(ui, &mut art.outline, &items)
+            });
+            let mut options: Vec<(String, String)> = vec![(String::new(), "Own colours".into())];
+            options.extend(
+                pixel::BUNDLED
+                    .iter()
+                    .zip(PALETTE_NAMES)
+                    .map(|((file, _), name)| (file.to_string(), name.to_owned())),
+            );
+            options.extend(
+                self.library
+                    .imports
+                    .iter()
+                    .rev()
+                    .map(|p| (p.selection(), p.name.clone())),
+            );
+            if !options.iter().any(|(value, _)| *value == art.palette) {
+                options.push((art.palette.clone(), self.library.name(&art.palette)));
+            }
+            let options: Vec<(String, &str)> = options
+                .iter()
+                .map(|(value, name)| (value.clone(), name.as_str()))
+                .collect();
+            let help = (!self.library.imports.is_empty())
+                .then_some("Imported palettes stay available offline.");
+            form::row(ui, PALETTE_LABEL, help, |ui| {
+                kit::select(ui, "art_palette", 200.0, &mut art.palette, &options)
+            });
+        });
+        form::group(ui, "Import a palette");
+        let mut submit = false;
+        form::card(ui, "art_import", |ui| {
+            form::block(ui, |ui| {
+                form::hint(
+                    ui,
+                    "Lospec name or URL · Coolors URL · hex colours separated by spaces, commas \
+                     or dashes",
+                );
+                ui.add_enabled_ui(self.pending.is_none(), |ui| {
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = space::SM;
+                        let button = kit::button(kit::Kind::Secondary, "Import & apply");
+                        let button_w = 130.0;
+                        let response =
+                            kit::field(&mut self.input, "ice-cream-gb  or  264653-2a9d8f-e9c46a")
+                                .width(ui.available_width() - button_w)
+                                .show(ui);
+                        submit = (response.lost_focus()
+                            && ui.input(|i| i.key_pressed(egui::Key::Enter)))
+                            || ui.add(button).clicked();
+                    });
                 });
-                ui.end_row();
-                ui.label("Outline");
-                ui.horizontal_wrapped(|ui| {
-                    for outline in Outline::ALL {
-                        ui.selectable_value(&mut art.outline, outline, outline.label());
-                    }
-                });
-                ui.end_row();
-                ui.label(PALETTE_LABEL);
-                egui::ComboBox::from_id_salt("art_palette")
-                    .selected_text(self.library.name(&art.palette))
-                    .show_ui(ui, |ui| {
-                        ui.selectable_value(&mut art.palette, String::new(), "Own colours");
-                        for (i, (file, _)) in pixel::BUNDLED.iter().enumerate() {
-                            ui.selectable_value(
-                                &mut art.palette,
-                                file.to_string(),
-                                PALETTE_NAMES[i],
-                            );
-                        }
-                        if !self.library.imports.is_empty() {
-                            ui.separator();
-                            ui.weak("Imported · available offline");
-                            for palette in self.library.imports.iter().rev() {
-                                ui.selectable_value(
-                                    &mut art.palette,
-                                    palette.selection(),
-                                    &palette.name,
-                                );
-                            }
+                if self.pending.is_some() {
+                    ui.horizontal(|ui| {
+                        ui.spinner();
+                        kit::text_line(ui, "Fetching from Lospec…", ty::UI, t.p.text_secondary);
+                        if kit::button(kit::Kind::Ghost, "Cancel")
+                            .small()
+                            .show(ui)
+                            .clicked()
+                        {
+                            self.pending = None;
                         }
                     });
-                ui.end_row();
+                }
+                if !self.library.recent.is_empty() {
+                    ui.horizontal_wrapped(|ui| {
+                        kit::text_line(ui, "Recent", ty::SMALL, t.p.text_tertiary);
+                        for selection in &self.library.recent {
+                            ui.selectable_value(
+                                &mut art.palette,
+                                selection.clone(),
+                                self.library.name(selection),
+                            );
+                        }
+                    });
+                }
             });
-        ui.separator();
-        ui.label("Import a palette");
-        ui.weak(
-            "Lospec name or URL · Coolors URL · hex colours separated by spaces, commas or dashes",
-        );
-        let mut submit = false;
-        ui.add_enabled_ui(self.pending.is_none(), |ui| {
-            let response = ui.add(
-                egui::TextEdit::singleline(&mut self.input)
-                    .desired_width(f32::INFINITY)
-                    .hint_text("ice-cream-gb  or  264653-2a9d8f-e9c46a"),
-            );
-            submit = (response.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)))
-                || ui.button("Import & apply").clicked();
         });
         if submit {
             self.import(ui.ctx(), &mut art);
         }
-        if self.pending.is_some() {
-            ui.horizontal(|ui| {
-                ui.spinner();
-                ui.label("Fetching from Lospec…");
-                if ui.button("Cancel").clicked() {
-                    self.pending = None;
-                }
-            });
-        }
         if let Some((error, message)) = &self.message {
-            ui.colored_label(
-                if *error {
-                    ui.visuals().error_fg_color
-                } else {
-                    ui.visuals().text_color()
-                },
-                message,
-            );
-        }
-        if !self.library.recent.is_empty() {
-            ui.horizontal_wrapped(|ui| {
-                ui.weak("Recent");
-                for selection in &self.library.recent {
-                    ui.selectable_value(
-                        &mut art.palette,
-                        selection.clone(),
-                        self.library.name(selection),
-                    );
-                }
-            });
+            if *error {
+                form::callout(ui, Tone::Danger, message);
+            } else {
+                form::note(ui, message);
+            }
         }
         if art.palette != applied.palette {
             // An explicit choice wins over a fetch still in flight.
@@ -223,46 +232,52 @@ impl PaletteEditor {
             self.library.remember(&art.palette);
             self.save();
         }
-        ui.separator();
-        ui.label(format!(
-            "Live preview · {}",
-            self.library.name(&art.palette)
-        ));
-        if let Some(palette) = palettes::resolve(&art.palette) {
-            ui.horizontal_wrapped(|ui| {
-                ui.spacing_mut().item_spacing = egui::vec2(2.0, 2.0);
-                for color in &palette.colors {
-                    let (rect, response) =
-                        ui.allocate_exact_size(egui::vec2(12.0, 12.0), egui::Sense::hover());
-                    ui.painter().rect_filled(rect, 0.0, *color);
-                    response.on_hover_text(format!(
-                        "#{:02x}{:02x}{:02x}",
-                        color.r(),
-                        color.g(),
-                        color.b()
-                    ));
+        form::group(
+            ui,
+            &format!("Live preview · {}", self.library.name(&art.palette)),
+        );
+        form::card(ui, "art_preview", |ui| {
+            form::block(ui, |ui| {
+                if let Some(palette) = palettes::resolve(&art.palette) {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.spacing_mut().item_spacing = egui::vec2(2.0, 2.0);
+                        for color in &palette.colors {
+                            let (rect, response) = ui
+                                .allocate_exact_size(egui::vec2(14.0, 14.0), egui::Sense::hover());
+                            ui.painter().rect_filled(rect, 3.0, *color);
+                            response.on_hover_text(format!(
+                                "#{:02x}{:02x}{:02x}",
+                                color.r(),
+                                color.g(),
+                                color.b()
+                            ));
+                        }
+                    });
+                    if art.palette.starts_with("hex:")
+                        && pixel::Mapper::imported(&palette).support_shades(&palette) > 0
+                    {
+                        form::hint(
+                            ui,
+                            "Contrast support shades added for readable labels and outlines.",
+                        );
+                    }
+                }
+                self.preview.show(ui, &art);
+                if let Some(palette) = self
+                    .library
+                    .imports
+                    .iter()
+                    .find(|p| p.selection() == art.palette)
+                {
+                    if let Some(author) = &palette.author {
+                        form::hint(ui, &format!("Palette by {author}"));
+                    }
+                    if palette.source.starts_with("https://lospec.com/") {
+                        ui.hyperlink_to("View on Lospec", &palette.source);
+                    }
                 }
             });
-            if art.palette.starts_with("hex:")
-                && pixel::Mapper::imported(&palette).support_shades(&palette) > 0
-            {
-                ui.weak("Contrast support shades added for readable labels and outlines.");
-            }
-        }
-        self.preview.show(ui, &art);
-        if let Some(palette) = self
-            .library
-            .imports
-            .iter()
-            .find(|p| p.selection() == art.palette)
-        {
-            if let Some(author) = &palette.author {
-                ui.weak(format!("Palette by {author}"));
-            }
-            if palette.source.starts_with("https://lospec.com/") {
-                ui.hyperlink_to("View on Lospec", &palette.source);
-            }
-        }
+        });
         (art != *applied).then_some(art)
     }
 }

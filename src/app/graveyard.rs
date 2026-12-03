@@ -10,9 +10,6 @@ use crate::graveyard::reconcile::Inputs;
 use crate::graveyard::{Agent, Cause, DeathCertificate, Evidence, FinishInfo, certify};
 use crate::model::Node;
 
-/// How fresh the terminal list must be for a missing dwarf to count as gone.
-const FRESH_MS: i64 = 60_000;
-
 impl StrongholdApp {
     /// A real summon from the Graveyard window ended: selects the summoned dwarf once the
     /// snapshot has it, and raises how it went.
@@ -47,10 +44,7 @@ impl StrongholdApp {
                 .iter()
                 .filter_map(HookMappings::pane_key)
                 .collect(),
-            fresh: data.failed_polls == 0
-                && !data.terminals_truncated
-                && data.terminals_polled_at_ms.is_some()
-                && data.fresh_at_ms.is_some_and(|at| now - at < FRESH_MS),
+            fresh: data.proves_absence(now),
             ..Inputs::default()
         };
         if let Some(claude) = &self.claude_data {

@@ -5,12 +5,14 @@
 use std::collections::BTreeSet;
 use std::rc::Rc;
 
-use eframe::egui::{self, Key, Modifiers, RichText};
+use eframe::egui::{self, Key, Modifiers};
 
 use crate::clan::ClanData;
 use crate::model::{ClanSnapshot, NO_REPO, Node, NodeId, NodeKind, NodeState, RepoIndex};
-use crate::ui::clan_view::{kind_label, state_color, state_label};
+use crate::ui::clan_view::{kind_label, state_label};
 use crate::ui::commands::{self, ACTIONS, ActionContext, ActionId, Recents};
+use crate::ui::tokens::{self, Tone, height, space, ty};
+use crate::ui::{icons, kit};
 
 /// Most agents the palette lists for a query.
 pub const MAX_RESULTS: usize = 12;
@@ -724,83 +726,108 @@ impl SearchPalette {
             .anchor(egui::Align2::CENTER_TOP, egui::vec2(0.0, 80.0));
         let modal = egui::Modal::new(egui::Id::new("search_palette"))
             .area(area)
+            .frame(kit::window_frame(ctx))
             .show(ctx, |ui| {
-                ui.set_width(520.0_f32.min(ctx.content_rect().width() - 40.0));
-                let edit = ui.add(
-                    egui::TextEdit::singleline(&mut self.query)
-                        .hint_text(
+                let t = tokens::of(ui);
+                ui.set_width(PALETTE_WIDTH.min(ctx.content_rect().width() - 40.0));
+                ui.spacing_mut().item_spacing.y = 0.0;
+                egui::Frame::new()
+                    .inner_margin(egui::Margin::same(space::MD as i8))
+                    .show(ui, |ui| {
+                        let edit = kit::field(
+                            &mut self.query,
                             "Search dwarves, Linear issues and actions (> for actions only)…",
                         )
-                        .desired_width(f32::INFINITY),
-                );
-                if std::mem::take(&mut self.focus_query) {
-                    edit.request_focus();
-                }
-                if edit.changed() {
-                    self.cursor = 0;
-                }
-                ui.separator();
-                if let Some(hint) = &cx.quick_commands_hint {
-                    ui.weak(hint);
-                }
-                if rows.is_empty() {
-                    ui.weak("No matching dwarves, issues or actions");
-                }
-                egui::ScrollArea::vertical()
-                    .max_height(420.0)
-                    .show(ui, |ui| {
-                        for (i, row) in rows.iter().enumerate() {
-                            if let Some(header) = row.header {
-                                ui.add_space(2.0);
-                                ui.label(RichText::new(header).small().strong().weak());
-                            }
-                            let highlighted = i == self.cursor;
-                            let response = match &row.item {
-                                PaletteItem::Node(hit) => {
-                                    let entry = &entries[hit.index];
-                                    let is_hidden = hidden.contains(&entry.id);
-                                    result_row(ui, entry, hit, is_hidden, highlighted)
-                                }
-                                PaletteItem::LinearIssue { key, title } => {
-                                    row_frame(ui, highlighted)
-                                        .show(ui, |ui| {
-                                            ui.set_width(ui.available_width());
-                                            ui.label(egui::RichText::new(key).strong());
-                                            ui.label(title);
-                                        })
-                                        .response
-                                        .interact(egui::Sense::click())
-                                }
-                                PaletteItem::Action(id) => action_row(ui, *id, cx, highlighted),
-                                PaletteItem::QuickCommand(command) => {
-                                    let reason = command.reason();
-                                    row_frame(ui, highlighted)
-                                        .show(ui, |ui| {
-                                            ui.set_width(ui.available_width());
-                                            ui.add_enabled_ui(reason.is_none(), |ui| {
-                                                ui.label(command.title());
-                                                if let Some(reason) = reason {
-                                                    ui.weak(reason);
-                                                }
-                                            });
-                                        })
-                                        .response
-                                        .interact(egui::Sense::click())
-                                }
-                            };
-                            if highlighted && (up || down) {
-                                response.scroll_to_me(None);
-                            }
-                            if response.clicked() {
-                                picked = Some((i, false));
-                            }
+                        .icon(icons::SEARCH)
+                        .show(ui);
+                        if std::mem::take(&mut self.focus_query) {
+                            edit.request_focus();
+                        }
+                        if edit.changed() {
+                            self.cursor = 0;
                         }
                     });
-                ui.separator();
-                ui.weak(
-                    "↑↓ move · Enter run / select · Shift+Enter clear filters and select · \
-                     > actions only · Esc close",
-                );
+                kit::hairline(ui);
+                egui::Frame::new()
+                    .inner_margin(egui::Margin::symmetric(space::SM as i8, space::SM as i8))
+                    .show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        if let Some(hint) = &cx.quick_commands_hint {
+                            note(ui, hint);
+                        }
+                        if rows.is_empty() {
+                            note(ui, "No matching dwarves, issues or actions");
+                        }
+                        egui::ScrollArea::vertical()
+                            .max_height(420.0)
+                            .show(ui, |ui| {
+                                ui.set_width(ui.available_width());
+                                for (i, row) in rows.iter().enumerate() {
+                                    if let Some(header) = row.header {
+                                        ui.add_space(if i == 0 { space::XS } else { space::MD });
+                                        ui.horizontal(|ui| {
+                                            ui.add_space(space::MD);
+                                            kit::caption(ui, header);
+                                        });
+                                        ui.add_space(space::XS);
+                                    }
+                                    let highlighted = i == self.cursor;
+                                    let response = match &row.item {
+                                        PaletteItem::Node(hit) => {
+                                            let entry = &entries[hit.index];
+                                            let is_hidden = hidden.contains(&entry.id);
+                                            result_row(ui, entry, hit, is_hidden, highlighted)
+                                        }
+                                        PaletteItem::LinearIssue { key, title } => item_row(
+                                            ui,
+                                            icons::FILE_TEXT,
+                                            key,
+                                            Some(title),
+                                            None,
+                                            highlighted,
+                                        ),
+                                        PaletteItem::Action(id) => {
+                                            action_row(ui, *id, cx, highlighted)
+                                        }
+                                        PaletteItem::QuickCommand(command) => {
+                                            let reason = command.reason();
+                                            ui.add_enabled_ui(reason.is_none(), |ui| {
+                                                item_row(
+                                                    ui,
+                                                    icons::TERMINAL_WINDOW,
+                                                    &command.title(),
+                                                    reason,
+                                                    None,
+                                                    highlighted,
+                                                )
+                                            })
+                                            .inner
+                                        }
+                                    };
+                                    if highlighted && (up || down) {
+                                        response.scroll_to_me(None);
+                                    }
+                                    if response.clicked() {
+                                        picked = Some((i, false));
+                                    }
+                                }
+                            });
+                    });
+                kit::hairline(ui);
+                egui::Frame::new()
+                    .inner_margin(egui::Margin::symmetric(space::LG as i8, space::SM as i8))
+                    .show(ui, |ui| {
+                        ui.horizontal_wrapped(|ui| {
+                            ui.spacing_mut().item_spacing.x = space::XS;
+                            for (i, (keys, what)) in KEY_HINTS.iter().enumerate() {
+                                if i > 0 {
+                                    ui.add_space(space::MD);
+                                }
+                                kit::kbd(ui, keys);
+                                kit::text_line(ui, what, ty::SMALL, t.p.text_tertiary);
+                            }
+                        });
+                    });
             });
         if modal.should_close() {
             self.open = false;
@@ -815,19 +842,68 @@ impl SearchPalette {
     }
 }
 
-fn row_frame(ui: &egui::Ui, highlighted: bool) -> egui::Frame {
+const PALETTE_WIDTH: f32 = 560.0;
+const ROW_HEIGHT: f32 = 44.0;
+
+/// The footer's key hints: `(keys, what they do)`.
+const KEY_HINTS: [(&str, &str); 5] = [
+    ("↑↓", "move"),
+    ("↵", "run / select"),
+    ("⇧↵", "clear filters and select"),
+    (">", "actions only"),
+    ("esc", "close"),
+];
+
+/// A quiet line above the results.
+fn note(ui: &mut egui::Ui, text: &str) {
+    let t = tokens::of(ui);
     egui::Frame::new()
-        .inner_margin(egui::Margin::symmetric(6, 3))
-        .corner_radius(4.0)
-        .fill(if highlighted {
-            ui.visuals().selection.bg_fill.gamma_multiply(0.5)
-        } else {
-            egui::Color32::TRANSPARENT
-        })
+        .inner_margin(egui::Margin::symmetric(space::MD as i8, space::XS as i8))
+        .show(ui, |ui| kit::text(ui, text, ty::SMALL, t.p.text_tertiary));
 }
 
-/// An action: an "action" badge, the title (greyed with its reason when it cannot run) and
-/// the shortcut right-aligned.
+/// A result: a leading icon, the title, an optional second line and an optional shortcut;
+/// the keyboard cursor's row is the selected one.
+fn item_row(
+    ui: &mut egui::Ui,
+    glyph: char,
+    title: &str,
+    subtitle: Option<&str>,
+    shortcut: Option<&str>,
+    highlighted: bool,
+) -> egui::Response {
+    let t = tokens::of(ui);
+    kit::row(
+        ui,
+        kit::Row {
+            title,
+            subtitle,
+            selected: highlighted,
+            hovered: false,
+            height: if subtitle.is_some() {
+                ROW_HEIGHT
+            } else {
+                height::LG
+            },
+        },
+        |ui| {
+            let color = if highlighted {
+                t.p.accent_text
+            } else {
+                t.p.text_tertiary
+            };
+            kit::icon_text(ui, glyph, 16.0, color);
+        },
+        |ui| {
+            if let Some(shortcut) = shortcut {
+                kit::kbd(ui, shortcut);
+            }
+        },
+    )
+}
+
+/// An action: its title (dimmed with its reason when it cannot run) and the shortcut on the
+/// right. One that can't run doesn't take clicks.
 fn action_row(
     ui: &mut egui::Ui,
     id: ActionId,
@@ -835,47 +911,22 @@ fn action_row(
     highlighted: bool,
 ) -> egui::Response {
     let reason = commands::disabled_reason(id, cx);
-    let inner = row_frame(ui, highlighted).show(ui, |ui| {
-        ui.set_width(ui.available_width());
-        ui.horizontal(|ui| {
-            egui::Frame::new()
-                .inner_margin(egui::Margin::symmetric(4, 0))
-                .corner_radius(3.0)
-                .fill(ui.visuals().faint_bg_color)
-                .show(ui, |ui| ui.label(RichText::new("action").small().weak()));
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if let Some(shortcut) = commands::shortcut(id, cx) {
-                    ui.label(RichText::new(shortcut).monospace().weak());
-                }
-                ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                    let text = RichText::new(commands::title(id, cx));
-                    let text = if reason.is_some() {
-                        text.weak()
-                    } else {
-                        text.strong()
-                    };
-                    ui.add(egui::Label::new(text).truncate());
-                });
-            });
-        });
-        if let Some(reason) = reason {
-            ui.label(RichText::new(reason).small().weak());
-        }
-    });
-    let sense = if reason.is_some() {
-        egui::Sense::hover()
-    } else {
-        egui::Sense::click()
-    };
-    ui.interact(
-        inner.response.rect,
-        ui.id().with(("palette_action", id.def().key)),
-        sense,
-    )
+    let shortcut = commands::shortcut(id, cx);
+    ui.add_enabled_ui(reason.is_none(), |ui| {
+        item_row(
+            ui,
+            icons::COMMAND,
+            &commands::title(id, cx),
+            reason,
+            shortcut.as_deref(),
+            highlighted,
+        )
+    })
+    .inner
 }
 
-/// An agent: a state dot and the label (weak once finished), then a line of kind, state,
-/// repo and branch, the run, and the field that matched if not already shown.
+/// An agent: a state dot, the label, then a line of kind, state, repo and branch, the run, and
+/// the field that matched if not already shown; a warning pill when the filter hides it.
 fn result_row(
     ui: &mut egui::Ui,
     entry: &SearchEntry,
@@ -883,36 +934,25 @@ fn result_row(
     is_hidden: bool,
     highlighted: bool,
 ) -> egui::Response {
-    let inner = row_frame(ui, highlighted).show(ui, |ui| {
-        ui.set_width(ui.available_width());
-        ui.horizontal(|ui| {
-            let (rect, _) = ui.allocate_exact_size(egui::vec2(10.0, 10.0), egui::Sense::hover());
-            ui.painter().circle_filled(
-                rect.center(),
-                5.0,
-                state_color(entry.state, ui.visuals().dark_mode),
-            );
-            let label = RichText::new(&entry.label);
-            let label = if entry.activity == Activity::Finished {
-                label.weak()
-            } else {
-                label.strong()
-            };
-            ui.add(egui::Label::new(label).truncate());
+    let meta = result_meta(entry, hit);
+    kit::row(
+        ui,
+        kit::Row {
+            title: &entry.label,
+            subtitle: Some(&meta),
+            selected: highlighted,
+            hovered: false,
+            height: ROW_HEIGHT,
+        },
+        |ui| {
+            let live = entry.state == NodeState::Working && entry.activity != Activity::Finished;
+            kit::state_dot(ui, kit::state_tone(entry.state), live);
+        },
+        |ui| {
             if is_hidden {
-                ui.label(
-                    RichText::new("hidden by filter")
-                        .small()
-                        .color(ui.visuals().warn_fg_color),
-                );
+                kit::pill(ui, Tone::Warning, false, "hidden by filter");
             }
-        });
-        ui.add(egui::Label::new(RichText::new(result_meta(entry, hit)).small().weak()).truncate());
-    });
-    ui.interact(
-        inner.response.rect,
-        ui.id().with(("search_row", &entry.id)),
-        egui::Sense::click(),
+        },
     )
 }
 
@@ -1342,7 +1382,10 @@ mod tests {
         palette.snapshot_changed();
         let (_, output) = run_palette(&mut palette, &snapshot, &cx, vec![]);
         assert!(text_center(&output, "newcomer").is_some());
-        assert!(text_center(&output, "Dwarves").is_some());
+        assert!(
+            text_center(&output, "DWARVES").is_some(),
+            "the section caption"
+        );
     }
 
     #[test]
@@ -1614,15 +1657,13 @@ mod tests {
         let (outcome, output) = run_palette(&mut palette, &snapshot, &cx, vec![]);
         assert_eq!(outcome, None);
         use crate::ui::test_util::text_center;
-        for text in [
-            "Open King chat",
-            "⌘J",
-            "Select a node first",
-            "action",
-            "Actions",
-        ] {
+        for text in ["Open King chat", "⌘J", "ACTIONS"] {
             assert!(text_center(&output, text).is_some(), "{text:?} is drawn");
         }
+        // Lower in the list than the scroll area shows at first.
+        palette.query = ">whip selected".into();
+        let (_, output) = run_palette(&mut palette, &snapshot, &cx, vec![]);
+        assert!(text_center(&output, "Select a node first").is_some());
 
         palette.query = ">toggle whip".into();
         let (_, output) = run_palette(&mut palette, &snapshot, &cx, vec![]);

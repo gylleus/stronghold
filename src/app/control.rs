@@ -376,6 +376,36 @@ impl StrongholdApp {
                     }
                     json!({ "selected": id, "hidden_by_filter": hidden })
                 }),
+            ControlCommand::OpenLine {
+                agent,
+                note,
+                origin,
+                king,
+            } => {
+                // Only the King's chat: its MCP server says so, and it has no Orca terminal.
+                if !king || origin.terminal_handle.is_some() || origin.pane_key.is_some() {
+                    Err(ControlError::new(
+                        ErrorCode::Refused,
+                        "only the King can open a voice call",
+                    ))
+                } else {
+                    self.control_node(&agent)
+                        .map(|node| node.id.clone())
+                        .and_then(|id| {
+                            self.open_call(&id)
+                                .map(|name| {
+                                    log::info!(
+                                        "call: the King put the user through to {name}{}",
+                                        note.as_deref()
+                                            .map(|n| format!(" ({n})"))
+                                            .unwrap_or_default()
+                                    );
+                                    json!({ "connected": name, "id": id })
+                                })
+                                .map_err(|e| ControlError::new(ErrorCode::Refused, e))
+                        })
+                }
+            }
             ControlCommand::Filter(change) => {
                 change.apply(&mut self.filter);
                 if let Some(snapshot) = &self.snapshot {
@@ -417,6 +447,28 @@ impl StrongholdApp {
             ControlCommand::Review(command) => self.control_review(command),
             ControlCommand::InspectorFix(request) => self.control_inspector_fix(request),
             ControlCommand::RunInspector => self.control_run_inspector(ctx),
+            ControlCommand::McpStatus => Ok(self.whip_window.mcp_servers.status()),
+            ControlCommand::McpNeedsLogin { name, url } => {
+                let identity = crate::mcp_auth::Identity::new(&name, &url)
+                    .map_err(|_| ControlError::invalid_params("invalid MCP identity"))?;
+                let known = self
+                    .whip_window
+                    .mcp_servers
+                    .snapshot
+                    .servers
+                    .iter()
+                    .any(|s| {
+                        s.name == name
+                            && s.endpoints.iter().any(|e| {
+                                e.status != crate::mcp_servers::Status::Disabled
+                                    && e.canonical_url.as_deref() == Some(identity.url.as_str())
+                            })
+                    });
+                if known {
+                    self.whip_window.mcp_auth.needs_login(identity, ctx.clone());
+                }
+                Ok(json!({"accepted": known}))
+            }
             ControlCommand::RunLorekeeper { dry_run } => self.control_run_lorekeeper(ctx, dry_run),
             ControlCommand::InspectorUndo { correction_id } => {
                 self.control_inspector_undo(&correction_id)
@@ -443,6 +495,7 @@ impl StrongholdApp {
                 Ok(json!({ "drawn": true }))
             }
             ControlCommand::Finish(request) => self.control_finish(request),
+            ControlCommand::Board(request) => self.control_board(request),
             ControlCommand::Raise(launch, _) => {
                 self.control_raise(*launch, reply);
                 return Ok(());

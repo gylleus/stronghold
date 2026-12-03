@@ -405,7 +405,7 @@ pub fn task_create_args(
     title: Option<&str>,
     display_name: Option<&str>,
 ) -> Vec<String> {
-    let mut args = base(&["orchestration", "task-create"]);
+    let mut args = base(&["orchestration", "task-create", "--full"]);
     args.push(flag("run", run_id));
     args.push(flag("from", coordinator));
     args.push(flag("spec", spec));
@@ -427,7 +427,7 @@ pub fn worktree_name_args(worktree_id: &str, name: &str) -> Vec<String> {
 }
 
 pub fn worker_start_args(req: &WorkerStart) -> Vec<String> {
-    let mut args = base(&["orchestration", "worker-start"]);
+    let mut args = base(&["orchestration", "worker-start", "--full"]);
     args.push(flag("task", &req.task_id));
     args.push(flag("run", &req.run_id));
     args.push(flag("from", &req.coordinator));

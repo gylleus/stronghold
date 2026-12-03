@@ -64,6 +64,9 @@ Resurrect 64 palette, native “Hold pixels”.*
   up to 60 seconds offline; the Whip settings show how many dwarves are waiting to resume.
 - **Talk to the King.** Use the built-in chat to inspect the clan, start dwarves and
   coordinate work. Agents can send updates and blockers to the King's inbox.
+- **Plan on the Board.** Keep cards in lanes, label and tag them, and drag them along. The King
+  and dwarves can add cards and move them, and each card shows who made it.
+  **⌘⇧B** opens it; see [docs/board.md](docs/board.md).
 - **Review finished work.** The review queue collects PRs agents mark ready and
   shows their GitHub status.
 - **Stay in touch through the Envoy.** An optional Slack liaison routes messages

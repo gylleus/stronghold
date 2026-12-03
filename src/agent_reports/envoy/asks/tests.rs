@@ -69,6 +69,7 @@ fn reply_inbox(reply_ts: &str) -> Inbox {
         text: "A reply".into(),
         kind: EventKind::ThreadReply,
         permalink: None,
+        email: None,
     });
     inbox
 }

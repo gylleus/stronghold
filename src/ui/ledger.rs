@@ -3,7 +3,12 @@
 use std::path::PathBuf;
 
 use crossbeam_channel::{Receiver, Sender, unbounded};
-use eframe::egui::{self, Ui};
+use eframe::egui::{self, Ui, vec2};
+
+use crate::ui::icons;
+use crate::ui::kit::{self, Kind};
+use crate::ui::tokens::{self, Tone, space, ty};
+use crate::ui::widgets::callout_text;
 
 use crate::ledger::{
     Entry, Shelf,
@@ -141,19 +146,32 @@ impl LedgerModal {
         let modal = egui::Modal::new(egui::Id::new("ledger-modal")).show(ctx, |ui| {
             ui.set_width(size.x.max(240.0));
             ui.set_height(size.y.max(200.0));
+            let t = tokens::of(ui);
             ui.horizontal(|ui| {
-                ui.heading("Ledger");
-                if ui.button("Linear issues").clicked() {
+                ui.spacing_mut().item_spacing.x = space::MD;
+                kit::text_line(ui, "Ledger", ty::DISPLAY, t.p.text);
+                if kit::button(Kind::Secondary, "Linear issues")
+                    .small()
+                    .show(ui)
+                    .clicked()
+                {
                     self.linear_requested = true;
                     ui.close();
                 }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui.button("Close  Esc").clicked() {
+                    if kit::icon_button(icons::X)
+                        .show(ui)
+                        .on_hover_text("Close (Esc)")
+                        .clicked()
+                    {
                         ui.close();
                     }
-                    ui.weak("↑↓ move · Enter open");
+                    kit::text_line(ui, "↑↓ move · Enter open", ty::SMALL, t.p.text_tertiary);
                 });
             });
+            ui.add_space(space::SM);
+            kit::hairline(ui);
+            ui.add_space(space::SM);
             self.show(ui, shelf, now_ms, &maintenance);
         });
         if modal.should_close() {
@@ -168,17 +186,22 @@ impl LedgerModal {
     }
 
     fn maintenance(&mut self, ui: &mut Ui, now_ms: i64, state: &Maintenance<'_>) {
+        let t = tokens::of(ui);
         ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing.x = space::MD;
             if ui
-                .add_enabled(!state.tending, egui::Button::new("Tend the Ledger"))
+                .add_enabled(
+                    !state.tending,
+                    kit::button(Kind::Secondary, "Tend the Ledger").small(),
+                )
                 .clicked()
             {
                 self.tend_requested = true;
             }
             if state.tending {
-                ui.label("Tending…");
+                kit::text_line(ui, "Tending…", ty::SMALL, t.p.text_secondary);
             } else if let Some(error) = state.launch_error {
-                ui.colored_label(ui.visuals().error_fg_color, error);
+                kit::text(ui, error, ty::SMALL, t.tone_text(Tone::Danger));
             } else if let Some(saved) = state.report {
                 let mode = if saved.report.dry_run {
                     " (dry run)"
@@ -186,23 +209,50 @@ impl LedgerModal {
                     ""
                 };
                 let ago = crate::quota::format_duration(now_ms.saturating_sub(saved.at_ms).max(0));
-                ui.label(format!(
-                    "Last tended {ago} ago{mode}: {}",
-                    saved.report.counts()
-                ));
+                kit::text(
+                    ui,
+                    &format!("Last tended {ago} ago{mode}: {}", saved.report.counts()),
+                    ty::SMALL,
+                    t.p.text_secondary,
+                );
             } else {
-                ui.weak("Not tended yet");
+                kit::text_line(ui, "Not tended yet", ty::SMALL, t.p.text_tertiary);
             }
         });
         if let Some(saved) = state.report {
-            ui.collapsing("Last report details", |ui| {
+            crate::ui::widgets::fold(ui, "Last report details").show(ui, |ui| {
                 crate::ui::file_links::text(
                     ui,
                     &format!("Snapshot: {}", saved.snapshot.display()),
                     false,
                 );
-                let mut items = saved
-                    .report
+                crate::ui::file_links::text(
+                    ui,
+                    &format!(
+                        "Report: {}",
+                        crate::claude::hook::data_dir()
+                            .join(format!("lorekeeper/reports/{}.json", saved.run_id))
+                            .display()
+                    ),
+                    false,
+                );
+                let report = &saved.report;
+                // Dry-run folds and archives are proposals: nothing reached the manifest.
+                if !report.dry_run
+                    && report.folded + report.archived > 0
+                    && let Some(agents) = crate::paths::agents_dir()
+                {
+                    let root = crate::lorekeeper::archive::root(&agents);
+                    crate::ui::file_links::text(
+                        ui,
+                        &format!(
+                            "Archive manifest: {}",
+                            crate::lorekeeper::archive::manifest(&root).display()
+                        ),
+                        false,
+                    );
+                }
+                let mut items = report
                     .items
                     .iter()
                     .filter(|i| i.action != crate::lorekeeper::report::Action::Keep)
@@ -213,20 +263,30 @@ impl LedgerModal {
                     .max_height(240.0)
                     .show(ui, |ui| {
                         for item in items {
-                            ui.label(format!(
-                                "{} · {}: {}",
-                                item.action.name(),
-                                item.path,
-                                item.reason
-                            ));
+                            let category = item
+                                .category
+                                .map(|c| format!(" ({})", c.name()))
+                                .unwrap_or_default();
+                            kit::text(
+                                ui,
+                                &format!(
+                                    "{}{category} · {}: {}",
+                                    item.action.name(),
+                                    item.path,
+                                    item.reason
+                                ),
+                                ty::UI,
+                                t.p.text,
+                            );
                             if let Some(target) = &item.target {
-                                ui.weak(format!("→ {target}"));
+                                kit::text(ui, &format!("→ {target}"), ty::SMALL, t.p.text_tertiary);
                             }
                         }
                     });
             });
         }
-        ui.separator();
+        ui.add_space(space::XS);
+        kit::hairline(ui);
     }
 
     fn open_entry(&mut self, entry: Entry) {
@@ -285,15 +345,21 @@ impl LedgerModal {
     }
 
     fn show(&mut self, ui: &mut Ui, shelf: &Shelf, now_ms: i64, maintenance: &Maintenance<'_>) {
+        let t = tokens::of(ui);
+        ui.spacing_mut().item_spacing.y = space::SM;
         if self.worker.is_none() {
             let Some(root) = crate::ledger::default_dir() else {
-                ui.label("Ledger folder is unavailable");
+                callout_text(ui, Tone::Danger, "Ledger folder is unavailable");
                 return;
             };
             match Worker::start(ui.ctx().clone(), root) {
                 Ok(worker) => self.worker = Some(worker),
                 Err(error) => {
-                    ui.label(format!("Could not start Ledger search: {error}"));
+                    callout_text(
+                        ui,
+                        Tone::Danger,
+                        &format!("Could not start Ledger search: {error}"),
+                    );
                     return;
                 }
             }
@@ -320,19 +386,18 @@ impl LedgerModal {
         }
         let mut submit = false;
         ui.horizontal(|ui| {
-            let edit = ui.add(
-                egui::TextEdit::singleline(&mut self.query)
-                    .id(egui::Id::new("ledger-query"))
-                    .hint_text("Search titles and bodies…")
-                    .desired_width((ui.available_width() - 75.0).max(60.0)),
-            );
+            ui.spacing_mut().item_spacing.x = space::SM;
+            let edit = kit::field(&mut self.query, "Search titles and bodies…")
+                .id(egui::Id::new("ledger-query"))
+                .width((ui.available_width() - 90.0).max(60.0))
+                .show(ui);
             if std::mem::take(&mut self.focus_query) {
                 edit.request_focus();
             }
             if edit.changed() {
                 self.search_at = Some(ui.input(|i| i.time) + 0.25);
             }
-            submit = ui.button("Search").clicked();
+            submit = kit::button(Kind::Secondary, "Search").show(ui).clicked();
         });
         if enter {
             if self.search_at.is_some() || self.error.is_some() {
@@ -352,54 +417,62 @@ impl LedgerModal {
             }
         }
         ui.horizontal_wrapped(|ui| {
-            ui.label("Search by:");
+            ui.spacing_mut().item_spacing = vec2(space::XS, space::XS);
+            kit::text_line(ui, "Search by", ty::SMALL, t.p.text_tertiary);
             for (mode, label) in [
                 (Mode::Auto, "Auto"),
                 (Mode::Meaning, "Meaning"),
                 (Mode::Text, "Text"),
             ] {
-                if ui.selectable_value(&mut self.mode, mode, label).changed() {
+                let kind = if self.mode == mode {
+                    Kind::Secondary
+                } else {
+                    Kind::Ghost
+                };
+                if kit::button(kind, label).small().show(ui).clicked() && self.mode != mode {
+                    self.mode = mode;
                     submit = true;
                 }
             }
         });
         if self.mode == Mode::Auto {
-            ui.weak("Meaning for questions · text for IDs such as ABC-123 or myr-bas");
+            kit::text(
+                ui,
+                "Meaning for questions · text for IDs such as ABC-123 or myr-bas",
+                ty::SMALL,
+                t.p.text_tertiary,
+            );
         }
         if submit || (self.query.trim().is_empty() && self.shelf.is_none()) {
             self.run_search(shelf);
         }
-        ui.collapsing("Ledger maintenance", |ui| {
+        crate::ui::widgets::fold(ui, "Ledger maintenance").show(ui, |ui| {
             self.maintenance(ui, now_ms, maintenance);
         });
-        if let Some(error) = &self.fallback {
-            ui.colored_label(
-                ui.visuals().warn_fg_color,
+        if let Some(error) = &self.fallback
+            && let Some(label) = callout_text(
+                ui,
+                Tone::Warning,
                 "Ledger server unavailable — showing local plain text matches.",
             )
-            .on_hover_text(error);
+        {
+            label.on_hover_text(error);
         }
         if let Some(error) = &self.error {
-            ui.colored_label(ui.visuals().error_fg_color, error);
+            callout_text(ui, Tone::Danger, error);
         }
         if self.busy {
             ui.horizontal(|ui| {
                 ui.spinner();
-                ui.label("Loading…");
+                kit::text_line(ui, "Loading…", ty::SMALL, t.p.text_secondary);
             });
         }
-        ui.separator();
-        match &self.searched {
-            Some(query) => {
-                ui.label(format!(
-                    "{} results for “{query}” (up to 30)",
-                    self.hits.len()
-                ));
-            }
-            None => {
-                ui.label(format!("Newest entries · {} in the Ledger", shelf.count));
-            }
-        }
+        kit::hairline(ui);
+        let heading = match &self.searched {
+            Some(query) => format!("{} results for “{query}” (up to 30)", self.hits.len()),
+            None => format!("Newest entries · {} in the Ledger", shelf.count),
+        };
+        kit::text_line(ui, &heading, ty::SMALL, t.p.text_secondary);
         let mut pick = None;
         let scroll_to_cursor = std::mem::take(&mut self.scroll_to_cursor) || up || down;
         let height = if self.selected.is_some() {
@@ -412,19 +485,12 @@ impl LedgerModal {
             .max_height(height.max(50.0))
             .auto_shrink([false, true])
             .show(ui, |ui| {
+                ui.spacing_mut().item_spacing.y = space::XS;
                 if self.hits.is_empty() && !self.busy && self.error.is_none() {
-                    ui.weak("No entries found.");
+                    kit::text(ui, "No entries found.", ty::UI, t.p.text_tertiary);
                 }
                 for (index, hit) in self.hits.iter().enumerate() {
                     let entry = &hit.entry;
-                    let row = ui.selectable_label(index == self.cursor, &entry.title);
-                    if index == self.cursor && scroll_to_cursor {
-                        row.scroll_to_me(None);
-                    }
-                    if row.clicked() {
-                        self.cursor = index;
-                        pick = Some(entry.clone());
-                    }
                     let age = if entry.modified_ms == 0 {
                         "age unknown".into()
                     } else {
@@ -433,7 +499,7 @@ impl LedgerModal {
                             crate::quota::format_duration((now_ms - entry.modified_ms).max(0))
                         )
                     };
-                    ui.weak(format!(
+                    let meta = format!(
                         "{} · {} · {} · {age}",
                         if entry.folder.is_empty() {
                             "Ledger"
@@ -442,19 +508,54 @@ impl LedgerModal {
                         },
                         entry.kind.as_deref().unwrap_or("entry"),
                         entry_date(entry.modified_ms)
-                    ));
-                    crate::ui::file_links::text(ui, &hit.snippet, false);
-                    ui.separator();
+                    );
+                    let selected = index == self.cursor;
+                    let row = kit::row(
+                        ui,
+                        kit::Row {
+                            title: &entry.title,
+                            subtitle: Some(&meta),
+                            selected,
+                            hovered: false,
+                            height: 42.0,
+                        },
+                        |_| {},
+                        |_| {},
+                    );
+                    row.widget_info(|| {
+                        egui::WidgetInfo::selected(
+                            egui::WidgetType::SelectableLabel,
+                            true,
+                            selected,
+                            &entry.title,
+                        )
+                    });
+                    if selected && scroll_to_cursor {
+                        row.scroll_to_me(None);
+                    }
+                    if row.clicked() {
+                        self.cursor = index;
+                        pick = Some(entry.clone());
+                    }
+                    ui.horizontal(|ui| {
+                        ui.add_space(space::MD);
+                        ui.vertical(|ui| crate::ui::file_links::text(ui, &hit.snippet, false));
+                    });
+                    ui.add_space(space::SM);
                 }
             });
         if let Some(entry) = pick {
             self.open_entry(entry);
         }
         if let Some(entry) = self.selected.clone() {
-            ui.separator();
+            kit::hairline(ui);
             ui.horizontal_wrapped(|ui| {
-                ui.heading(&entry.title);
-                if ui.button("Read in Files").clicked()
+                ui.spacing_mut().item_spacing.x = space::SM;
+                kit::text(ui, &entry.title, ty::TITLE, t.p.text);
+                if kit::button(Kind::Secondary, "Read in Files")
+                    .small()
+                    .show(ui)
+                    .clicked()
                     && let Some(root) = crate::ledger::default_dir()
                 {
                     crate::ui::file_viewer::request_open(
@@ -466,7 +567,10 @@ impl LedgerModal {
                     );
                 }
                 if ui
-                    .add_enabled(!self.busy, egui::Button::new("Open in default editor"))
+                    .add_enabled(
+                        !self.busy,
+                        kit::button(Kind::Ghost, "Open in default editor").small(),
+                    )
                     .clicked()
                 {
                     self.send(Job::Open(entry.clone()));
@@ -696,7 +800,7 @@ mod tests {
 #[cfg(test)]
 mod lorekeeper_tests {
     use super::*;
-    use crate::ui::test_util::click_label;
+    use crate::ui::test_util::{after_clicks, click_label, texts};
 
     #[test]
     fn linear_button_requests_the_pane_and_closes_the_modal() {
@@ -713,6 +817,75 @@ mod lorekeeper_tests {
         });
         assert!(pane.linear_requested);
         assert!(!pane.is_open());
+    }
+
+    #[test]
+    fn report_details_show_archive_categories_fold_targets_and_the_live_manifest() {
+        use crate::lorekeeper::report::{Action, Item, Report, SavedReport};
+        let item = |path, action| Item::new(path, action, "Checked");
+        let report = Report {
+            checked: 2,
+            folded: 1,
+            archived: 1,
+            items: vec![
+                Item {
+                    target: Some("repo/core.md".into()),
+                    ..item("repo/fold.md", Action::Fold)
+                },
+                Item {
+                    category: Some(crate::lorekeeper::archive::Category::Closed),
+                    ..item("repo/old.md", Action::Archive)
+                },
+            ],
+            ..Report::default()
+        };
+        for dry_run in [false, true] {
+            let saved = SavedReport {
+                version: crate::lorekeeper::report::VERSION,
+                at_ms: 0,
+                run_id: "1".into(),
+                terminal: "t".into(),
+                snapshot: "/snapshot".into(),
+                report: Report {
+                    dry_run,
+                    ..report.clone()
+                },
+            };
+            let mut pane = LedgerModal::default();
+            let output = after_clicks(&["Last report details"], |ui| {
+                pane.maintenance(
+                    ui,
+                    0,
+                    &Maintenance {
+                        report: Some(&saved),
+                        ..Default::default()
+                    },
+                )
+            });
+            let texts = texts(&output);
+            for expected in [
+                "fold · repo/fold.md: Checked",
+                "→ repo/core.md",
+                "archive (closed) · repo/old.md: Checked",
+            ] {
+                assert!(texts.iter().any(|t| t == expected), "{expected}: {texts:?}");
+            }
+            assert!(
+                texts
+                    .iter()
+                    .any(|t| t.contains("1 folded into 0 new core · 1 archived"))
+            );
+            assert!(
+                texts
+                    .iter()
+                    .any(|t| t.starts_with("Report: ") && t.ends_with("lorekeeper/reports/1.json"))
+            );
+            assert_eq!(
+                texts.iter().any(|t| t.starts_with("Archive manifest: ")
+                    && t.ends_with("ledger-forgotten/manifest.jsonl")),
+                !dry_run
+            );
+        }
     }
 
     #[test]

@@ -147,11 +147,18 @@ impl StrongholdApp {
         } else {
             None
         };
-        let target = recording_target(
+        let mut target = recording_target(
             self.dictation.machine.phase(),
             self.talk.owns_dictation(),
             recipient.as_ref(),
         );
+        // On a voice call the talk key speaks to the dwarf on the line, not the King.
+        if self.talk.owns_dictation()
+            && target.is_some()
+            && let Some(node) = self.talk.call.node()
+        {
+            target = Some(node.clone());
+        }
         self.farm.set_voice_target(target, ctx.input(|i| i.time));
     }
 

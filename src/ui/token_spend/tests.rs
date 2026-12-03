@@ -157,3 +157,29 @@ fn cards_and_rows_show_priced_subtotals_and_unpriced_usage() {
     assert!(text_center(&output, "≈ $0.00 + 1 unpriced model").is_some());
     output.drop_without_applying_deltas();
 }
+
+/// Today and All time switch back and forth; a day picked on the chart becomes a third
+/// segment beside the Today card's date.
+#[test]
+fn the_period_control_round_trips_and_shows_a_picked_day() {
+    let mut dashboard = Dashboard::default();
+    let spend = snapshot();
+    click_label("All time", |ui| dashboard.show(ui, &spend));
+    click_label("Today", |ui| dashboard.show(ui, &spend));
+    assert!(dashboard.period == Period::Today);
+    let date = today();
+    let ctx = egui::Context::default();
+    let output = ctx.run_ui(egui::RawInput::default(), |ui| dashboard.show(ui, &spend));
+    let shown = |output: &egui::FullOutput| {
+        crate::ui::test_util::texts(output)
+            .iter()
+            .filter(|t| **t == date)
+            .count()
+    };
+    assert_eq!(shown(&output), 1, "only the Today card's date");
+    output.drop_without_applying_deltas();
+    click_label(&date[5..], |ui| dashboard.show(ui, &spend));
+    let output = ctx.run_ui(egui::RawInput::default(), |ui| dashboard.show(ui, &spend));
+    assert_eq!(shown(&output), 2, "the picked day joins the period control");
+    output.drop_without_applying_deltas();
+}

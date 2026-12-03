@@ -3,12 +3,16 @@
 
 use std::collections::VecDeque;
 
+use crate::envoy::SessionState;
 use crate::model::NodeState;
 use crate::ui::keys::KeyCommand;
 
 /// A palette action.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ActionId {
+    ShowHold,
+    ShowFiles,
+    ShowBoard,
     OpenChat,
     OpenLedger,
     OpenGraveyard,
@@ -16,6 +20,8 @@ pub enum ActionId {
     Automations,
     Dictate,
     TalkToKing,
+    CallSelected,
+    HangUp,
     StopSpeaking,
     ToggleSpeakReplies,
     StatusReport,
@@ -53,6 +59,11 @@ pub enum ActionId {
     TypeIntoTerminal,
     KeyboardHelp,
     OpenLog,
+    Refresh,
+    OpenChronicle,
+    ToggleEnvoy,
+    OpenEnvoy,
+    OpenReports,
 }
 
 /// An action's fixed description.
@@ -86,6 +97,27 @@ const fn action(
 
 /// Every action, in the order `>` lists them.
 pub const ACTIONS: &[Action] = &[
+    action(
+        ActionId::ShowHold,
+        "show_hold",
+        "Switch to Hold",
+        "main screen farm view return",
+        Some("⌘⇧H"),
+    ),
+    action(
+        ActionId::ShowFiles,
+        "show_files",
+        "Switch to Files",
+        "reader image markdown report view",
+        Some("⌘⇧F"),
+    ),
+    action(
+        ActionId::ShowBoard,
+        "show_board",
+        "Switch to Board",
+        "cards lanes kanban tasks to do view",
+        Some("⌘⇧B"),
+    ),
     action(
         ActionId::OpenLedger,
         "open_ledger",
@@ -133,6 +165,20 @@ pub const ACTIONS: &[Action] = &[
         "talk_to_king",
         "Talk to the King",
         "voice speak ask microphone hold hotkey conversation",
+        None,
+    ),
+    action(
+        ActionId::CallSelected,
+        "call_selected",
+        "Voice call with the selected dwarf",
+        "voice talk call phone speak conversation one on one dwarf",
+        None,
+    ),
+    action(
+        ActionId::HangUp,
+        "hang_up",
+        "Hang up the voice call",
+        "voice call end stop phone dwarf",
         None,
     ),
     action(
@@ -394,6 +440,41 @@ pub const ACTIONS: &[Action] = &[
         "log file console debug errors warnings diagnostics troubleshoot",
         None,
     ),
+    action(
+        ActionId::Refresh,
+        "refresh",
+        "Refresh clan now",
+        "poll reload orca update fetch",
+        None,
+    ),
+    action(
+        ActionId::OpenChronicle,
+        "open_chronicle",
+        "Open Chronicle",
+        "history timeline events story",
+        None,
+    ),
+    action(
+        ActionId::ToggleEnvoy,
+        "toggle_envoy",
+        "Start or stop the Envoy",
+        "envoy slack session start stop run",
+        None,
+    ),
+    action(
+        ActionId::OpenEnvoy,
+        "open_envoy",
+        "Open Envoy pane",
+        "envoy drafts inbox requests messages slack",
+        None,
+    ),
+    action(
+        ActionId::OpenReports,
+        "open_reports",
+        "Open Reports",
+        "reports to-dos todo for karl questions blockers closed sessions",
+        Some("⌘⇧R"),
+    ),
 ];
 
 impl ActionId {
@@ -434,11 +515,16 @@ pub struct ActionContext {
     pub talk_hotkey: String,
     /// The King is speaking.
     pub speaking: bool,
+    /// The selected node is a dwarf that can take a voice call.
+    pub selected_callable: bool,
+    /// A voice call is open.
+    pub on_call: bool,
     /// Every reply is spoken.
     pub speak_replies: bool,
     /// The selection history has an entry to go back or forward to.
     pub can_back: bool,
     pub can_forward: bool,
+    pub envoy: SessionState,
 }
 
 impl Default for ActionContext {
@@ -458,9 +544,12 @@ impl Default for ActionContext {
             chat_ready: false,
             talk_hotkey: "⌘⇧E".into(),
             speaking: false,
+            selected_callable: false,
+            on_call: false,
             speak_replies: false,
             can_back: false,
             can_forward: false,
+            envoy: SessionState::Stopped,
         }
     }
 }
@@ -472,6 +561,7 @@ pub fn shortcut(id: ActionId, cx: &ActionContext) -> Option<String> {
         Dispatch::OpenChat => Some(KeyCommand::ToggleChat),
         Dispatch::ReviewQueue => Some(KeyCommand::ToggleReviews),
         Dispatch::OpenSettings => Some(KeyCommand::OpenSettings),
+        Dispatch::OpenReports => Some(KeyCommand::OpenReports),
         _ => None,
     };
     if let Some(command) = command {
@@ -520,6 +610,8 @@ pub fn title(id: ActionId, cx: &ActionContext) -> String {
         ActionId::ToggleSpeakReplies => {
             format!("Speak replies on/off (now {})", on_off(cx.speak_replies))
         }
+        ActionId::ToggleEnvoy if cx.envoy == SessionState::Stopped => "Start Envoy".into(),
+        ActionId::ToggleEnvoy => "Stop Envoy".into(),
         _ => id.def().title.to_string(),
     }
 }
@@ -537,9 +629,12 @@ pub fn disabled_reason(id: ActionId, cx: &ActionContext) -> Option<&'static str>
         }
         StatusReport if !cx.chat_ready => "The King's chat is busy or not ready",
         StopSpeaking if !cx.speaking => "The King is not speaking",
+        CallSelected if !cx.selected_callable => "Select a live Claude or Codex dwarf first",
+        HangUp if !cx.on_call => "No voice call is open",
         ClearFilters if !cx.filters_active => "No filters are set",
         HistoryBack if !cx.can_back => "No earlier selection",
         HistoryForward if !cx.can_forward => "No later selection",
+        ToggleEnvoy if cx.envoy == SessionState::Starting => "The Envoy is starting",
         WhipSelected | CloseSelected | WhipStalled | NextRepo | PrevRepo | NextRun | PrevRun
         | NextNode | PrevNode | FitFarm | KeyboardHelp
             if !cx.has_data =>
@@ -569,6 +664,9 @@ pub enum Dispatch {
     Dictate,
     /// Record until the talk hotkey or Send, then send it to the King as a voice message.
     TalkToKing,
+    /// Open a voice call with the selected dwarf.
+    CallSelected,
+    HangUp,
     StopSpeaking,
     ToggleSpeakReplies,
     /// Open the chat and send the Status report prompt, like its button.
@@ -595,11 +693,22 @@ pub enum Dispatch {
     NewSession,
     /// Open the log file in Console.
     OpenLog,
+    /// Poll Orca now.
+    Refresh,
+    OpenChronicle,
+    /// Start the Envoy's session, or close it.
+    ToggleEnvoy,
+    OpenEnvoy,
+    /// Open the Reports window.
+    OpenReports,
 }
 
 pub fn dispatch(id: ActionId) -> Dispatch {
     use ActionId as A;
     match id {
+        A::ShowHold => Dispatch::Key(KeyCommand::ShowHold),
+        A::ShowFiles => Dispatch::Key(KeyCommand::ShowFiles),
+        A::ShowBoard => Dispatch::Key(KeyCommand::ShowBoard),
         A::OpenChat => Dispatch::OpenChat,
         A::OpenLedger => Dispatch::OpenLedger,
         A::OpenGraveyard => Dispatch::OpenGraveyard,
@@ -607,6 +716,8 @@ pub fn dispatch(id: ActionId) -> Dispatch {
         A::Automations => Dispatch::Automations,
         A::Dictate => Dispatch::Dictate,
         A::TalkToKing => Dispatch::TalkToKing,
+        A::CallSelected => Dispatch::CallSelected,
+        A::HangUp => Dispatch::HangUp,
         A::StopSpeaking => Dispatch::StopSpeaking,
         A::ToggleSpeakReplies => Dispatch::ToggleSpeakReplies,
         A::StatusReport => Dispatch::StatusReport,
@@ -644,6 +755,11 @@ pub fn dispatch(id: ActionId) -> Dispatch {
         A::TypeIntoTerminal => Dispatch::Key(KeyCommand::FocusInput),
         A::KeyboardHelp => Dispatch::Key(KeyCommand::ToggleHelp),
         A::OpenLog => Dispatch::OpenLog,
+        A::Refresh => Dispatch::Refresh,
+        A::OpenChronicle => Dispatch::OpenChronicle,
+        A::ToggleEnvoy => Dispatch::ToggleEnvoy,
+        A::OpenEnvoy => Dispatch::OpenEnvoy,
+        A::OpenReports => Dispatch::OpenReports,
     }
 }
 
@@ -719,6 +835,7 @@ mod tests {
                 Dispatch::OpenChat => command == KeyCommand::ToggleChat,
                 Dispatch::ReviewQueue => command == KeyCommand::ToggleReviews,
                 Dispatch::OpenSettings => command == KeyCommand::OpenSettings,
+                Dispatch::OpenReports => command == KeyCommand::OpenReports,
                 _ => false,
             });
             let action = action.unwrap_or_else(|| panic!("no palette action for {command:?}"));
@@ -767,6 +884,9 @@ mod tests {
     fn dispatch_mapping() {
         use ActionId as A;
         let cases = [
+            (A::ShowHold, Dispatch::Key(KeyCommand::ShowHold)),
+            (A::ShowFiles, Dispatch::Key(KeyCommand::ShowFiles)),
+            (A::ShowBoard, Dispatch::Key(KeyCommand::ShowBoard)),
             (A::OpenChat, Dispatch::OpenChat),
             (A::OpenLedger, Dispatch::OpenLedger),
             (A::OpenGraveyard, Dispatch::OpenGraveyard),
@@ -774,6 +894,8 @@ mod tests {
             (A::Automations, Dispatch::Automations),
             (A::Dictate, Dispatch::Dictate),
             (A::TalkToKing, Dispatch::TalkToKing),
+            (A::CallSelected, Dispatch::CallSelected),
+            (A::HangUp, Dispatch::HangUp),
             (A::StopSpeaking, Dispatch::StopSpeaking),
             (A::ToggleSpeakReplies, Dispatch::ToggleSpeakReplies),
             (A::StatusReport, Dispatch::StatusReport),
@@ -814,6 +936,11 @@ mod tests {
             (A::TypeIntoTerminal, Dispatch::Key(KeyCommand::FocusInput)),
             (A::KeyboardHelp, Dispatch::Key(KeyCommand::ToggleHelp)),
             (A::OpenLog, Dispatch::OpenLog),
+            (A::Refresh, Dispatch::Refresh),
+            (A::OpenChronicle, Dispatch::OpenChronicle),
+            (A::ToggleEnvoy, Dispatch::ToggleEnvoy),
+            (A::OpenEnvoy, Dispatch::OpenEnvoy),
+            (A::OpenReports, Dispatch::OpenReports),
         ];
         assert_eq!(cases.len(), ACTIONS.len(), "every action is covered");
         for (id, expected) in cases {

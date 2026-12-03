@@ -589,7 +589,7 @@ mod tests {
             if let Some(handle) = handle {
                 assert_eq!(
                     snapshot.node(&NodeId::terminal(handle)).unwrap().state,
-                    NodeState::NeedsInput
+                    NodeState::Working
                 );
             } else {
                 assert_eq!(entries[0].node_id, "role:envoy");

@@ -153,27 +153,23 @@ impl StrongholdApp {
         };
         let mut response = crate::ui::wrap_up::Response::None;
         egui::Window::new("Wrap up")
+            .title_bar(false)
+            .frame(crate::ui::kit::window_frame(ctx))
             .collapsible(false)
             .resizable(true)
             .default_width(620.0)
-            .show(ctx, |ui| match stage {
-                Stage::Reading { confirmed, .. } => {
-                    ui.spinner();
-                    ui.label(if confirmed.is_some() {
-                        "Rechecking the plan… If anything changed, confirm the new plan."
-                    } else {
-                        "Checking terminals and worktrees…"
-                    });
-                    if ui.button("Cancel").clicked() {
-                        response = crate::ui::wrap_up::Response::Cancel;
+            .show(ctx, |ui| {
+                ui.spacing_mut().item_spacing.y = 0.0;
+                let close = crate::ui::kit::dialog_header(ui, "Wrap up", None);
+                response = match stage {
+                    Stage::Reading { confirmed, .. } => {
+                        crate::ui::wrap_up::reading(ui, confirmed.is_some())
                     }
-                }
-                Stage::Review(plan) => response = crate::ui::wrap_up::plan(ui, plan),
-                Stage::Message(message) => {
-                    ui.label(message);
-                    if ui.button("Close").clicked() {
-                        response = crate::ui::wrap_up::Response::Cancel;
-                    }
+                    Stage::Review(plan) => crate::ui::wrap_up::plan(ui, plan),
+                    Stage::Message(message) => crate::ui::wrap_up::message(ui, message),
+                };
+                if close {
+                    response = crate::ui::wrap_up::Response::Cancel;
                 }
             });
         match response {

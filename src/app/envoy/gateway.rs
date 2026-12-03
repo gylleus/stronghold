@@ -3,7 +3,7 @@
 use super::*;
 use crate::envoy::drafts::RequestLink;
 use crate::envoy::requests::{ReachOut, Request, Requester, Requests, Status, Thread};
-use crate::envoy::settings::Rule;
+use crate::envoy::settings::{Rule, Source};
 use crate::envoy::slack::threads::Watch;
 
 const RULE_CHANGED: &str = "the rule that allowed this send changed";
@@ -60,6 +60,13 @@ impl AppEnvoy {
         }
     }
 
+    /// Refuses a route to a read-only source.
+    pub(super) fn check_route(&self, args: &Value) -> Result<(), String> {
+        args["conversation"]
+            .as_str()
+            .map_or(Ok(()), |c| self.settings.check_write(c))
+    }
+
     pub(super) fn route(
         &mut self,
         args: &Value,
@@ -67,6 +74,7 @@ impl AppEnvoy {
     ) -> Result<Value, String> {
         let conversation = destination.conversation.as_str();
         self.reconcile_requests()?;
+        self.settings.check_write(conversation)?;
         crate::envoy::requests::refuse_user(conversation, &self.settings.user_id)?;
         crate::envoy::slack::validate_conversation(conversation)?;
         let request = self.requests_mut()?.get(required(args, "id")?)?.clone();
@@ -179,6 +187,10 @@ impl AppEnvoy {
                 self.reconcile_requests()?;
                 let id = required(args, "id")?;
                 let reason = required(args, "reason")?;
+                // The reason is typed to the dwarf.
+                if Source::of_reference(reason) == Source::Gmail {
+                    return Err(crate::envoy::relay::email_refusal());
+                }
                 let turn = self
                     .requests_mut()?
                     .get(id)?
@@ -356,6 +368,9 @@ impl AppEnvoy {
             .get(event_id)
             .cloned()
             .ok_or("Unknown retained event")?;
+        if Source::of_conversation(&event.conversation) == Source::Gmail {
+            return Err(crate::envoy::relay::email_refusal());
+        }
         let request = self.requests_mut()?.get(id)?;
         if request.thread.as_ref().is_some_and(|t| {
             t.conversation != event.conversation

@@ -13,7 +13,10 @@ use eframe::egui::{self, Event, Key};
 
 use crate::model::{ClanSnapshot, EdgeKind, NodeId, NodeKind};
 use crate::model::{NO_REPO, RepoIndex};
+use crate::ui::kit;
 use crate::ui::sidebar::run_rows;
+use crate::ui::tokens::{self, height, space, ty};
+use crate::ui::widgets::hint;
 
 /// A keyboard command.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -40,10 +43,15 @@ pub enum KeyCommand {
     /// Open (or close) the King's chat.
     ToggleChat,
     ToggleReviews,
+    ShowHold,
+    ShowFiles,
+    ShowBoard,
     /// Nudge the selected agents now (manual whip).
     Whip,
     /// Open the Settings window (⌘,).
     OpenSettings,
+    /// Open the Reports window (⌘⇧R).
+    OpenReports,
     /// Select the previous node in the selection history (⌘⌫, mouse back).
     HistoryBack,
     /// Select the next node in the selection history (⌘⇧⌫, mouse forward).
@@ -54,7 +62,7 @@ pub enum KeyCommand {
 
 impl KeyCommand {
     /// Every command, for checks that each one is reachable from the command palette.
-    pub const ALL: [KeyCommand; 30] = [
+    pub const ALL: [KeyCommand; 34] = [
         KeyCommand::NextNode,
         KeyCommand::PrevNode,
         KeyCommand::NextRun,
@@ -71,8 +79,12 @@ impl KeyCommand {
         KeyCommand::CloseSession,
         KeyCommand::ToggleChat,
         KeyCommand::ToggleReviews,
+        KeyCommand::ShowHold,
+        KeyCommand::ShowFiles,
+        KeyCommand::ShowBoard,
         KeyCommand::Whip,
         KeyCommand::OpenSettings,
+        KeyCommand::OpenReports,
         KeyCommand::HistoryBack,
         KeyCommand::HistoryForward,
         KeyCommand::QueueSlot(0),
@@ -154,7 +166,39 @@ pub fn take_commands_with_walk(
     bindings: &bindings::Bindings,
     walking: bool,
 ) -> Vec<KeyCommand> {
-    take_commands_filtered(ctx, bindings, walking, false)
+    take_commands_filtered(ctx, bindings, walking, false, false)
+}
+
+/// On the Board the hold's bare keys do nothing: they would act on a selection out of sight.
+pub fn take_commands_on_board(
+    ctx: &egui::Context,
+    bindings: &bindings::Bindings,
+) -> Vec<KeyCommand> {
+    take_commands_filtered(ctx, bindings, false, false, true)
+}
+
+/// Child windows only consume view switches; their other shortcuts remain local.
+pub fn take_view_commands(ctx: &egui::Context, bindings: &bindings::Bindings) -> Vec<KeyCommand> {
+    if ctx.memory(|m| m.top_modal_layer().is_some()) || egui::Popup::is_any_open(ctx) {
+        return Vec::new();
+    }
+    let text_focused = ctx.text_edit_focused();
+    let mut commands = Vec::new();
+    ctx.input_mut(|input| {
+        input.events.retain(
+            |event| match bindings.command_for_event(event, text_focused) {
+                Some(
+                    command
+                    @ (KeyCommand::ShowHold | KeyCommand::ShowFiles | KeyCommand::ShowBoard),
+                ) => {
+                    commands.push(command);
+                    false
+                }
+                _ => true,
+            },
+        )
+    });
+    commands
 }
 
 /// The search palette allows history navigation while keeping all editing and modal keys.
@@ -162,7 +206,7 @@ pub fn take_search_history_commands(
     ctx: &egui::Context,
     bindings: &bindings::Bindings,
 ) -> Vec<KeyCommand> {
-    take_commands_filtered(ctx, bindings, false, true)
+    take_commands_filtered(ctx, bindings, false, true, false)
 }
 
 fn take_commands_filtered(
@@ -170,6 +214,7 @@ fn take_commands_filtered(
     bindings: &bindings::Bindings,
     walking: bool,
     search_open: bool,
+    on_board: bool,
 ) -> Vec<KeyCommand> {
     // Search explicitly allows history; other modal and popup widgets own their keys.
     if !search_open
@@ -177,7 +222,7 @@ fn take_commands_filtered(
     {
         return Vec::new();
     }
-    let text_focused = search_open || ctx.text_edit_focused();
+    let text_focused = search_open || on_board || ctx.text_edit_focused();
     let hold_focused = ctx.memory(|m| m.has_focus(hold_focus_id()));
     let mut commands = Vec::new();
     ctx.input_mut(|i| {
@@ -516,38 +561,89 @@ pub fn help_window(
     bindings: &bindings::Bindings,
     talk_hotkey: &str,
 ) {
+    if !*open {
+        return;
+    }
+    let mut close = false;
     egui::Window::new("Keyboard shortcuts")
-        .open(open)
+        .title_bar(false)
+        .frame(kit::window_frame(ctx))
         .collapsible(false)
         .resizable(true)
-        .default_height(500.0)
+        .default_width(440.0)
+        .default_height(560.0)
         .anchor(egui::Align2::RIGHT_BOTTOM, egui::vec2(-16.0, -48.0))
         .show(ctx, |ui| {
-            ui.weak("Change shortcuts in Settings → Keyboard. Cmd shortcuts work in inputs; other keys require leaving the input first. Close-session shortcuts never run in inputs.");
-            egui::ScrollArea::vertical().show(ui, |ui| {
-                egui::Grid::new("shortcuts")
-                    .num_columns(2)
-                    .spacing([16.0, 4.0])
-                    .show(ui, |ui| {
-                        for definition in bindings::DEFINITIONS {
-                            ui.monospace(bindings.label(definition.command));
-                            ui.label(definition.title);
-                            ui.end_row();
-                        }
-                        for (keys, what) in SHORTCUTS {
-                            ui.monospace(*keys);
-                            ui.label(*what);
-                            ui.end_row();
-                        }
-                        ui.monospace(format!("hold {talk_hotkey}"));
-                        ui.label("Talk to the King (Voice settings)");
-                        ui.end_row();
+            ui.spacing_mut().item_spacing.y = 0.0;
+            close = kit::dialog_header(
+                ui,
+                "Keyboard shortcuts",
+                Some("Change shortcuts in Settings → Keyboard."),
+            );
+            egui::ScrollArea::vertical()
+                .auto_shrink([false, true])
+                .show(ui, |ui| {
+                    kit::dialog_body(ui, |ui| {
+                        ui.spacing_mut().item_spacing.y = space::XS;
+                        hint(
+                            ui,
+                            "Cmd shortcuts work in inputs; other keys require leaving the \
+                                 input first. Close-session shortcuts never run in inputs.",
+                        );
+                        ui.add_space(space::MD);
+                        kit::card_frame(ui.ctx())
+                            .inner_margin(egui::Margin::symmetric(space::LG as i8, space::SM as i8))
+                            .show(ui, |ui| {
+                                ui.set_width(ui.available_width());
+                                for definition in bindings::DEFINITIONS {
+                                    let keys = bindings.label(definition.command);
+                                    shortcut_row(ui, definition.title, &keys);
+                                }
+                                for (keys, what) in SHORTCUTS {
+                                    shortcut_row(ui, what, keys);
+                                }
+                                shortcut_row(
+                                    ui,
+                                    "Talk to the King (Voice settings)",
+                                    &format!("hold {talk_hotkey}"),
+                                );
+                            });
+                        ui.add_space(space::MD);
+                        hint(
+                            ui,
+                            "Close shortcut, then Enter: close the whole Orca tab; Esc \
+                                 cancels. Text inputs keep ⌘⌫ for editing. Plain ⌫ / ⌦ / x \
+                                 require hold focus.",
+                        );
+                        hint(
+                            ui,
+                            "Selection history: ⌘⌫ goes back and ⌘⇧⌫ goes forward. Text \
+                                 inputs keep both for editing.",
+                        );
+                        hint(
+                            ui,
+                            "Dwarf cycling: ⌘[ / ⌘] work in text inputs; j/k require leaving \
+                                 the input (Esc). Order: top to bottom, left to right; includes \
+                                 parked dwarves and subagents.",
+                        );
                     });
-            });
-            ui.weak("Close shortcut, then Enter: close the whole Orca tab; Esc cancels. Text inputs keep ⌘⌫ for editing. Plain ⌫ / ⌦ / x require hold focus.");
-            ui.weak("Selection history: ⌘⌫ goes back and ⌘⇧⌫ goes forward. Text inputs keep both for editing.");
-            ui.weak("Dwarf cycling: ⌘[ / ⌘] work in text inputs; j/k require leaving the input (Esc). Order: top to bottom, left to right; includes parked dwarves and subagents.");
+                });
         });
+    if close {
+        *open = false;
+    }
+}
+
+/// What a shortcut does on the left, its keys in a chip on the right.
+fn shortcut_row(ui: &mut egui::Ui, what: &str, keys: &str) {
+    let t = tokens::of(ui);
+    ui.horizontal(|ui| {
+        ui.set_min_height(height::MD);
+        kit::text_line(ui, what, ty::UI, t.p.text);
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            kit::kbd(ui, keys);
+        });
+    });
 }
 
 #[cfg(test)]
@@ -568,6 +664,61 @@ mod tests {
 
     fn text(s: &str) -> Event {
         Event::Text(s.to_string())
+    }
+
+    #[test]
+    fn child_window_view_shortcuts_leave_other_input_events_untouched() {
+        let ctx = egui::Context::default();
+        let key = |key, modifiers| Event::Key {
+            key,
+            modifiers,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+        };
+        let copy = key(Key::C, egui::Modifiers::COMMAND);
+        let mut output = ctx.run_ui(
+            egui::RawInput {
+                events: vec![
+                    key(Key::H, egui::Modifiers::COMMAND | egui::Modifiers::SHIFT),
+                    Event::Text("hello".into()),
+                    copy.clone(),
+                ],
+                ..Default::default()
+            },
+            |ui| {
+                assert_eq!(
+                    take_view_commands(ui.ctx(), &bindings::Bindings::default()),
+                    [KeyCommand::ShowHold]
+                );
+                assert_eq!(
+                    ui.input(|i| i.events.clone()),
+                    [Event::Text("hello".into()), copy.clone()]
+                );
+            },
+        );
+        output.textures_delta.clear();
+    }
+
+    #[test]
+    fn on_the_board_bare_keys_never_reach_the_hold() {
+        let ctx = egui::Context::default();
+        let input = egui::RawInput {
+            events: vec![
+                text("w"),
+                text("o"),
+                key(Key::Delete, Modifiers::NONE),
+                key(Key::J, Modifiers::COMMAND),
+            ],
+            ..Default::default()
+        };
+        let mut output = ctx.run_ui(input, |ui| {
+            assert_eq!(
+                take_commands_on_board(ui.ctx(), &bindings::Bindings::default()),
+                [KeyCommand::ToggleChat]
+            );
+        });
+        output.textures_delta.clear();
     }
 
     #[test]

@@ -60,8 +60,12 @@ definitions![
     ),
     ("chat", "Open / close King chat", ToggleChat, "Cmd+J"),
     ("reviews", "Open / close Reviews", ToggleReviews, "Cmd+R"),
+    ("show_hold", "Switch to Hold", ShowHold, "Cmd+Shift+H"),
+    ("show_files", "Switch to Files", ShowFiles, "Cmd+Shift+F"),
+    ("show_board", "Switch to Board", ShowBoard, "Cmd+Shift+B"),
     ("whip", "Whip selected dwarves", Whip, "w"),
     ("settings", "Open Settings", OpenSettings, "Cmd+Comma"),
+    ("reports", "Open Reports", OpenReports, "Cmd+Shift+R"),
     (
         "audience_1",
         "Audience slot 1: jump, or add/remove selected",
@@ -464,6 +468,34 @@ mod tests {
 
     fn compile(settings: &Settings) -> Result<Bindings, String> {
         settings.compile(crate::voice::settings::DEFAULT_TALK_HOTKEY)
+    }
+
+    #[test]
+    fn view_shortcuts_work_in_inputs_and_can_be_remapped() {
+        for (key_code, command) in [(Key::H, ShowHold), (Key::F, ShowFiles), (Key::B, ShowBoard)] {
+            for typing in [false, true] {
+                assert_eq!(
+                    Bindings::default().command_for_event(
+                        &key(key_code, Modifiers::COMMAND | Modifiers::SHIFT),
+                        typing
+                    ),
+                    Some(command)
+                );
+            }
+        }
+        let bindings = compile(&settings(&[
+            ("show_hold", "Cmd+Shift+Y"),
+            ("show_files", "Cmd+Shift+G"),
+        ]))
+        .unwrap();
+        assert_eq!(
+            bindings.command_for_event(&key(Key::G, Modifiers::COMMAND | Modifiers::SHIFT), true),
+            Some(ShowFiles)
+        );
+        assert_eq!(
+            bindings.command_for_event(&key(Key::F, Modifiers::COMMAND | Modifiers::SHIFT), false),
+            None
+        );
     }
 
     #[test]

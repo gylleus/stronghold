@@ -57,9 +57,11 @@ pub const READ_METHODS: &[&str] = &[
     "graveyard_list",
     "graveyard_get",
     "fallen_dwarves",
+    "mcp_status",
 ];
 /// Action methods, in the order `ping` lists them.
 pub const ACTION_METHODS: &[&str] = &[
+    "mcp_needs_login",
     "envoy_inbox",
     "envoy_event",
     "envoy_draft",
@@ -76,6 +78,7 @@ pub const ACTION_METHODS: &[&str] = &[
     "whip_settings",
     "select",
     "focus",
+    "open_line",
     "filter",
     "open_whip_settings",
     "close",
@@ -87,6 +90,8 @@ pub const ACTION_METHODS: &[&str] = &[
     "run_lorekeeper",
     "run_inspector",
     "notify",
+    "board_create_card",
+    "board_move_card",
     "ask",
     "finish",
     "review_dismiss",

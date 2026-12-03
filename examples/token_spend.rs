@@ -107,9 +107,8 @@ impl eframe::App for Demo {
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
-        egui::CentralPanel::default().show(ui, |ui| {
-            egui::ScrollArea::vertical().show(ui, |ui| self.dashboard.show(ui, &self.spend));
-        });
+        egui::CentralPanel::default().show(ui, |_| {});
+        self.dashboard.window(ui.ctx(), &mut true, &self.spend);
         if let Some(path) = &self.shot {
             let image = ui.input(|i| {
                 i.raw.events.iter().find_map(|e| match e {

@@ -45,7 +45,6 @@ struct Demo {
     shot: String,
     since: Instant,
     todos: bool,
-    reports: ui::agent_reports::Panel,
 }
 impl Demo {
     fn new(shot: String) -> Self {
@@ -209,7 +208,6 @@ impl Demo {
             shot,
             since: Instant::now(),
             todos,
-            reports: Default::default(),
         }
     }
 }
@@ -222,7 +220,6 @@ impl eframe::App for Demo {
                 } else {
                     "Done reports · scratch fixture"
                 });
-                self.reports.button(ui, &self.entries);
             });
             ui.columns(2, |columns| {
                 if !self.todos {
