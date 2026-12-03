@@ -495,6 +495,7 @@ impl StrongholdApp {
                 Ok(json!({ "drawn": true }))
             }
             ControlCommand::Finish(request) => self.control_finish(request),
+            ControlCommand::Board(request) => self.control_board(request),
             ControlCommand::Raise(launch, _) => {
                 self.control_raise(*launch, reply);
                 return Ok(());

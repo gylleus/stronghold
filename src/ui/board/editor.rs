@@ -4,7 +4,7 @@ use std::collections::BTreeSet;
 
 use eframe::egui::{self, Id, Key, Modifiers, Ui, vec2};
 
-use crate::board::{Actor, Board, Card, CardDraft, CardId, Change, Event, MAX_TITLE_CHARS, tag};
+use crate::board::{Board, Card, CardDraft, CardId, Change, Event, MAX_TITLE_CHARS, tag};
 use crate::ui::automations::format_time;
 use crate::ui::kit;
 use crate::ui::tokens::{self, space, ty};
@@ -16,7 +16,11 @@ const DIALOG_CHROME: f32 = 180.0;
 pub(super) enum Outcome {
     Closed,
     Create(CardDraft),
-    Update(CardId, CardDraft),
+    Update {
+        card: CardId,
+        base: CardDraft,
+        draft: CardDraft,
+    },
     Delete(CardId),
 }
 
@@ -207,7 +211,11 @@ impl Editor {
         if save {
             let draft = self.finished();
             return Some(match card {
-                Some(id) => Outcome::Update(id, draft),
+                Some(card) => Outcome::Update {
+                    card,
+                    base: self.original.clone(),
+                    draft,
+                },
                 None => Outcome::Create(draft),
             });
         }
@@ -256,9 +264,19 @@ fn says(event: &Event, board: &Board) -> String {
     };
     let what = match &event.what {
         Change::Created { lane: id } => format!("created it in {}", lane(id)),
-        Change::Moved { from, to } => format!("moved it from {} to {}", lane(from), lane(to)),
+        Change::Moved { from, to, note } => {
+            let moved = format!("moved it from {} to {}", lane(from), lane(to));
+            match note {
+                Some(note) => format!("{moved}: {note}"),
+                None => moved,
+            }
+        }
     };
-    match event.by {
-        Actor::User => format!("{} {what}", crate::user::name()),
-    }
+    let who = event.by.name();
+    let mut chars = who.chars();
+    let who: String = chars
+        .next()
+        .map(|c| c.to_uppercase().chain(chars).collect())
+        .unwrap_or_default();
+    format!("{who} {what}")
 }
