@@ -28,6 +28,7 @@ const MESSAGE_HISTORY_MS: i64 = 30 * 86_400_000;
 #[derive(Debug, PartialEq, Eq)]
 pub enum DraftAction {
     TurnOffAutoReply,
+    OpenProposer(crate::model::NodeId),
     ApproveLedger {
         id: String,
         revision: u64,
@@ -947,15 +948,16 @@ impl DraftsPanel {
         ui.scope(|ui| {
             ui.set_max_width(ui.available_width().min(CARD_WIDTH));
             card_header(ui, &card, inbox);
-            context(ui, &card, inbox);
+            let selected = context(ui, &card, inbox);
             history(ui, &card, inbox);
             let text = self
                 .edits
                 .entry(draft.id.clone())
                 .or_insert_with(|| draft.text.clone());
             let edited = message_box(ui, &card, inbox, text, editing);
-            let mut action =
-                (edited && card.automatic).then(|| DraftAction::Pause(draft.id.clone()));
+            let mut action = selected.or_else(|| {
+                (edited && card.automatic).then(|| DraftAction::Pause(draft.id.clone()))
+            });
             if let Some(error) = &draft.error {
                 ui.colored_label(ui.visuals().error_fg_color, error);
             }
@@ -1316,7 +1318,26 @@ fn recipient_fields(ui: &mut Ui, draft: &Draft, inbox: &Inbox) {
     }
 }
 
-fn context(ui: &mut Ui, card: &Card, inbox: &Inbox) {
+fn context(ui: &mut Ui, card: &Card, inbox: &Inbox) -> Option<DraftAction> {
+    let mut selected = None;
+    if let Some(proposer) = &card.draft.proposer {
+        field(ui, "Proposed by", |ui| {
+            if ui
+                .link(&proposer.requester.label)
+                .on_hover_text("Open proposing dwarf")
+                .clicked()
+            {
+                selected = Some(DraftAction::OpenProposer(crate::model::NodeId::terminal(
+                    proposer.requester.handle(),
+                )));
+            }
+        });
+        if let Some(url) = &proposer.url {
+            field(ui, "URL", |ui| {
+                ui.hyperlink_to(url, url);
+            });
+        }
+    }
     let (draft, anchor) = (card.draft, card.anchor);
     widgets::section_label(ui, "What this is about");
     if draft.kind == DraftKind::TaskProposal {
@@ -1410,6 +1431,7 @@ fn context(ui: &mut Ui, card: &Card, inbox: &Inbox) {
         ui.ctx()
             .request_repaint_after(std::time::Duration::from_millis(100));
     }
+    selected
 }
 
 /// Inbox messages of the draft's thread, else the anchor's, oldest first, without the anchor.
@@ -2713,6 +2735,47 @@ mod tests {
         );
         draft.id = "envoy-draft-1".into();
         draft
+    }
+
+    #[test]
+    fn dwarf_task_card_shows_provenance_and_links_to_its_node() {
+        let mut draft = Draft::proposal(
+            "Repair fixture".into(),
+            Some("myrstack".into()),
+            "Outside my lane".into(),
+            String::new(),
+            0,
+        );
+        draft.id = "envoy-draft-proposal".into();
+        draft.slack_link = None;
+        let mut who = crate::envoy::requests::Requester::from_origin(crate::review::mark::Origin {
+            terminal_handle: Some("term_petition".into()),
+            ..Default::default()
+        })
+        .unwrap();
+        who.label = "Sir Petition".into();
+        draft.proposer = Some(crate::envoy::drafts::TaskProposer {
+            requester: who,
+            url: Some("https://example.org/issue/1".into()),
+        });
+        for width in [390.0, 1000.0] {
+            let mut h = Harness::card(draft.clone(), Inbox::default(), width);
+            for label in [
+                "Sir Petition",
+                "Repair fixture",
+                "myrstack",
+                "Outside my lane",
+                "https://example.org/issue/1",
+            ] {
+                assert!(h.visible(label), "{width}: {label}");
+            }
+            assert_eq!(
+                h.click("Sir Petition"),
+                Some(DraftAction::OpenProposer(crate::model::NodeId::terminal(
+                    "term_petition"
+                )))
+            );
+        }
     }
 
     #[test]

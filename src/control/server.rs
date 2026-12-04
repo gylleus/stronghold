@@ -68,6 +68,7 @@ pub const ACTION_METHODS: &[&str] = &[
     "envoy_drafts",
     "envoy_relay",
     "envoy_propose_task",
+    "propose_task",
     "envoy_note",
     "send",
     "enter",

@@ -477,6 +477,7 @@ fn tools_list_has_every_tool_with_schemas_and_annotations() {
         "set_status",
         "ask_user",
         "finish_session",
+        "propose_task",
         "reach_out",
         "reach_out_status",
         "envoy_request",
@@ -4260,4 +4261,35 @@ fn the_view_and_the_window_agree_on_what_is_archived() {
             .any(|e| e.report.as_ref().unwrap().archive_reason
                 == Some(crate::attention::needs::ArchiveReason::EnvoyReport))
     );
+}
+
+#[test]
+fn propose_task_binds_origin_and_cannot_approve_through_mcp() {
+    let mut server = McpServer::new(FakeControl::default()).with_review_env(review::ReviewEnv {
+        origin: agent_origin(),
+        ..Default::default()
+    });
+    let _ = call(
+        &mut server,
+        "propose_task",
+        json!({
+            "summary":"Repair fixture", "repo":"myrstack", "why":"Outside my lane",
+            "origin":{"terminal_handle":"spoofed"}, "automatic":true
+        }),
+    );
+    let (_, args) = server
+        .control()
+        .calls
+        .iter()
+        .find(|(method, _)| method == "propose_task")
+        .unwrap();
+    assert_eq!(args["origin"], json!(agent_origin()));
+    for name in ["envoy_approve", "propose_task_approve"] {
+        let response = rpc(
+            &mut server,
+            "tools/call",
+            json!({"name":name,"arguments":{"id":"envoy-draft-1"}}),
+        );
+        assert_eq!(error_code(&response), INVALID_PARAMS);
+    }
 }

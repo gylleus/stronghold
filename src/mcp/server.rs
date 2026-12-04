@@ -68,6 +68,8 @@ review_queue lists what is waiting, with CI, Ankra and ready-marker state.\n\
 For daily standup notes, call standup (also a prompt): it gathers read-only evidence and \
 writing rules for a short Yesterday / Today / Blockers report in {user}’s voice.
 
+Out-of-lane work: propose_task {summary, repo, why, url?} queues a task for {user}'s manual approval. Only their click sends it to the King, naming the proposer; a decline is reported back. Neither the King nor any agent may auto-approve these proposals.
+
 Progress: set_status {summary} quietly sets your dwarf’s current step, waiting on and next step (1–3 lines) at milestones. It overrides automatic summaries for 15 minutes; an empty string restores automatic updates.
 
 Reporting to {user}: report_to_karl {kind: done|question|blocked|todo, summary, action?, action_type?, url?} persists a \

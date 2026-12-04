@@ -19,6 +19,12 @@ pub fn definitions() -> Vec<Value> {
     ledger_revision["revision"] = json!({"type":"integer","minimum":0});
     let specs = [
         (
+            "propose_task",
+            "Propose out-of-lane work for {user}'s manual approval. Uses the same queue as Envoy tasks. Only their approval sends the request to the King, naming you; a decline is reported back to your session. No automatic approval. Supply summary, repo, why and an optional HTTP(S) URL. Your identity comes from your session, not the arguments.",
+            json!({"summary":string,"repo":string,"why":string,"url":string}),
+            vec!["summary", "repo", "why"],
+        ),
+        (
             "reach_out",
             "Ask the Envoy to reach someone; replies arrive automatically. Supply only the message body, without a signature or requester preamble; the app adds your dwarf name plus the mandatory disclosure (e.g. — Mr. Rollout, {user}'s AI agent) and approval status as one footer. When {user} told you to send, quote their words in karl_asked (at most 500 characters); a routine ask to an agent can go out under {user}'s ruling; anything that commits {user}, or goes to a person, waits for their Send click in the Envoy Inbox. Never post yourself if declined. Use ask_user for {user}.",
             json!({"to":string,"ask":string,"why":string,"karl_asked":{"type":"string","minLength":1,"maxLength":500},"thread":string,"request_id":string,"urgency":{"type":"string","enum":["normal","soon","blocking"]},"expect_reply":{"type":"boolean"}}),
