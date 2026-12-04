@@ -88,6 +88,19 @@ pub struct DraftRevision {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TaskProposer {
+    pub requester: super::requests::Requester,
+    pub url: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TaskOutcome {
+    pub draft_id: String,
+    pub requester: super::requests::Requester,
+    pub text: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Draft {
     pub id: String,
     pub kind: DraftKind,
@@ -154,6 +167,8 @@ pub struct Draft {
     /// Inbox event id a task proposal came from.
     #[serde(default)]
     pub event: Option<String>,
+    #[serde(default)]
+    pub proposer: Option<TaskProposer>,
 }
 
 impl Draft {
@@ -216,6 +231,7 @@ impl Draft {
             internal_route: false,
             hold: None,
             event: None,
+            proposer: None,
         }
     }
 
@@ -262,6 +278,7 @@ impl Draft {
             internal_route: false,
             hold: None,
             event: None,
+            proposer: None,
         }
     }
 
@@ -311,6 +328,8 @@ impl Draft {
             Some("feedback requires manual approval")
         } else if self.question.is_some() {
             Some("a private question is attached")
+        } else if self.proposer.is_some() {
+            Some("task proposals require approval")
         } else if self.manual_approval {
             Some("manual approval set by the Envoy")
         } else if self.kind == DraftKind::TaskProposal {
@@ -490,6 +509,22 @@ impl Draft {
     }
 
     pub fn king_request(&self) -> String {
+        if let Some(proposer) = &self.proposer {
+            let url = proposer
+                .url
+                .as_ref()
+                .map(|u| format!("\nURL: {u}"))
+                .unwrap_or_default();
+            return format!(
+                "{user} approved this task proposed by {name}:\n{summary}\nProposer: {node}\nRepository: {repo}\nWhy: {why}{url}",
+                user = crate::user::name(),
+                name = proposer.requester.label,
+                summary = self.text,
+                node = crate::model::NodeId::terminal(proposer.requester.handle()).0,
+                repo = self.repo.as_deref().unwrap_or("unspecified"),
+                why = self.rationale,
+            );
+        }
         let link = self.slack_link.as_deref().unwrap_or("");
         let source = match super::settings::Source::of_reference(link) {
             super::settings::Source::Slack => "Slack",
@@ -505,6 +540,17 @@ impl Draft {
     }
 
     fn validate(&self) -> Result<(), String> {
+        if let Some(proposer) = &self.proposer {
+            if self.kind != DraftKind::TaskProposal {
+                return Err("Only task proposals may have a proposer".into());
+            }
+            if let Some(url) = &proposer.url {
+                if !crate::notify::agent::is_web_url(url) {
+                    return Err("url must be an HTTP(S) URL".into());
+                }
+                secrets::scan(url)?;
+            }
+        }
         match (&self.ledger, self.kind) {
             (Some(proposal), DraftKind::LedgerProposal) => {
                 proposal.validate(
@@ -578,6 +624,8 @@ impl Draft {
 struct Saved {
     next_id: u64,
     drafts: Vec<Draft>,
+    #[serde(default)]
+    task_outcomes: Vec<TaskOutcome>,
     #[serde(default)]
     ledger_reservations: Vec<super::ledger::Reservation>,
 }
@@ -697,6 +745,41 @@ impl DraftQueue {
         // A loss starts its own wait, even while an earlier one runs.
         self.resume_since_ms = None;
         self.save()
+    }
+
+    pub fn task_outcomes(&self) -> &[TaskOutcome] {
+        &self.saved.task_outcomes
+    }
+
+    pub fn task_outcome_delivered(&mut self, id: &str) -> Result<(), String> {
+        let old = self.saved.clone();
+        self.saved.task_outcomes.retain(|o| o.draft_id != id);
+        self.commit(old)
+    }
+
+    fn record_task_outcome(&mut self, id: &str) {
+        let Some(draft) = self.get(id) else { return };
+        let Some(proposer) = &draft.proposer else {
+            return;
+        };
+        let outcome = match draft.status {
+            DraftStatus::Rejected => "declined your task proposal; nothing was sent to the King",
+            DraftStatus::Sent => "approved your task proposal and sent it to the King",
+            DraftStatus::Failed => {
+                "approved your task proposal, but delivery to the King was not confirmed"
+            }
+            _ => return,
+        };
+        let outcome = TaskOutcome {
+            draft_id: id.into(),
+            requester: proposer.requester.clone(),
+            text: format!(
+                "Task proposal {id}: {} {outcome}: {}",
+                crate::user::name(),
+                draft.text
+            ),
+        };
+        self.saved.task_outcomes.push(outcome);
     }
 
     pub fn get(&self, id: &str) -> Option<&Draft> {
@@ -920,11 +1003,18 @@ impl DraftQueue {
     }
 
     pub fn reject(&mut self, id: &str, now: i64) -> Result<(), String> {
+        self.reject_with_mode(id, false, now)
+    }
+
+    pub fn reject_with_mode(&mut self, id: &str, dry_run: bool, now: i64) -> Result<(), String> {
         let old = self.saved.clone();
         let d = self.pending_mut(id)?;
         d.invalidate_auto_reply("draft was declined");
         d.status = DraftStatus::Rejected;
         d.updated_ms = now;
+        if !dry_run {
+            self.record_task_outcome(id);
+        }
         self.commit(old)
     }
 
@@ -1007,7 +1097,8 @@ impl DraftQueue {
         if !approved.automatic {
             approved.approved_at = Some(now);
             approved.approved_by = Some(crate::user::name());
-            approved.task_notice_pending = approved.kind == DraftKind::TaskProposal;
+            approved.task_notice_pending =
+                approved.kind == DraftKind::TaskProposal && approved.proposer.is_none();
             approved.task_notice_ruling = approved.task_notice_pending && ruling;
         }
         *d = approved.clone();
@@ -1080,6 +1171,7 @@ impl DraftQueue {
             }
         });
         d.updated_ms = now;
+        self.record_task_outcome(id);
         self.commit(old)
     }
 

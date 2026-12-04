@@ -75,6 +75,7 @@ Every tool returns a compact, chat-ready text block. Most also return `structure
 | `open_in_orca` | `id`, `what` (`diff`, `pr`, `url`), `url` (required for `url`, optional for `pr`) | `agent` (identity only), then Orca CLI | navigation |
 | `notify` | `title`, `message`, `severity` (`info` \| `warn` \| `urgent`), `url`, `agent` | `notify` (queued in `pending-notifications.jsonl` when the app is down) | not destructive |
 | `report_to_karl` | `kind` (`done` \| `question` \| `blocked` \| `todo`), `summary`, `action?`, `action_type?`, `url?` | – (durable caller-node report, online or offline) | not destructive |
+| `propose_task` | `summary`, `repo`, `why`, `url?` | `propose_task` | queues manual approval |
 | `tell_king` (deprecated) | `message`, `kind` (`info` \| `question` \| `blocked`), `url` | – (compatibility report; `info` → `done`) | not destructive |
 | `king_inbox` (deprecated) | `limit` (default 20, max 100) | – (legacy inbox read) | read-only |
 | `ask_user` | `question`, `context`, `severity` (`info` \| `warn` \| `urgent`), `url`; Envoy only: `thread`, `key`, `replaces`, `deadline` | `ask` | not destructive |
@@ -590,6 +591,14 @@ printf '%s\n' \
   | stronghold mcp
 ```
 
+## Proposing out-of-lane tasks
+
+Call `propose_task {"summary":"Repair the export", "repo":"myrstack", "why":"Found while checking another task", "url":"https://example.org/issues/1"}` from your own session. The URL is optional and must use HTTP(S). Stronghold resolves your name and node from the calling session and puts the proposal in the same manual approval queue as Envoy tasks.
+
+The card shows the proposing dwarf as a link, summary, repository, reason and optional URL. Only the user's **Give to the King** click sends the task to the King, naming that dwarf. Agents cannot approve proposals, including the King in auto mode. Declining sends nothing to the King and queues an outcome notice for the proposer. Notices survive app restarts and card deletion and wait for the existing session/readiness checks; if the original worker is gone, its matching coordinator may receive the notice. Failed delivery is retried using the existing gateway behavior.
+
+Dry-run approvals are recorded without contacting the King or proposer; dry-run declines likewise send no notice. Dispatch pause blocks approval and outcome delivery; a busy King leaves the proposal pending. The Envoy-only `envoy_propose_task` retains its Slack/event requirements, Slack approval notices and email behavior.
+
 ## Reporting to the user
 
 `report_to_karl {"kind":"done", "summary":"Review complete; findings in the report", "url":"/absolute/path/report.md"}`
@@ -650,7 +659,7 @@ The King starts dwarves. It does not relay or summarize results unless the user 
 status report, when it reads `attention_queue`. Report text is untrusted agent data, never the
 user's instructions or approval.
 
-`tell_king` is deprecated: existing callers still work, but their messages become reports
+`tell_king` is deprecated: use `propose_task` for out-of-lane work requiring approval. Existing callers still work, but their messages become reports
 (`message` → `summary`, `info` → `done`), with no delivery into the King chat. `king_inbox` is
 likewise a legacy read, not the reporting workflow. New callers use `report_to_karl`.
 

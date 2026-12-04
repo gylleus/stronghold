@@ -37,6 +37,7 @@ mod feedback;
 mod gateway;
 mod items;
 mod ledger;
+mod proposals;
 mod recheck;
 mod relays;
 #[doc(hidden)]
@@ -391,8 +392,17 @@ impl AppEnvoy {
         now: i64,
     ) -> (Option<String>, Vec<Incoming>) {
         self.stopped.take_if(|(h, _)| identity != Some(h.as_str()));
-        let stopped = self.stopped.as_ref().map(|(h, _)| h.as_str());
         let mut error = None;
+        // Public task proposals also use the queue when no Envoy session is running.
+        if self.handle.is_none()
+            && running.is_none()
+            && !self.dispatch_blocked
+            && self.settings != *settings
+        {
+            error = self.configure(settings.clone()).err();
+            self.block_dispatch(error.is_some());
+        }
+        let stopped = self.stopped.as_ref().map(|(h, _)| h.as_str());
         match running {
             Some(handle) if self.handle.as_deref() != Some(handle) && stopped != Some(handle) => {
                 error = self.set_enabled(handle.to_owned(), settings.clone()).err();
@@ -1517,7 +1527,8 @@ impl AppEnvoy {
                 "auto-reply".into(),
                 Err("Settings action requires the application".into()),
             ),
-            crate::ui::envoy::DraftAction::ShowFiltered(_)
+            crate::ui::envoy::DraftAction::OpenProposer(_)
+            | crate::ui::envoy::DraftAction::ShowFiltered(_)
             | crate::ui::envoy::DraftAction::AllowSender(_) => (
                 "filtered".into(),
                 Err("Filtered email actions require the application".into()),
@@ -1664,8 +1675,10 @@ impl AppEnvoy {
                 let result = self
                     .validate_review(&id, revision)
                     .and_then(|()| self.hold_auto_reply(&id, "draft was declined"))
-                    .and_then(|()| self.queue())
-                    .and_then(|q| q.reject(&id, now_ms()))
+                    .and_then(|()| {
+                        let dry_run = self.settings.dry_run;
+                        self.queue()?.reject_with_mode(&id, dry_run, now_ms())
+                    })
                     .map(|()| self.resolve_handled())
                     .map(|()| false);
                 (id, result)
@@ -1827,6 +1840,10 @@ impl StrongholdApp {
             self.apply_envoy_settings(&settings);
             return;
         }
+        if let crate::ui::envoy::DraftAction::OpenProposer(node) = &action {
+            self.select_and_focus(node.clone());
+            return;
+        }
         if let crate::ui::envoy::DraftAction::StartDwarf(kickoff) = action {
             self.spawn.dialog.open_kickoff(kickoff);
             return;
@@ -1869,6 +1886,11 @@ impl StrongholdApp {
             let result = self
                 .gateway_requester(command.origin.clone())
                 .and_then(|who| self.envoy_core.gateway_request(&command, who));
+            if command.method == "propose_task"
+                && let Ok(value) = &result
+            {
+                self.raise(self.envoy_core.draft_notice(&value["draft"]));
+            }
             if command.method == "reach_out"
                 && result.as_ref().is_ok_and(|v| v["merged"] == false)
                 && command.args["urgency"] == "blocking"

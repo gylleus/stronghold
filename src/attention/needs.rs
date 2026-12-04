@@ -310,9 +310,13 @@ fn draft_item(draft: &Draft) -> NeedsItem {
         group: Group::Envoy,
         kind: NeedsKind::Draft,
         title: draft_title(draft),
-        subtitle: match &draft.request {
-            Some(link) => format!("{what} · asked by {}", link.requester),
-            None => format!("{what} · from the Envoy"),
+        subtitle: if let Some(proposer) = &draft.proposer {
+            format!("{what} · proposed by {}", proposer.requester.label)
+        } else {
+            match &draft.request {
+                Some(link) => format!("{what} · asked by {}", link.requester),
+                None => format!("{what} · from the Envoy"),
+            }
         },
         since_ms: Some(draft.created_ms),
         urgent: false,

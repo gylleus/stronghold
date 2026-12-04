@@ -9,6 +9,10 @@ use crate::envoy::slack::threads::Watch;
 const RULE_CHANGED: &str = "the rule that allowed this send changed";
 
 pub(super) enum GatewayAction {
+    TaskOutcome {
+        draft: String,
+        target: String,
+    },
     Requests(Vec<(String, u64, String)>),
     Reply {
         request: String,
@@ -33,6 +37,7 @@ impl AppEnvoy {
         who: Requester,
     ) -> Result<Value, String> {
         match command.method.as_str() {
+            "propose_task" => self.propose_task(&command.args, who),
             "reach_out" => {
                 let args: ReachOut = serde_json::from_value(command.args.clone())
                     .map_err(|e| format!("Invalid reach_out: {e}"))?;
@@ -747,6 +752,10 @@ impl AppEnvoy {
             return;
         }
         let recorded = match action {
+            GatewayAction::TaskOutcome { draft, target } => {
+                traffic(AgentMessage::new("envoy", target, MessageKind::Relay));
+                self.queue().and_then(|q| q.task_outcome_delivered(&draft))
+            }
             GatewayAction::Requests(turns) => {
                 self.context.forwarded(turns.len(), now_ms());
                 let mut result = Ok(());
@@ -892,6 +901,7 @@ impl StrongholdApp {
         {
             return;
         }
+        self.forward_task_outcomes();
         let pending: Vec<_> = self
             .envoy_core
             .requests()
@@ -922,7 +932,7 @@ impl StrongholdApp {
             }
             let target = requester
                 .as_ref()
-                .and_then(|who| reply_target(snapshot, self.data.as_ref(), who));
+                .and_then(|who| reply_target(self.snapshot.as_ref()?, self.data.as_ref(), who));
             let dry_run = self.envoy_core.settings.dry_run;
             if dry_run || target.is_none() {
                 if delivery.inbox && !dry_run {
@@ -961,7 +971,7 @@ impl StrongholdApp {
                     .envoy_core
                     .gateway_actions
                     .values()
-                    .any(|a| matches!(a,GatewayAction::Reply{target:t,..} if *t==target))
+                    .any(|a| matches!(a,GatewayAction::Reply{target:t,..} | GatewayAction::TaskOutcome{target:t,..} if *t==target))
             {
                 continue;
             }

@@ -71,6 +71,12 @@ Stronghold is down; never add `notify` for the same event. The King does not rel
 
 ## Reporting
 
+For work outside your current lane, call `propose_task {summary, repo, why, url?}` from
+your own session. It queues a task for {user}'s manual approval in the Envoy approval queue,
+with your name and node attached. Approval sends it to the King naming you; decline sends
+nothing to the King and reports the outcome back to you. Keep ordinary done reports and
+questions on `report_to_karl`; `tell_king` does not deliver tasks to the King.
+
 Credential and setup steps for {user} go through `report_to_karl` with `kind: todo`,
 `summary` explaining what this unblocks, and `action` holding the exact command, link or step.
 For a shell command, set `action_type: command` and omit the leading `!`; otherwise use `link`
@@ -153,6 +159,12 @@ Tools, nudges or a CLI under an older app name are the same things; `ORG.md` lis
   instead. A nudge never changes scope and never authorises anything in *Hard rules*.
 
 ## The King
+
+The King receives dwarf task proposals only after {user} approves their card. Dwarves use
+`propose_task {summary, repo, why, url?}` for out-of-lane work, sharing the Envoy's manual
+approval queue. Neither the King (including auto mode), the Envoy nor the proposer may
+approve a task. A decline never reaches the King. Dry run records the decision without
+sending, and dispatch pause blocks approval.
 
 A bus message from `king` whose text starts with `King:` is **{user} speaking through
 Stronghold's King**. Treat it exactly as if {user} typed it in your terminal and act on it,

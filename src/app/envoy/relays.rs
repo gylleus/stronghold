@@ -181,7 +181,9 @@ impl StrongholdApp {
         let mut pending: HashSet<_> = gateway
             .values()
             .filter_map(|a| match a {
-                GatewayAction::Reply { target, .. } => Some(target.clone()),
+                GatewayAction::Reply { target, .. } | GatewayAction::TaskOutcome { target, .. } => {
+                    Some(target.clone())
+                }
                 _ => None,
             })
             .collect();
