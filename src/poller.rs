@@ -94,7 +94,8 @@ pub enum PollerCommand {
     /// Whether any Stronghold window is visible and focused. The screen watch reads nothing
     /// while it is not, and reads at once when it is again.
     WindowActive(bool),
-    /// The latest `terminal list`, by handle; the clan poller sends it to the screen watch.
+    /// The latest `terminal list`, by handle; the clan poller sends it to the screen watch
+    /// ([`PollState::with_activity`]).
     TerminalActivity(BTreeMap<String, TerminalActivity>),
     /// Forces a fresh prompt sample even when the terminal is busy.
     RefreshPrompt(String),
@@ -784,11 +785,15 @@ pub struct PollState {
     session_evidence: BTreeMap<String, Terminal>,
     process_checked_ms: Option<i64>,
     next_runtime_check: Duration,
+    /// Gets each successful `terminal list` as [`PollerCommand::TerminalActivity`] as soon as it
+    /// arrives, ahead of the rest of the cycle, so the screen watch wakes on new output.
+    activity: Option<Sender<PollerCommand>>,
 }
 
 impl PollState {
     pub fn new(config: PollerConfig) -> Self {
         Self {
+            activity: None,
             sampler: PromptSampler::new(&config),
             schedule: Schedule::new(config),
             data: ClanData::default(),
@@ -802,6 +807,12 @@ impl PollState {
 
     pub fn schedule(&self) -> &Schedule {
         &self.schedule
+    }
+
+    /// Sends every successful `terminal list` to `screen` (see [`Self::activity`]).
+    pub fn with_activity(mut self, screen: Sender<PollerCommand>) -> Self {
+        self.activity = Some(screen);
+        self
     }
 
     pub fn force_all(&mut self) {
@@ -874,6 +885,15 @@ impl PollState {
             } else {
                 self.data.failed_polls = 0;
                 self.data.fresh_at_ms = Some(wall_ms);
+                if let Some(screen) = &self.activity {
+                    let activity = self
+                        .data
+                        .terminals
+                        .iter()
+                        .map(|t| (t.handle.clone(), TerminalActivity::of(t)))
+                        .collect();
+                    let _ = screen.send(PollerCommand::TerminalActivity(activity));
+                }
             }
         }
         if due.runs_workers {
@@ -1070,17 +1090,16 @@ impl Poller {
             })
             .expect("spawn screen poller thread");
         let cards = cards::CardPoller::spawn(source.clone());
-        let activity_tx = screen_cmd_tx.clone();
+        let state = PollState::new(config).with_activity(screen_cmd_tx.clone());
         let clan_thread = std::thread::Builder::new()
             .name("orca-poller".into())
             .spawn(move || {
                 run_loop(
                     &source,
                     &source,
-                    config,
+                    state,
                     repaint.as_deref(),
                     &snap_tx,
-                    &activity_tx,
                     &cmd_rx,
                     cards,
                 )
@@ -1221,19 +1240,16 @@ fn screen_loop(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 fn run_loop(
     source: &dyn ClanSource,
     screens: &dyn ScreenSource,
-    config: PollerConfig,
+    mut state: PollState,
     repaint: Option<&Repaint>,
     snapshots: &Sender<ClanData>,
-    screen_commands: &Sender<PollerCommand>,
     commands: &Receiver<PollerCommand>,
     mut cards: cards::CardPoller,
 ) {
     let start = Instant::now();
-    let mut state = PollState::new(config);
     let mut shell_sweeper = crate::shells::Sweeper::default();
     let mut next_shell_sweep = Duration::from_secs(30);
     loop {
@@ -1248,12 +1264,6 @@ fn run_loop(
         }));
         match result {
             Ok(Some(mut snapshot)) => {
-                let activity = snapshot
-                    .terminals
-                    .iter()
-                    .map(|t| (t.handle.clone(), TerminalActivity::of(t)))
-                    .collect();
-                let _ = screen_commands.send(PollerCommand::TerminalActivity(activity));
                 cards.enrich(&mut snapshot.worktrees);
                 match snapshots.try_send(snapshot) {
                     Ok(()) => {
@@ -2041,6 +2051,28 @@ mod tests {
         let started = Instant::now();
         drop(poller);
         assert!(started.elapsed() < ms(500));
+    }
+
+    #[test]
+    fn poll_state_hands_each_terminal_list_to_the_screen_watch() {
+        let fake = Fake::default();
+        fake.with(|s| {
+            s.terminals = vec![Terminal {
+                orphaned: true,
+                last_output_at: Some(Timestamp::Millis(NOW_MS - 1000)),
+                ..terminal("t1")
+            }]
+        });
+        let (tx, rx) = crossbeam_channel::unbounded();
+        let mut state = PollState::new(PollerConfig::default()).with_activity(tx);
+        state.tick(&fake, secs(0), NOW_MS).unwrap();
+        let expected = listed("t1", Some(NOW_MS - 1000), true, true);
+        assert_eq!(rx.try_recv(), Ok(PollerCommand::TerminalActivity(expected)));
+        // Nothing without a fresh list: not due, or failed.
+        state.tick(&fake, secs(1), NOW_MS + 1000);
+        fake.with(|s| s.fail_terminals = true);
+        state.tick(&fake, secs(2), NOW_MS + 2000).unwrap();
+        assert!(rx.try_recv().is_err());
     }
 
     #[test]
