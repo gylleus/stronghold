@@ -3,12 +3,16 @@
 use super::*;
 use crate::envoy::drafts::RequestLink;
 use crate::envoy::requests::{ReachOut, Request, Requester, Requests, Status, Thread};
-use crate::envoy::settings::Rule;
+use crate::envoy::settings::{Rule, Source};
 use crate::envoy::slack::threads::Watch;
 
 const RULE_CHANGED: &str = "the rule that allowed this send changed";
 
 pub(super) enum GatewayAction {
+    TaskOutcome {
+        draft: String,
+        target: String,
+    },
     Requests(Vec<(String, u64, String)>),
     Reply {
         request: String,
@@ -33,6 +37,7 @@ impl AppEnvoy {
         who: Requester,
     ) -> Result<Value, String> {
         match command.method.as_str() {
+            "propose_task" => self.propose_task(&command.args, who),
             "reach_out" => {
                 let args: ReachOut = serde_json::from_value(command.args.clone())
                     .map_err(|e| format!("Invalid reach_out: {e}"))?;
@@ -60,6 +65,13 @@ impl AppEnvoy {
         }
     }
 
+    /// Refuses a route to a read-only source.
+    pub(super) fn check_route(&self, args: &Value) -> Result<(), String> {
+        args["conversation"]
+            .as_str()
+            .map_or(Ok(()), |c| self.settings.check_write(c))
+    }
+
     pub(super) fn route(
         &mut self,
         args: &Value,
@@ -67,6 +79,7 @@ impl AppEnvoy {
     ) -> Result<Value, String> {
         let conversation = destination.conversation.as_str();
         self.reconcile_requests()?;
+        self.settings.check_write(conversation)?;
         crate::envoy::requests::refuse_user(conversation, &self.settings.user_id)?;
         crate::envoy::slack::validate_conversation(conversation)?;
         let request = self.requests_mut()?.get(required(args, "id")?)?.clone();
@@ -179,6 +192,10 @@ impl AppEnvoy {
                 self.reconcile_requests()?;
                 let id = required(args, "id")?;
                 let reason = required(args, "reason")?;
+                // The reason is typed to the dwarf.
+                if Source::of_reference(reason) == Source::Gmail {
+                    return Err(crate::envoy::relay::email_refusal());
+                }
                 let turn = self
                     .requests_mut()?
                     .get(id)?
@@ -356,6 +373,9 @@ impl AppEnvoy {
             .get(event_id)
             .cloned()
             .ok_or("Unknown retained event")?;
+        if Source::of_conversation(&event.conversation) == Source::Gmail {
+            return Err(crate::envoy::relay::email_refusal());
+        }
         let request = self.requests_mut()?.get(id)?;
         if request.thread.as_ref().is_some_and(|t| {
             t.conversation != event.conversation
@@ -732,6 +752,10 @@ impl AppEnvoy {
             return;
         }
         let recorded = match action {
+            GatewayAction::TaskOutcome { draft, target } => {
+                traffic(AgentMessage::new("envoy", target, MessageKind::Relay));
+                self.queue().and_then(|q| q.task_outcome_delivered(&draft))
+            }
             GatewayAction::Requests(turns) => {
                 self.context.forwarded(turns.len(), now_ms());
                 let mut result = Ok(());
@@ -877,6 +901,7 @@ impl StrongholdApp {
         {
             return;
         }
+        self.forward_task_outcomes();
         let pending: Vec<_> = self
             .envoy_core
             .requests()
@@ -907,7 +932,7 @@ impl StrongholdApp {
             }
             let target = requester
                 .as_ref()
-                .and_then(|who| reply_target(snapshot, self.data.as_ref(), who));
+                .and_then(|who| reply_target(self.snapshot.as_ref()?, self.data.as_ref(), who));
             let dry_run = self.envoy_core.settings.dry_run;
             if dry_run || target.is_none() {
                 if delivery.inbox && !dry_run {
@@ -946,7 +971,7 @@ impl StrongholdApp {
                     .envoy_core
                     .gateway_actions
                     .values()
-                    .any(|a| matches!(a,GatewayAction::Reply{target:t,..} if *t==target))
+                    .any(|a| matches!(a,GatewayAction::Reply{target:t,..} | GatewayAction::TaskOutcome{target:t,..} if *t==target))
             {
                 continue;
             }

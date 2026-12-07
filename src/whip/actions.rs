@@ -1,7 +1,7 @@
 //! Nudge and notify actions, plus the action log.
 //!
 //! [`WhipAction`] is what the engine decides; a [`WhipExecutor`] carries it out. Nudge texts are
-//! pure functions so they can be tested and previewed. Every nudge starts with `Stronghold:` so
+//! pure functions so they can be tested and previewed. Stall nudges start with `Stronghold:` so
 //! agents can recognise it (see `docs/heartbeat-convention.md`).
 
 use std::sync::{Arc, Mutex};
@@ -37,6 +37,10 @@ impl NudgeVia {
 /// One decision of the whip engine.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum WhipAction {
+    /// A stopped connection-error turn, resumed after a healthy local provider probe.
+    ResumeNetwork { handle: String, attempt: u32 },
+    /// One batched alert after the recovery budget is exhausted.
+    NetworkRecoveryFailed { handles: Vec<String> },
     /// Ask a stalled terminal for a heartbeat. `targets` holds every stall folded into this one
     /// nudge (several tasks on one worker terminal, or several Runs of one coordinator).
     Nudge {
@@ -88,6 +92,8 @@ impl WhipAction {
             Self::Nudge { attempt, via, .. } => {
                 format!("nudge #{attempt} via {}", via.label())
             }
+            Self::ResumeNetwork { attempt, .. } => format!("network resume #{attempt}"),
+            Self::NetworkRecoveryFailed { .. } => "notify network recovery stopped".into(),
             Self::Escalate { .. } => "escalate".into(),
             Self::NotifyNeedsInput { .. } => "notify needs-input".into(),
             Self::Forward { keys, .. } => format!("forward {} event(s)", keys.len()),
@@ -99,6 +105,8 @@ impl WhipAction {
     /// Who the action is about, e.g. `worker term_1 task t1`.
     pub fn target_label(&self) -> String {
         match self {
+            Self::ResumeNetwork { handle, .. } => format!("terminal {handle}"),
+            Self::NetworkRecoveryFailed { handles } => handles.join(", "),
             Self::Nudge { targets, .. } => targets
                 .iter()
                 .map(target_label)
@@ -324,6 +332,10 @@ pub trait WhipExecutor {
     fn forward_events(&self, handle: &str, text: &str) -> anyhow::Result<()> {
         self.send_terminal(handle, text)
     }
+    /// Implementations recheck that the last turn still ends in a connection error.
+    fn resume_network(&self, handle: &str) -> anyhow::Result<()> {
+        self.send_terminal(handle, "continue")
+    }
     fn notify(&self, title: &str, body: &str);
 }
 
@@ -365,6 +377,37 @@ impl OrcaExecutor {
             sent.refused_reason.as_deref().unwrap_or("not writable")
         );
         Ok(())
+    }
+
+    fn send_checked(&self, handle: &str, text: &str, network: bool) -> anyhow::Result<()> {
+        let terminals = self.client.terminal_list()?;
+        let mut terminal = terminals
+            .terminals
+            .iter()
+            .find(|t| t.handle == handle)
+            .cloned()
+            .ok_or_else(|| anyhow::anyhow!("terminal {handle} is gone"))?;
+        if let Some(observed) = self.identity_evidence.iter().find(|t| t.handle == handle) {
+            terminal.copy_session_identity(observed);
+        }
+        let evidence = self
+            .client
+            .agent_processes(std::slice::from_ref(&terminal))?;
+        terminal.agent_process = evidence.get(handle).cloned().unwrap_or_default();
+        let screen = self.client.terminal_read_screen(handle)?;
+        anyhow::ensure!(
+            super::session::accepts_nudge(&terminal, &screen),
+            "terminal {handle} has no live, empty agent composer; input refused"
+        );
+        if network {
+            anyhow::ensure!(
+                self.identity_evidence.iter().any(|observed| {
+                    super::session::accepts_network_resume(observed, &terminal, &screen)
+                }),
+                "terminal changed or no longer has a stopped connection-error turn; recovery input refused"
+            );
+        }
+        self.send_verified_terminal(handle, text)
     }
 
     /// Posts notifications through `notifier` instead of only logging them.
@@ -427,26 +470,11 @@ impl WhipExecutor for OrcaExecutor {
     }
 
     fn send_terminal(&self, handle: &str, text: &str) -> anyhow::Result<()> {
-        let terminals = self.client.terminal_list()?;
-        let mut terminal = terminals
-            .terminals
-            .iter()
-            .find(|t| t.handle == handle)
-            .cloned()
-            .ok_or_else(|| anyhow::anyhow!("terminal {handle} is gone"))?;
-        if let Some(observed) = self.identity_evidence.iter().find(|t| t.handle == handle) {
-            terminal.copy_session_identity(observed);
-        }
-        let evidence = self
-            .client
-            .agent_processes(std::slice::from_ref(&terminal))?;
-        terminal.agent_process = evidence.get(handle).cloned().unwrap_or_default();
-        let screen = self.client.terminal_read_screen(handle)?;
-        anyhow::ensure!(
-            super::session::accepts_nudge(&terminal, &screen),
-            "terminal {handle} has no live, empty agent composer; input refused"
-        );
-        self.send_verified_terminal(handle, text)
+        self.send_checked(handle, text, false)
+    }
+
+    fn resume_network(&self, handle: &str) -> anyhow::Result<()> {
+        self.send_checked(handle, "continue", true)
     }
 
     fn notify(&self, title: &str, body: &str) {

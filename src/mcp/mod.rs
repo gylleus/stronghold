@@ -9,6 +9,7 @@
 
 pub mod automations;
 pub mod backend;
+mod board;
 mod gates;
 pub mod graveyard;
 pub mod king_inbox;
@@ -16,6 +17,7 @@ pub mod lifecycle;
 pub mod notify;
 pub mod open_in_orca;
 pub mod playbook;
+pub mod presence;
 pub mod quick_commands;
 pub mod recovery;
 pub mod review;

@@ -1,4 +1,4 @@
-//! Orca's worktrees on disk: the count in the top bar, and the cleanup that removes the ones
+//! Orca's worktrees on disk: the count in the status bar, and the cleanup that removes the ones
 //! nothing needs any more.
 //!
 //! The cleanup is evaluate → plan → confirm → execute. [`evaluate`] gathers [`Facts`] for every
@@ -68,7 +68,7 @@ const PARALLEL: usize = 8;
 const PR_LIST_LIMIT: u32 = 400;
 
 // ---------------------------------------------------------------------------
-// Census: the count in the top bar
+// Census: the count in the status bar
 
 /// How many linked worktrees Orca has, per repo.
 #[derive(Debug, Clone, Default, PartialEq)]

@@ -358,16 +358,26 @@ fn lorekeeper_gets_only_its_versioned_rules_and_filled_system_prompt() {
 }
 
 #[test]
-fn lorekeeper_launch_states_mode_budget_date_and_finish_contract() {
+fn lorekeeper_launch_states_mode_batch_session_date_and_finish_contract() {
     let before = jiff::Zoned::now().date();
+    let batch = ["repo/a.md".to_owned(), "repo/B. b.md".to_owned()];
     for (dry_run, mode) in [(true, "DRY RUN"), (false, "LIVE")] {
-        for budget in [0, 1, 40] {
-            let prompt = lorekeeper_launch_prompt(dry_run, budget);
+        for (n, session) in [(0, 1), (1, 2), (2, 20)] {
+            let prompt = lorekeeper_launch_prompt(dry_run, &batch[..n], session, &[]);
+            assert!(!prompt.contains("proposed earlier"), "{prompt}");
             assert!(prompt.contains(mode), "{prompt}");
             assert!(
-                prompt.contains(&format!("at most {budget} entries")),
+                prompt.contains(&format!("session {session} of the drain")),
                 "{prompt}"
             );
+            assert!(prompt.contains("lorekeeper_index"), "{prompt}");
+            assert!(
+                prompt.contains(&format!("budget, {n} entries:")),
+                "{prompt}"
+            );
+            for path in &batch[..n] {
+                assert!(prompt.contains(&format!("\n- {path}\n")), "{prompt}");
+            }
             let date = prompt
                 .split("Today: ")
                 .nth(1)
@@ -388,6 +398,16 @@ fn lorekeeper_launch_states_mode_budget_date_and_finish_contract() {
             assert!(prompt.contains("approval trivial"), "{prompt}");
         }
     }
+    let proposed = ["core/topic.md".to_owned()];
+    assert!(!lorekeeper_launch_prompt(false, &batch, 2, &proposed).contains("proposed"));
+    let prompt = lorekeeper_launch_prompt(true, &batch, 2, &proposed);
+    assert!(
+        prompt.contains(
+            "\n- repo/B. b.md\n\nCore entries proposed earlier in this drain, fold into \
+             these:\n- core/topic.md\n\nToday: "
+        ),
+        "{prompt}"
+    );
 }
 
 #[test]

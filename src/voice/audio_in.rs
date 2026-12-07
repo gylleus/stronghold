@@ -71,10 +71,16 @@ struct Shared {
     full: AtomicBool,
     error: Mutex<Option<RecordError>>,
     max: Duration,
+    /// Streaming: mono blocks at `rate` go here instead of into `buffer`.
+    stream: Option<Sender<Vec<f32>>>,
 }
 
 impl SampleSink {
     fn new(max: Duration) -> Self {
+        Self::with_stream(max, None)
+    }
+
+    fn with_stream(max: Duration, stream: Option<Sender<Vec<f32>>>) -> Self {
         Self {
             shared: Arc::new(Shared {
                 buffer: Mutex::new(Vec::new()),
@@ -84,8 +90,39 @@ impl SampleSink {
                 full: AtomicBool::new(false),
                 error: Mutex::new(None),
                 max,
+                stream,
             }),
         }
+    }
+
+    /// A sink that hands each mono block to `blocks` instead of keeping it (continuous
+    /// listening). Blocks are dropped while the receiver is full.
+    pub fn streaming(blocks: Sender<Vec<f32>>) -> Self {
+        Self::with_stream(Duration::ZERO, Some(blocks))
+    }
+
+    /// The stream's sample rate (0 until the source set it).
+    pub fn rate(&self) -> u32 {
+        self.shared.rate.load(Ordering::Relaxed)
+    }
+
+    /// Input level in 0..=1 for a meter.
+    pub fn level(&self) -> f32 {
+        f32::from_bits(self.shared.level.load(Ordering::Relaxed))
+    }
+
+    /// Whether any sample so far was not exactly zero.
+    pub fn heard(&self) -> bool {
+        self.shared.heard.load(Ordering::Relaxed)
+    }
+
+    /// The failure reported so far, if any.
+    pub fn failure(&self) -> Option<RecordError> {
+        self.shared
+            .error
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
     }
 
     /// Sets the stream's sample rate; call before the first [`push`](Self::push).
@@ -109,6 +146,10 @@ impl SampleSink {
         let old = f32::from_bits(self.shared.level.load(Ordering::Relaxed));
         let level = smooth_level(old, meter_level(&mono));
         self.shared.level.store(level.to_bits(), Ordering::Relaxed);
+        if let Some(stream) = &self.shared.stream {
+            let _ = stream.try_send(mono);
+            return;
+        }
 
         let rate = self.shared.rate.load(Ordering::Relaxed);
         let max = (f64::from(rate) * self.shared.max.as_secs_f64()) as usize;
@@ -400,31 +441,111 @@ pub fn resample(input: &[f32], from: u32, to: u32) -> Vec<f32> {
     if from == to || from == 0 || to == 0 || input.is_empty() {
         return input.to_vec();
     }
-    let ratio = f64::from(to) / f64::from(from);
-    let cutoff = ratio.min(1.0);
-    let half_width = SINC_ZEROS / cutoff;
-    let out_len = (input.len() as f64 * ratio).round() as usize;
+    let kernel = Kernel::new(from, to);
+    let out_len = (input.len() as f64 * kernel.ratio).round() as usize;
     let last = input.len() as isize - 1;
     (0..out_len)
         .map(|i| {
-            let center = i as f64 / ratio;
-            let lo = (center - half_width).ceil().max(0.0) as isize;
-            let hi = ((center + half_width).floor() as isize).min(last);
-            let (mut acc, mut norm) = (0.0f64, 0.0f64);
-            for k in lo..=hi {
-                let x = k as f64 - center;
-                let window = 0.5 + 0.5 * (std::f64::consts::PI * x / half_width).cos();
-                let w = cutoff * sinc(cutoff * x) * window;
-                acc += w * f64::from(input[k as usize]);
-                norm += w;
-            }
-            if norm.abs() > 1e-9 {
-                (acc / norm) as f32
-            } else {
-                0.0
-            }
+            let center = i as f64 / kernel.ratio;
+            let lo = (center - kernel.half_width).ceil().max(0.0) as isize;
+            let hi = ((center + kernel.half_width).floor() as isize).min(last);
+            kernel.at(center, lo, hi, |k| input[k as usize])
         })
         .collect()
+}
+
+/// The windowed-sinc filter shared by [`resample`] and [`StreamResampler`].
+#[derive(Debug, Clone, Copy)]
+struct Kernel {
+    ratio: f64,
+    cutoff: f64,
+    half_width: f64,
+}
+
+impl Kernel {
+    fn new(from: u32, to: u32) -> Self {
+        let ratio = f64::from(to) / f64::from(from);
+        let cutoff = ratio.min(1.0);
+        Self {
+            ratio,
+            cutoff,
+            half_width: SINC_ZEROS / cutoff,
+        }
+    }
+
+    /// The output sample centred on input position `center`, from input samples `lo..=hi`.
+    fn at(&self, center: f64, lo: isize, hi: isize, sample: impl Fn(isize) -> f32) -> f32 {
+        let (mut acc, mut norm) = (0.0f64, 0.0f64);
+        for k in lo..=hi {
+            let x = k as f64 - center;
+            let window = 0.5 + 0.5 * (std::f64::consts::PI * x / self.half_width).cos();
+            let w = self.cutoff * sinc(self.cutoff * x) * window;
+            acc += w * f64::from(sample(k));
+            norm += w;
+        }
+        if norm.abs() > 1e-9 {
+            (acc / norm) as f32
+        } else {
+            0.0
+        }
+    }
+}
+
+/// [`resample`] for audio arriving in blocks: the same filter with no seams between blocks.
+/// Each output sample waits until the input past its filter window has arrived.
+#[derive(Debug, Clone)]
+pub struct StreamResampler {
+    kernel: Option<Kernel>,
+    /// Input not yet dropped; `input[0]` is input sample number `offset`.
+    input: Vec<f32>,
+    offset: u64,
+    /// Number of the next output sample.
+    next: u64,
+}
+
+impl StreamResampler {
+    /// From `from` Hz to `to` Hz (a pass-through when they match or either is 0).
+    pub fn new(from: u32, to: u32) -> Self {
+        Self {
+            kernel: (from != to && from != 0 && to != 0).then(|| Kernel::new(from, to)),
+            input: Vec::new(),
+            offset: 0,
+            next: 0,
+        }
+    }
+
+    /// Adds a block and returns the output it completes.
+    pub fn push(&mut self, block: &[f32]) -> Vec<f32> {
+        let Some(kernel) = self.kernel else {
+            return block.to_vec();
+        };
+        self.input.extend_from_slice(block);
+        let end = self.offset + self.input.len() as u64;
+        let mut out = Vec::new();
+        loop {
+            let center = self.next as f64 / kernel.ratio;
+            let hi = (center + kernel.half_width).floor() as i64;
+            if hi >= end as i64 {
+                break;
+            }
+            let lo = (center - kernel.half_width).ceil().max(0.0) as isize;
+            let base = self.offset as isize;
+            let input = &self.input;
+            out.push(kernel.at(center, lo.max(base), hi as isize, |k| {
+                input[(k - base) as usize]
+            }));
+            self.next += 1;
+        }
+        let needed = (self.next as f64 / kernel.ratio - kernel.half_width)
+            .ceil()
+            .max(0.0) as u64;
+        if needed > self.offset {
+            let drop = ((needed - self.offset) as usize).min(self.input.len());
+            self.input.drain(..drop);
+            self.offset += drop as u64;
+        }
+        out
+    }
 }
 
 fn sinc(x: f64) -> f64 {
@@ -602,6 +723,39 @@ pub(crate) mod tests {
         assert_eq!(up.len(), 4_000);
         assert_eq!(resample(&input, 16_000, 16_000), input);
         assert!(resample(&[], 44_100, 16_000).is_empty());
+    }
+
+    #[test]
+    fn streaming_resample_matches_the_whole_signal_without_seams() {
+        let input = tone(48_000, 440.0, 1.0);
+        let whole = resample(&input, 48_000, 16_000);
+        let mut stream = StreamResampler::new(48_000, 16_000);
+        let mut out = Vec::new();
+        for block in input.chunks(441) {
+            out.extend(stream.push(block));
+        }
+        // Only the last filter half-width is still waiting for input.
+        assert!(
+            whole.len() - out.len() <= 10,
+            "{} vs {}",
+            out.len(),
+            whole.len()
+        );
+        let err = out
+            .iter()
+            .zip(&whole)
+            .map(|(a, b)| (a - b).abs())
+            .fold(0.0f32, f32::max);
+        assert!(err < 1e-5, "max difference {err}");
+
+        let mut same = StreamResampler::new(16_000, 16_000);
+        assert_eq!(same.push(&[0.1, 0.2]), [0.1, 0.2]);
+        let mut up = StreamResampler::new(8_000, 16_000);
+        let n: usize = tone(8_000, 300.0, 0.5)
+            .chunks(100)
+            .map(|b| up.push(b).len())
+            .sum();
+        assert!((7_970..=8_000).contains(&n), "{n}");
     }
 
     #[test]

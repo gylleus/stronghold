@@ -52,8 +52,21 @@ Resurrect 64 palette, native “Hold pixels”.*
   or it finishes or fails. The empty room disappears from the layout after two minutes.
 - **Keep work moving.** The whip spots stalls, nudges agents and escalates when they
   need you. It starts in dry-run mode so you can inspect its decisions first.
+  Connection recovery reuses idle screen samples for Claude Code and Codex and checks
+  provider reachability with credential-free HTTPS HEAD requests (no LLM calls). When a
+  provider responds again, affected dwarves receive only `continue`, staggered five seconds
+  apart. New failed turns back off for 30, 60 and 120 seconds; after at most three nudges,
+  one summary asks for help. An unchanged stopped turn is never nudged twice. User questions,
+  parked/finished agents and nonempty composers are excluded, with a fresh screen check before
+  sending. Turn it off under **Settings → Whip → Resume after connection errors**, or set
+  `whip.network_resume` to `false` in `settings.json`. Recovery honors the whip's Enabled,
+  Dry run and notification switches. Probes run every 30 seconds when healthy and back off
+  up to 60 seconds offline; the Whip settings show how many dwarves are waiting to resume.
 - **Talk to the King.** Use the built-in chat to inspect the clan, start dwarves and
   coordinate work. Agents can send updates and blockers to the King's inbox.
+- **Plan on the Board.** Keep cards in lanes, label and tag them, and drag them along. The King
+  and dwarves can add cards and move them, and each card shows who made it.
+  **⌘⇧B** opens it; see [docs/board.md](docs/board.md).
 - **Review finished work.** The review queue collects PRs agents mark ready and
   shows their GitHub status.
 - **Stay in touch through the Envoy.** An optional Slack liaison routes messages

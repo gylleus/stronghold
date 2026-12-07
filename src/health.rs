@@ -4,7 +4,7 @@
 //!
 //! The slow checks ([`Probes`]) run on the [`HealthWorker`] thread at startup and every
 //! [`INTERVAL`]; [`evaluate`] combines them with what the app knows ([`AppFacts`]) into a
-//! [`HealthReport`], which the top bar's badge and the control API's `health` method show.
+//! [`HealthReport`], which the status bar's health item and the control API's `health` method show.
 
 use std::io::Read;
 use std::path::Path;

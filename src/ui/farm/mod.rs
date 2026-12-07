@@ -171,6 +171,8 @@ pub struct FarmResponse {
     pub clicked_empty: bool,
     pub open_envoy: bool,
     pub open_reviews: bool,
+    /// Board was picked in the view switcher.
+    pub open_board: bool,
     /// Open the read-only Ledger pane.
     pub open_ledger: bool,
     /// Open the Graveyard window, at `open_ghost` when a stone was clicked.
@@ -760,14 +762,9 @@ impl FarmView {
         clan: &mut ClanView,
     ) -> FarmResponse {
         self.pr_cheers.tick(ui.input(|i| i.time));
-        self.three_d.controls(ui);
-        egui::Window::new("Token spend")
-            .open(&mut self.gold_open)
-            .default_width(620.0)
-            .default_height(740.0)
-            .resizable(true)
-            .vscroll(true)
-            .show(ui.ctx(), |ui| self.gold_dashboard.show(ui, &self.spend));
+        let open_board = self.three_d.controls(ui);
+        self.gold_dashboard
+            .window(ui.ctx(), &mut self.gold_open, &self.spend);
         if self.three_d.enabled {
             self.three_d.rooms.resting_collapsed = self.rooms.resting_collapsed;
             let hidden = clan.hidden().clone();
@@ -787,7 +784,7 @@ impl FarmView {
                 .get(&crate::spend::today())
                 .map_or(0, |d| d.tokens.output);
             let still = self.still();
-            let (response, open_gold) = self.three_d.show(
+            let (mut response, open_gold) = self.three_d.show(
                 ui,
                 &input,
                 clan,
@@ -799,6 +796,7 @@ impl FarmView {
                 &mut self.command_pulses,
             );
             self.gold_open |= open_gold;
+            response.open_board = open_board;
             return response;
         }
         let (rect, response) = ui.allocate_exact_size(ui.available_size(), Sense::click_and_drag());
@@ -948,7 +946,7 @@ impl FarmView {
         let grave_hovered = pointer
             .filter(|_| hovered.is_none())
             .and_then(|p| self.yard.hit(&scene, p));
-        self.yard.paint(&painter, &scene, grave_hovered);
+        self.yard.paint(&painter, sprites, &scene, grave_hovered);
         let mut captions = if self.hide_plain_terminals {
             Vec::new()
         } else {
@@ -1293,6 +1291,7 @@ impl FarmView {
                 && !resting_toggle
                 && heap_hovered.is_none(),
             open_reviews: response.clicked() && reviews_hovered,
+            open_board,
             open_envoy: response.clicked() && (tray_hovered || temple_hovered),
             open_ledger: response.clicked() && ledger_hovered,
             open_graveyard: response.clicked() && grave_hit.is_some(),
@@ -2152,7 +2151,7 @@ fn paint_dwarves(
     let origin = king_center(scene);
     let max_r = farthest(scene, origin);
     let step = (now_s * STEP_FPS) as usize;
-    let accent = ui.visuals().selection.bg_fill;
+    let accent = crate::ui::tokens::of(ui).p.accent;
     let palette = Palette::new(daylight::daylight());
     let hover = ui.visuals().widgets.hovered.fg_stroke.color;
     let unclipped = painter;

@@ -21,6 +21,7 @@ fn message(ts: &str, user: &str, text: &str) -> InboundEvent {
         text: text.into(),
         kind: EventKind::ThreadReply,
         permalink: None,
+        email: None,
     }
 }
 
@@ -473,4 +474,55 @@ fn thread_reads_are_limited_to_asks_threads() {
         work.as_slice(),
         [Work::ThreadAt { conversation, ts, .. }] if conversation == "C123" && ts == ROOT
     ));
+}
+
+#[test]
+fn a_reply_from_the_users_mail_address_expires_an_ask_on_a_mail_thread() {
+    let thread = format!("gmail_18c0a0:{ROOT}");
+    let mut rig = Rig::new(&[("Answer Avery?", &thread, ASKED)]);
+    rig.core.inbox.gmail.address = "karl@example.com".into();
+    let (item, ts) = rig.read(ASKED + MINUTE).unwrap();
+    assert_eq!(ts, ROOT);
+    let mail = |ts: &str, user: &str| InboundEvent {
+        channel_kind: "gmail".into(),
+        conversation: "gmail_18c0a0".into(),
+        kind: EventKind::Email,
+        ..message(ts, user, "Thanks, sent it over")
+    };
+    let read = |thread_messages| {
+        Update::AskThread(ThreadRead {
+            item: item.clone(),
+            thread: thread.clone(),
+            result: Ok((ROOT.into(), thread_messages)),
+        })
+    };
+    let after = "1791300150.000001";
+    rig.updates
+        .send(read(vec![
+            mail(ROOT, "avery@example.org"),
+            mail(after, KARL),
+        ]))
+        .unwrap();
+    rig.core.poll_updates();
+    assert_eq!(
+        rig.core
+            .apply_thread_reads(&mut rig.attention, ASKED + 2 * MINUTE)
+            .unwrap(),
+        None,
+        "the Slack id is no one in a mail thread"
+    );
+    rig.updates
+        .send(read(vec![
+            mail(ROOT, "avery@example.org"),
+            mail(after, "karl@example.com"),
+        ]))
+        .unwrap();
+    rig.core.poll_updates();
+    assert_eq!(
+        rig.core
+            .apply_thread_reads(&mut rig.attention, ASKED + 2 * MINUTE)
+            .unwrap(),
+        Some(vec![9])
+    );
+    assert_eq!(rig.attention.expired()[0].reason, ExpiryReason::KarlReplied);
 }

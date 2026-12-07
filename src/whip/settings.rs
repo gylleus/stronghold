@@ -3,7 +3,7 @@
 //!
 //! Stored as JSON in the user's config dir (`~/Library/Application Support/Stronghold/settings.json`
 //! on macOS) with one top-level key per section (`whip`, `king`, `voice`, `notifications`, `envoy`,
-//! `spawn`, `dwarves`, `art`, `keyboard`, `user`). Missing sections and fields take their defaults, so older files load. A missing file gives the defaults; an
+//! `spawn`, `dwarves`, `art`, `keyboard`, `user`, `interface_palette`). Missing sections and fields take their defaults, so older files load. A missing file gives the defaults; an
 //! unreadable or invalid one gives the defaults plus a warning.
 
 use std::fs;
@@ -33,11 +33,15 @@ pub struct Settings {
     pub keyboard: crate::ui::keys::bindings::Settings,
     /// Plain terminal lanterns stay visible by default, without counting as dwarves.
     pub hide_plain_terminals: bool,
+    /// Settings → General → Interface colours. The hold's pixel art has its own `art.palette`.
+    pub interface_palette: crate::ui::tokens::Direction,
     pub whip: WhipSettings,
     /// The King's chat process: model and effort. Saved as `queen` before the dwarf theme.
     #[serde(alias = "queen")]
     pub king: KingSettings,
     pub voice: VoiceSettings,
+    /// Suggested replies to dwarves.
+    pub suggest: crate::suggest::Settings,
     /// How notifications reach the user: pop-ups, sounds, quiet mode.
     pub notifications: NotifySettings,
     /// The Envoy session and its channels.
@@ -63,6 +67,8 @@ pub struct Settings {
 pub struct WhipSettings {
     /// Master switch: when off the whip evaluates nothing and sends nothing.
     pub enabled: bool,
+    /// Resume interrupted connection-error turns with a short, bounded retry. Honors dry-run.
+    pub network_resume: bool,
     /// Log intended nudges, escalations and NeedsInput notifications without sending them. On
     /// until the user turns it off. Event forwarding (`forward_events`) stays live: it only
     /// delivers facts to coordinators.
@@ -93,6 +99,7 @@ impl Default for WhipSettings {
     fn default() -> Self {
         Self {
             enabled: true,
+            network_resume: true,
             dry_run: true,
             threshold_ms: DEFAULT_THRESHOLD_MS,
             cooldown_ms: 10 * MIN,
@@ -265,6 +272,18 @@ mod tests {
 
     fn path_in(dir: &tempfile::TempDir) -> PathBuf {
         dir.path().join("nested").join(SETTINGS_FILE)
+    }
+
+    #[test]
+    fn network_recovery_defaults_on_and_can_be_persistently_disabled() {
+        let old: Settings = serde_json::from_str(r#"{"whip":{"dry_run":false}}"#).unwrap();
+        assert!(old.whip.network_resume);
+        let disabled: Settings =
+            serde_json::from_str(r#"{"whip":{"network_resume":false}}"#).unwrap();
+        assert!(!disabled.whip.network_resume);
+        let round_trip: Settings =
+            serde_json::from_str(&serde_json::to_string(&disabled).unwrap()).unwrap();
+        assert!(!round_trip.whip.network_resume);
     }
 
     #[test]

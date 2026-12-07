@@ -122,36 +122,36 @@ pub fn terminal_close_args(handle: &str, tab: bool) -> Vec<String> {
 }
 
 pub fn worker_stop_args(dispatch_id: &str) -> Vec<String> {
-    let mut args = base(&["orchestration", "worker-stop"]);
+    let mut args = base(&["orchestration", "worker-stop", "--full"]);
     args.push(flag("dispatch", dispatch_id));
     args
 }
 
 pub fn run_list_args() -> Vec<String> {
-    base(&["orchestration", "run-list"])
+    base(&["orchestration", "run-list", "--full"])
 }
 
 pub fn worker_list_args(run: Option<&str>) -> Vec<String> {
-    let mut args = base(&["orchestration", "worker-list"]);
+    let mut args = base(&["orchestration", "worker-list", "--full"]);
     push_opt(&mut args, "run", run);
     args
 }
 
 pub fn task_list_args(run: &str) -> Vec<String> {
-    let mut args = base(&["orchestration", "task-list"]);
+    let mut args = base(&["orchestration", "task-list", "--full"]);
     args.push(flag("run", run));
     args
 }
 
 pub fn inbox_args(limit: Option<u64>, terminal: Option<&str>) -> Vec<String> {
-    let mut args = base(&["orchestration", "inbox"]);
+    let mut args = base(&["orchestration", "inbox", "--full"]);
     push_opt(&mut args, "limit", limit);
     push_opt(&mut args, "terminal", terminal);
     args
 }
 
 pub fn orchestration_send_args(msg: &OutgoingMessage) -> Vec<String> {
-    let mut args = base(&["orchestration", "send"]);
+    let mut args = base(&["orchestration", "send", "--full"]);
     args.push(flag("subject", &msg.subject));
     push_opt(&mut args, "to", msg.to.as_deref());
     push_opt(&mut args, "run", msg.run.as_deref());
@@ -460,7 +460,12 @@ mod tests {
         );
         assert_eq!(
             worker_stop_args("dispatch_1"),
-            vec!["orchestration", "worker-stop", "--dispatch=dispatch_1"]
+            vec![
+                "orchestration",
+                "worker-stop",
+                "--full",
+                "--dispatch=dispatch_1"
+            ]
         );
     }
 
@@ -618,11 +623,11 @@ mod tests {
         );
         assert_eq!(
             inbox_args(Some(50), None),
-            vec!["orchestration", "inbox", "--limit=50"]
+            vec!["orchestration", "inbox", "--full", "--limit=50"]
         );
         assert_eq!(
             task_list_args("run_1"),
-            vec!["orchestration", "task-list", "--run=run_1"]
+            vec!["orchestration", "task-list", "--full", "--run=run_1"]
         );
     }
 
@@ -642,6 +647,7 @@ mod tests {
             vec![
                 "orchestration",
                 "send",
+                "--full",
                 "--subject=Stronghold nudge",
                 "--to=run:run_1",
                 "--body=Please send a heartbeat",
@@ -660,6 +666,7 @@ mod tests {
             vec![
                 "orchestration",
                 "send",
+                "--full",
                 "--subject=s",
                 "--from=stronghold-whip"
             ]

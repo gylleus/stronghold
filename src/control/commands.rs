@@ -79,6 +79,11 @@ impl FilterChange {
 /// labels, resolved by the app against its current snapshot.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ControlCommand {
+    McpStatus,
+    McpNeedsLogin {
+        name: String,
+        url: String,
+    },
     /// Apply the user-approved decision through the run coordinator.
     ResolveGate {
         from: Option<String>,
@@ -124,6 +129,14 @@ pub enum ControlCommand {
         agent: String,
         raise: bool,
     },
+    /// The King puts the user through to `agent` on a voice call.
+    OpenLine {
+        agent: String,
+        note: Option<String>,
+        origin: crate::review::mark::Origin,
+        /// The caller's MCP server runs in the King's chat.
+        king: bool,
+    },
     Filter(FilterChange),
     OpenWhipSettings,
     /// Close (kill) the agents' sessions: worker-stop for active dispatches, then
@@ -165,6 +178,8 @@ pub enum ControlCommand {
     Spawn(crate::spawn::SpawnArgs),
     /// A notification from an agent to the user, through the app's dispatcher.
     Notify(crate::notify::agent::AgentNotice),
+    /// An agent creates or moves a Board card.
+    Board(crate::board::request::BoardRequest),
     /// An agent's question to the user (`ask_user`): notifies them and persists an answerable item for the Envoy.
     Ask(crate::ask::AskRequest),
     /// An agent ending its own session (`finish_session`), or with `dry_run` checking whether
@@ -224,6 +239,16 @@ impl ControlCommand {
             })
         };
         let result = match method {
+            "mcp_status" => Ok(Self::McpStatus),
+            "mcp_needs_login" => (|| {
+                let identity =
+                    crate::mcp_auth::Identity::new(p.required_str("name")?, p.required_str("url")?)
+                        .map_err(|_| ControlError::invalid_params("invalid MCP identity"))?;
+                Ok(Self::McpNeedsLogin {
+                    name: identity.name,
+                    url: identity.url.to_string(),
+                })
+            })(),
             "run_inspector" => Ok(Self::RunInspector),
             "run_lorekeeper" => p
                 .bool("dry_run")
@@ -310,6 +335,14 @@ impl ControlCommand {
                     raise: p.bool("raise")?.unwrap_or(false),
                 })
             })(),
+            "open_line" => (|| {
+                Ok(Self::OpenLine {
+                    agent: agent()?,
+                    note: p.str("note")?.map(str::to_owned),
+                    origin: crate::finish::origin_of(params)?,
+                    king: p.bool("king")?.unwrap_or(false),
+                })
+            })(),
             "filter" => parse_filter(&p).map(Self::Filter),
             "open_whip_settings" => Ok(Self::OpenWhipSettings),
             "close" => (|| {
@@ -386,6 +419,9 @@ impl ControlCommand {
             })(),
             "spawn" => crate::spawn::SpawnArgs::parse(params).map(Self::Spawn),
             "notify" => crate::notify::agent::AgentNotice::from_params(params).map(Self::Notify),
+            m @ (crate::board::request::CREATE | crate::board::request::MOVE) => {
+                crate::board::request::BoardRequest::from_params(m, params)?.map(Self::Board)
+            }
             "ask" => crate::ask::AskRequest::from_params(params).map(Self::Ask),
             "finish" => crate::finish::FinishRequest::from_params(params).map(Self::Finish),
             "agent_message" => {

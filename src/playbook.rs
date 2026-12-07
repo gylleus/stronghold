@@ -211,18 +211,38 @@ pub fn lorekeeper_system_prompt(playbook: &Playbook) -> Result<String> {
     )))
 }
 
-pub fn lorekeeper_launch_prompt(dry_run: bool, budget: usize) -> String {
+/// `proposed` lists core entries earlier sessions of the drain created; only a DRY RUN needs
+/// them, since they are not in its Ledger.
+pub fn lorekeeper_launch_prompt(
+    dry_run: bool,
+    batch: &[String],
+    session: usize,
+    proposed: &[String],
+) -> String {
     let mode = if dry_run {
         "DRY RUN: verify and report proposed actions; change nothing in the Ledger."
     } else {
         "LIVE: verify and apply the playbook's actions through the ledger MCP tools."
     };
     let today = jiff::Zoned::now().date();
+    let list = |paths: &[String]| -> String { paths.iter().map(|p| format!("\n- {p}")).collect() };
+    let paths = list(batch);
+    let cores = if !dry_run || proposed.is_empty() {
+        String::new()
+    } else {
+        format!(
+            "\n\nCore entries proposed earlier in this drain, fold into these:{}",
+            list(proposed)
+        )
+    };
     format!(
         "You are the Lorekeeper. Your standing rules are the Lorekeeper playbook in your \
-         system prompt; follow its loop. {mode} Budget: at most {budget} entries. \
-         Today: {today}. Finish with exactly one lorekeeper_report, then finish_session \
-         with approval trivial and the counts line as summary."
+         system prompt; follow its loop. {mode} This is session {session} of the drain. \
+         Call lorekeeper_index first: it lists every entry's usage and due state, and your \
+         batch in detail. Your batch is this session's budget, {} entries:{paths}{cores}\n\nToday: \
+         {today}. Finish with exactly one lorekeeper_report, then finish_session with \
+         approval trivial and the counts line as summary.",
+        batch.len()
     )
 }
 

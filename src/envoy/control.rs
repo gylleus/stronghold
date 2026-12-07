@@ -4,7 +4,7 @@ use crate::control::{ControlError, ErrorCode};
 use crate::review::mark::Origin;
 use serde_json::Value;
 
-pub const PUBLIC_METHODS: &[&str] = &["reach_out", "reach_out_status"];
+pub const PUBLIC_METHODS: &[&str] = &["reach_out", "reach_out_status", "propose_task"];
 
 pub const METHODS: &[&str] = &[
     "envoy_request",

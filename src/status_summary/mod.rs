@@ -266,17 +266,13 @@ pub fn activity(node: &Node) -> Option<Summary> {
     })
 }
 
+/// The hold's hover tooltip: mission and status in full, no controls.
 pub fn show(ui: &mut eframe::egui::Ui, node: &Node, now: i64) {
-    show_mission(ui, node, now, false);
-    show_status(ui, node, now);
-}
-
-pub fn show_pane(ui: &mut eframe::egui::Ui, node: &Node, now: i64) {
-    show_mission(ui, node, now, true);
-    show_status(ui, node, now);
-}
-
-fn show_status(ui: &mut eframe::egui::Ui, node: &Node, now: i64) {
+    use eframe::egui::RichText;
+    if let Some(mission) = &node.mission {
+        crate::ui::file_links::label(ui, RichText::new(&mission.text).strong(), true);
+        ui.label(RichText::new(mission.stamp(now)).small().weak());
+    }
     if let Some(s) = &node.status_summary {
         crate::ui::chat::markdown_with_base(
             ui,
@@ -284,63 +280,189 @@ fn show_status(ui: &mut eframe::egui::Ui, node: &Node, now: i64) {
             &|_| false,
             node.worktree_path.as_deref().map(std::path::Path::new),
         );
-        ui.label(eframe::egui::RichText::new(s.stamp(now)).small().weak());
+        ui.label(RichText::new(s.stamp(now)).small().weak());
     }
 }
 
-/// Chat keeps the age visible even when the global disclosure is collapsed.
+/// The Details column's status box, with its own disclosure per dwarf.
+pub fn show_pane(ui: &mut eframe::egui::Ui, node: &Node, now: i64) {
+    let id = eframe::egui::Id::new(("status_collapsed", &node.id));
+    let mut collapsed = ui.data(|d| d.get_temp(id)).unwrap_or(true);
+    status_box(ui, node, now, &mut collapsed);
+    ui.data_mut(|d| d.insert_temp(id, collapsed));
+}
+
+/// The dwarf pane's status box, under the pane header.
 pub fn show_chat(ui: &mut eframe::egui::Ui, node: &Node, now: i64, collapsed: &mut bool) {
-    use eframe::egui::{Label, RichText};
-
-    show_mission(ui, node, now, true);
-    let Some(summary) = &node.status_summary else {
-        return;
-    };
-    ui.horizontal(|ui| {
-        let toggle = if *collapsed { "▸" } else { "▾" };
-        if ui
-            .small_button(toggle)
-            .on_hover_text(if *collapsed {
-                "Expand status summary"
-            } else {
-                "Collapse status summary"
-            })
-            .clicked()
-        {
-            *collapsed = !*collapsed;
-        }
-        ui.label(RichText::new("Status").small().strong());
-        ui.add(Label::new(RichText::new(summary.stamp(now)).small().weak()).truncate());
-    });
-    if !*collapsed {
-        crate::ui::chat::markdown_with_base(
-            ui,
-            &summary.text,
-            &|_| false,
-            node.worktree_path.as_deref().map(std::path::Path::new),
-        );
+    if node.mission.is_some() || node.status_summary.is_some() {
+        ui.add_space(crate::ui::tokens::space::XS);
+        status_box(ui, node, now, collapsed);
     }
 }
 
-fn show_mission(ui: &mut eframe::egui::Ui, node: &Node, now: i64, rewrite: bool) {
-    use eframe::egui::RichText;
-    let Some(mission) = &node.mission else {
+/// Collapsed: one row with the status's first sentence (the mission's without a status).
+/// Expanded: the row is a title over the mission and the full status, in the same box.
+fn status_box(ui: &mut eframe::egui::Ui, node: &Node, now: i64, collapsed: &mut bool) {
+    use crate::ui::kit;
+    use crate::ui::tokens::{self, radius, space, ty};
+    use eframe::egui::{Frame, Margin, RichText};
+
+    let (title, text, at) = match (&node.status_summary, &node.mission) {
+        (Some(s), _) => ("Status", s.text.as_str(), s.updated_at_ms),
+        (None, Some(m)) => ("Mission", m.text.as_str(), m.updated_at_ms),
+        (None, None) => return,
+    };
+    let t = tokens::of(ui);
+    Frame::new()
+        .fill(t.p.hover)
+        .corner_radius(radius::MD)
+        .inner_margin(Margin::symmetric(space::LG as i8, 0))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            // Minutes at the finest: a seconds count wouldn't tick between repaints.
+            let age = (at != 0).then(|| match now - at {
+                ..60_000 => "now".to_owned(),
+                age => crate::ui::clan_view::format_age(age),
+            });
+            if header(ui, title, text, age.as_deref(), *collapsed).clicked() {
+                *collapsed = !*collapsed;
+            }
+            if *collapsed {
+                return;
+            }
+            ui.spacing_mut().item_spacing.y = space::XXS;
+            if let Some(mission) = &node.mission {
+                let text = RichText::new(&mission.text)
+                    .font(ty::LABEL.resolve(ui.ctx()))
+                    .color(t.p.text);
+                crate::ui::file_links::label(ui, text, true);
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = space::XS;
+                    kit::text_line(ui, &mission.stamp(now), ty::SMALL, t.p.text_tertiary);
+                    if kit::button(kit::Kind::Ghost, "↻")
+                        .small()
+                        .show(ui)
+                        .on_hover_text("Rewrite the mission summary")
+                        .clicked()
+                    {
+                        request_mission_rewrite(node);
+                    }
+                });
+            }
+            if let Some(summary) = &node.status_summary {
+                if node.mission.is_some() {
+                    ui.add_space(space::SM);
+                }
+                // Markdown wraps rows at the control height; here a row is one line of text.
+                ui.spacing_mut().interact_size.y = ty::UI.line_height.unwrap_or(18.0);
+                crate::ui::chat::markdown_with_base(
+                    ui,
+                    &summary.text,
+                    &|_| false,
+                    node.worktree_path.as_deref().map(std::path::Path::new),
+                );
+                kit::text_line(
+                    ui,
+                    &format!("Status · {}", summary.stamp(now)),
+                    ty::SMALL,
+                    t.p.text_tertiary,
+                );
+            }
+            ui.add_space(space::MD);
+        });
+}
+
+/// The box's clickable top row, painted so the text truncates and the age sits flush right.
+fn header(
+    ui: &mut eframe::egui::Ui,
+    title: &str,
+    text: &str,
+    age: Option<&str>,
+    collapsed: bool,
+) -> eframe::egui::Response {
+    use crate::ui::tokens::{self, Weight, height, radius, space, ty};
+    use crate::ui::{icons, kit};
+    use eframe::egui::{CursorIcon, Sense, WidgetInfo, WidgetType, pos2, text::TextWrapping, vec2};
+
+    const ICON: f32 = 14.0;
+    let t = tokens::of(ui);
+    let (line, font, color, caret) = if collapsed {
+        (headline(text), ty::UI, t.p.text, icons::CARET_RIGHT)
+    } else {
+        let font = ty::SMALL.weight(Weight::Semibold);
+        (
+            title.to_owned(),
+            font,
+            t.p.text_secondary,
+            icons::CARET_DOWN,
+        )
+    };
+    let (rect, response) =
+        ui.allocate_exact_size(vec2(ui.available_width(), height::MD), Sense::click());
+    let cy = rect.center().y;
+    let painter = ui.painter();
+    kit::paint_icon(
+        painter,
+        pos2(rect.left() + ICON / 2.0, cy),
+        icons::SPARKLE,
+        ICON,
+        t.p.accent_text,
+    );
+    let caret_color = if response.hovered() {
+        t.p.text_secondary
+    } else {
+        t.p.text_tertiary
+    };
+    kit::paint_icon(
+        painter,
+        pos2(rect.right() - ICON / 2.0, cy),
+        caret,
+        ICON,
+        caret_color,
+    );
+    let mut right = rect.right() - ICON - space::SM;
+    if let Some(age) = age {
+        let g = kit::galley(ui, age, ty::SMALL, t.p.text_tertiary);
+        right -= g.size().x;
+        painter.galley(pos2(right, cy - g.size().y / 2.0), g, t.p.text_tertiary);
+        right -= space::MD;
+    }
+    let left = rect.left() + ICON + space::MD;
+    let mut job = kit::job(ui.ctx(), &line, font, color, 0.0);
+    job.wrap = TextWrapping::truncate_at_width((right - left).max(0.0));
+    let g = painter.layout_job(job);
+    painter.galley(pos2(left, cy - g.size().y / 2.0), g, color);
+    if response.has_focus() {
+        kit::focus_ring(ui, rect.expand2(vec2(space::LG, 0.0)), radius::MD);
+    }
+    response.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, &line));
+    response
+        .on_hover_cursor(CursorIcon::PointingHand)
+        .on_hover_text(if collapsed { text } else { "Collapse" })
+}
+
+/// The first sentence of `text`'s first non-blank line, without the markdown markers a
+/// report's summary may carry.
+fn headline(text: &str) -> String {
+    let line = text
+        .lines()
+        .map(str::trim)
+        .find(|l| !l.is_empty())
+        .unwrap_or("")
+        .replace("**", "")
+        .replace('`', "");
+    crate::voice::tts::split_sentences(&line)
+        .into_iter()
+        .next()
+        .unwrap_or_default()
+}
+
+fn request_mission_rewrite(node: &Node) {
+    let Some(handle) = &node.terminal_handle else {
         return;
     };
-    crate::ui::file_links::label(ui, RichText::new(&mission.text).strong(), true);
-    ui.horizontal(|ui| {
-        ui.label(RichText::new(mission.stamp(now)).small().weak());
-        if rewrite
-            && ui
-                .small_button(RichText::new("↻").weak())
-                .on_hover_text("Rewrite the mission summary")
-                .clicked()
-            && let Some(handle) = &node.terminal_handle
-        {
-            let root = crate::claude::hook::data_dir().join("status-summaries");
-            if let Err(e) = mission::update(&root, handle, |c| c.requested = true) {
-                log::warn!("mission rewrite request: {e}");
-            }
-        }
-    });
+    let root = crate::claude::hook::data_dir().join("status-summaries");
+    if let Err(e) = mission::update(&root, handle, |c| c.requested = true) {
+        log::warn!("mission rewrite request: {e}");
+    }
 }

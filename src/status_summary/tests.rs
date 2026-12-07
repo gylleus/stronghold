@@ -218,3 +218,167 @@ fn scan_completion_does_not_bypass_ten_second_cadence() {
     assert!(!service.tick(&[], vec![], 1, || panic!("must not launch again")));
     assert!(service.running.is_none());
 }
+
+mod status_box {
+    use super::*;
+    use crate::status_summary::mission::Mission;
+    use crate::ui::test_util::{after_clicks, shapes, text_center, texts};
+    use eframe::egui::{self, Shape, vec2};
+
+    const NOW: i64 = 6 * 3_600_000;
+    const HEADLINE: &str = "Rebasing the merchant settings branch onto main after the checkout rounding change landed, then rerunning every gate.";
+
+    /// A status whose first sentence, [`HEADLINE`], is too long for a 300 pt row.
+    fn long() -> String {
+        format!("{HEADLINE} Next: open the PR.")
+    }
+
+    fn dwarf(id: &str, status: Option<&str>, mission: Option<&str>) -> Node {
+        let mut snapshot = crate::model::ClanSnapshot::default();
+        snapshot.add_king();
+        let mut node = snapshot.nodes.remove(0);
+        node.id = crate::model::NodeId(id.into());
+        node.status_summary = status.map(|s| summary(s, "auto", NOW - 2 * 60_000));
+        node.mission = mission.map(|text| Mission {
+            text: text.into(),
+            updated_at_ms: NOW - 3 * 3_600_000,
+        });
+        node
+    }
+
+    /// Draws `node`'s Details box in a 300 pt column; returns the frame and the box's height.
+    fn pane(ctx: &egui::Context, node: &Node) -> (egui::FullOutput, f32) {
+        let mut height = 0.0;
+        let mut output = ctx.run_ui(Default::default(), |ui| {
+            height = ui
+                .allocate_ui(vec2(300.0, 600.0), |ui| show_pane(ui, node, NOW))
+                .response
+                .rect
+                .height();
+        });
+        output.textures_delta.clear();
+        (output, height)
+    }
+
+    #[test]
+    fn collapsed_is_one_row_with_the_first_sentence_cut_to_the_width() {
+        let node = dwarf("a", Some(&long()), Some("Adds merchant settings."));
+        let (output, height) = pane(&egui::Context::default(), &node);
+        assert!(height <= 30.0, "{height}");
+        let headline = shapes(&output)
+            .into_iter()
+            .find_map(|s| match s {
+                Shape::Text(t) if t.galley.text() == HEADLINE => Some(t),
+                _ => None,
+            })
+            .unwrap();
+        assert!(headline.galley.elided);
+        assert_eq!(headline.galley.rows.len(), 1);
+        assert!(headline.pos.x + headline.galley.size().x <= 300.0);
+        let age = text_center(&output, "2m").unwrap();
+        assert!(age.x > headline.pos.x + headline.galley.size().x);
+        assert!(text_center(&output, "Adds merchant settings.").is_none());
+    }
+
+    #[test]
+    fn expanding_shows_mission_and_full_status_in_the_same_box() {
+        let node = dwarf("a", Some(&long()), Some("Adds merchant settings."));
+        let mut hover = egui::Color32::TRANSPARENT;
+        let output = after_clicks(&[HEADLINE], |ui| {
+            hover = crate::ui::tokens::of(ui).p.hover;
+            show_pane(ui, &node, NOW);
+        });
+        let title = text_center(&output, "Status").unwrap();
+        assert!(
+            text_center(&output, HEADLINE).is_none(),
+            "the sentence shows once"
+        );
+        let mission = text_center(&output, "Adds merchant settings.").unwrap();
+        let meta = text_center(&output, "Mission · written 3h ago").unwrap();
+        let status = text_center(&output, &long()).unwrap();
+        assert!(title.y < mission.y);
+        let stamp = text_center(&output, "Status · updated 2 min ago · auto").unwrap();
+        assert!(mission.y < meta.y && meta.y < status.y && status.y < stamp.y);
+        assert!(text_center(&output, "↻").is_some());
+        let boxes: Vec<_> = shapes(&output)
+            .into_iter()
+            .filter_map(|s| match s {
+                Shape::Rect(r) if r.fill == hover => Some(r.rect),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(boxes.len(), 1);
+        assert!(
+            [title, mission, meta, status, stamp]
+                .iter()
+                .all(|p| boxes[0].contains(*p))
+        );
+    }
+
+    #[test]
+    fn without_a_status_the_row_shows_the_mission() {
+        let node = dwarf("a", None, Some("Adds merchant settings. Then the toggle."));
+        let (output, height) = pane(&egui::Context::default(), &node);
+        assert!(height <= 30.0);
+        assert!(text_center(&output, "Adds merchant settings.").is_some());
+        assert!(text_center(&output, "3h").is_some());
+        let output = after_clicks(&["Adds merchant settings."], |ui| {
+            show_pane(ui, &node, NOW);
+        });
+        assert!(text_center(&output, "Mission").is_some());
+        assert!(text_center(&output, "Adds merchant settings.").is_none());
+        assert!(text_center(&output, "Adds merchant settings. Then the toggle.").is_some());
+        assert!(text_center(&output, "Mission · written 3h ago").is_some());
+        assert!(!texts(&output).iter().any(|t| t.starts_with("Status ·")));
+    }
+
+    #[test]
+    fn without_status_or_mission_nothing_is_drawn() {
+        let node = dwarf("a", None, None);
+        let ctx = egui::Context::default();
+        let (output, height) = pane(&ctx, &node);
+        assert_eq!(height, 0.0);
+        assert!(shapes(&output).is_empty());
+        let mut collapsed = true;
+        let output = ctx.run_ui(Default::default(), |ui| {
+            show_chat(ui, &node, NOW, &mut collapsed);
+            assert_eq!(ui.min_rect().height(), 0.0);
+        });
+        assert!(texts(&output).is_empty());
+    }
+
+    #[test]
+    fn each_dwarf_keeps_its_own_details_disclosure() {
+        let a = dwarf("a", Some("Checking CI. Next: handoff."), None);
+        let b = dwarf("b", Some("Reading the tax module. Next: tests."), None);
+        let output = after_clicks(&["Checking CI."], |ui| {
+            show_pane(ui, &a, NOW);
+            show_pane(ui, &b, NOW);
+        });
+        assert!(text_center(&output, "Checking CI. Next: handoff.").is_some());
+        assert!(text_center(&output, "Reading the tax module. Next: tests.").is_none());
+        assert!(text_center(&output, "Reading the tax module.").is_some());
+    }
+
+    #[test]
+    fn headline_is_the_first_sentence_of_the_first_line() {
+        for (text, want) in [
+            ("Checking CI. Next: handoff.", "Checking CI."),
+            ("**Rebased.** Next: `cargo test`.", "Rebased."),
+            (
+                "\n  Waiting on review!  Then merge.\nNext: X",
+                "Waiting on review!",
+            ),
+            ("Bumped to v1.2. 3 tests left.", "Bumped to v1.2."),
+            (
+                "Read e.g. the tax module. Done",
+                "Read e.g. the tax module.",
+            ),
+            ("One line, no break", "One line, no break"),
+            ("Ends with a dot.", "Ends with a dot."),
+            ("", ""),
+        ] {
+            assert_eq!(headline(text), want, "{text:?}");
+        }
+    }
+}

@@ -140,6 +140,11 @@ impl<C: Capture, R: Recognize> Dictation<C, R> {
         self.phase
     }
 
+    /// The recognizer, e.g. for a [`Transcriber::sibling`] that shares its loaded model.
+    pub fn recognizer(&self) -> &R {
+        &self.recognizer
+    }
+
     pub fn is_recording(&self) -> bool {
         matches!(self.phase, Phase::Recording { .. })
     }

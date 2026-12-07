@@ -275,11 +275,7 @@ fn direct_reports_stay_when_work_resumes() {
         snapshot.apply_reports(q.ordered_entries());
         assert_eq!(
             snapshot.node(&NodeId::terminal("agent")).unwrap().state,
-            if kind == "done" {
-                NodeState::Working
-            } else {
-                NodeState::NeedsInput
-            }
+            NodeState::Working
         );
         let later = 11 + crate::ask::ASK_SETTLE_MS;
         data.terminals[0].last_output_at = Some(crate::orca::Timestamp::Millis(later));
@@ -604,4 +600,254 @@ fn expired_asks_list_oldest_expiry_first_whatever_the_stored_order() {
     let queue = AttentionQueue::load(dir.path().join(FILE));
     let order: Vec<_> = queue.expired().iter().map(|e| e.expired_at_ms).collect();
     assert_eq!(order, [3, 5]);
+}
+
+const DAY: i64 = crate::wrap_up::DAY_MS;
+const MINUTE: i64 = 60_000;
+const HOUR_MS: i64 = 60 * MINUTE;
+
+/// A clean, fresh terminal poll at `now` listing `live` handles.
+fn fresh_poll(live: &[&str], now: i64) -> ClanData {
+    ClanData {
+        terminals: live
+            .iter()
+            .map(|handle| Terminal {
+                handle: (*handle).into(),
+                connected: true,
+                ..Default::default()
+            })
+            .collect(),
+        polled_at_ms: now,
+        terminals_polled_at_ms: Some(now),
+        fresh_at_ms: Some(now),
+        ..Default::default()
+    }
+}
+
+fn refresh(q: &mut AttentionQueue, data: &ClanData) {
+    q.refresh_reports(data, &ClanSnapshot::build(data, data.polled_at_ms), None)
+        .unwrap();
+}
+
+/// Whether each node's report is still unacknowledged, in `nodes` order.
+fn pending(dir: &std::path::Path, nodes: &[&str]) -> Vec<bool> {
+    let store = crate::agent_reports::Store::open(&dir.join(crate::agent_reports::FILE)).unwrap();
+    nodes
+        .iter()
+        .map(|node| {
+            store
+                .reports
+                .iter()
+                .any(|r| r.node_id == *node && !r.acknowledged)
+        })
+        .collect()
+}
+
+/// `data` with runs whose tasks failed long ago, so each run keeps one failure report.
+fn with_failed_runs(mut data: ClanData, runs: &[&str]) -> ClanData {
+    for run in runs {
+        data.runs.push(
+            serde_json::from_value(serde_json::json!({"id": run, "objective": run})).unwrap(),
+        );
+        data.tasks.insert(
+            (*run).into(),
+            vec![
+                serde_json::from_value(serde_json::json!({
+                    "id": "t", "status": "failed", "completed_at": 1000, "result": "tests failed"
+                }))
+                .unwrap(),
+            ],
+        );
+    }
+    data
+}
+
+#[test]
+fn a_restore_survives_reload_and_never_rearchives() {
+    use needs::{ArchiveReason, Reporter};
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join(FILE);
+    let now = 40 * DAY;
+    save_report(dir.path(), "gone", "question", now - 2 * DAY);
+    let mut q = AttentionQueue::load(path.clone());
+    let report = q.ordered_entries()[0].report.clone().unwrap();
+    let data = fresh_poll(&["here"], now);
+    let closed = Reporter::of(&ClanSnapshot::build(&data, now), &report.node_id);
+    assert_eq!(
+        q.restores().archive_reason(&report, closed, now),
+        Some(ArchiveReason::Closed)
+    );
+    q.restore_archived(&report.id, now).unwrap();
+
+    let mut q = AttentionQueue::load(path.clone());
+    let later = now + 40 * DAY;
+    assert_eq!(q.restores().archive_reason(&report, closed, later), None);
+    for t in [later, later + 11 * MINUTE] {
+        refresh(&mut q, &fresh_poll(&["here"], t));
+    }
+    assert_eq!(
+        pending(dir.path(), &["term:gone"]),
+        [true],
+        "retention spares it"
+    );
+
+    // A newer report from the same dwarf replaces it under a new id and archives again.
+    save_report(dir.path(), "gone", "question", later);
+    q.reload_reports().unwrap();
+    let newer = q.ordered_entries()[0].report.clone().unwrap();
+    assert_ne!(newer.id, report.id);
+    assert_eq!(
+        q.restores().archive_reason(&newer, closed, later),
+        Some(ArchiveReason::Closed)
+    );
+    q.restore_archived(&newer.id, later).unwrap();
+    let saved: std::collections::BTreeMap<String, i64> =
+        serde_json::from_str(&fs::read_to_string(dir.path().join(restores::FILE)).unwrap())
+            .unwrap();
+    assert_eq!(
+        saved.into_keys().collect::<Vec<_>>(),
+        [newer.id],
+        "the replaced report's id is pruned"
+    );
+}
+
+#[test]
+fn an_unreadable_restores_file_is_kept_and_turns_retention_off() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join(restores::FILE);
+    fs::write(&file, "{not json").unwrap();
+    save_report(dir.path(), "gone", "question", 0);
+    let mut q = AttentionQueue::load(dir.path().join(FILE));
+    let id = q.ordered_entries()[0].report.as_ref().unwrap().id.clone();
+    let error = q.restore_archived(&id, 1).unwrap_err().to_string();
+    assert!(error.contains("not overwriting"), "{error}");
+    for t in [40 * DAY, 40 * DAY + 11 * MINUTE] {
+        refresh(&mut q, &fresh_poll(&["here"], t));
+    }
+    assert_eq!(pending(dir.path(), &["term:gone"]), [true]);
+    assert_eq!(fs::read_to_string(&file).unwrap(), "{not json");
+}
+
+#[test]
+fn archived_reports_are_acknowledged_after_the_retention() {
+    let dir = tempfile::tempdir().unwrap();
+    let start = crate::whip::rules::failures::ATTENTION_AFTER_MS + 1000;
+    let now = start + 33 * DAY;
+    let last = now + 17 * MINUTE;
+    // "busy" is listed as a plain terminal, so the snapshot has no node for it.
+    let poll = |live: &[&str], t: i64| {
+        let mut data = with_failed_runs(fresh_poll(live, t), &["old", "young"]);
+        data.terminals.push(Terminal {
+            handle: "busy".into(),
+            connected: true,
+            ..Default::default()
+        });
+        data.plain_commands
+            .insert("busy".into(), "npm run dev".into());
+        data
+    };
+    let mut q = AttentionQueue::load(dir.path().join(FILE));
+    // Run failures come from the real path, 20 minutes apart.
+    refresh(
+        &mut q,
+        &with_failed_runs(fresh_poll(&["alive"], start), &["old"]),
+    );
+    refresh(&mut q, &poll(&["alive"], start + 20 * MINUTE));
+    for (handle, kind, at) in [
+        ("gone-old", "question", now - 30 * DAY),
+        ("gone-young", "question", now - 29 * DAY),
+        ("alive", "done", now - 40 * DAY),
+        // Exactly 30 days, and a millisecond short, at the poll that acknowledges.
+        ("edge-in", "question", last - 30 * DAY),
+        ("edge-out", "question", last - 30 * DAY + 1),
+        ("ancient", "question", now - 40 * DAY),
+        ("busy", "question", now - 40 * DAY),
+    ] {
+        save_report(dir.path(), handle, kind, at);
+    }
+    q.reload_reports().unwrap();
+    let nodes = [
+        "term:gone-old",
+        "term:gone-young",
+        "term:alive",
+        "run-failures:old",
+        "run-failures:young",
+        "term:edge-in",
+        "term:edge-out",
+        "term:ancient",
+        "term:busy",
+    ];
+    assert_eq!(pending(dir.path(), &nodes), [true; 9]);
+
+    // A list that proves nothing never acknowledges, even 11 minutes after a fresh one.
+    let mut truncated = poll(&["alive"], 0);
+    truncated.terminals_truncated = true;
+    let mut failing = poll(&["alive"], 0);
+    failing.failed_polls = 1;
+    let mut stale = poll(&["alive"], 0);
+    stale.fresh_at_ms = Some(-2 * MINUTE);
+    let mut t = now - 3 * HOUR_MS;
+    for untrusted in [truncated, failing, stale, poll(&[], 0)] {
+        refresh(&mut q, &poll(&["alive"], t));
+        let at = t + 11 * MINUTE;
+        let fresh_at = untrusted.fresh_at_ms.map(|f| f + at);
+        refresh(
+            &mut q,
+            &ClanData {
+                polled_at_ms: at,
+                terminals_polled_at_ms: Some(at),
+                fresh_at_ms: fresh_at,
+                ..untrusted
+            },
+        );
+        t += 30 * MINUTE;
+    }
+    assert_eq!(pending(dir.path(), &nodes), [true; 9]);
+
+    refresh(&mut q, &poll(&["alive"], now - 1));
+    assert!(pending(dir.path(), &nodes)[3], "33 days less a millisecond");
+    refresh(&mut q, &poll(&["alive"], now));
+    assert!(!pending(dir.path(), &nodes)[3], "33 days");
+    refresh(&mut q, &poll(&["alive"], now + 5 * MINUTE));
+    assert!(pending(dir.path(), &nodes)[0], "one poll can be partial");
+    // Seen live again: the settle restarts.
+    refresh(&mut q, &poll(&["alive", "gone-old"], now + 6 * MINUTE));
+    refresh(&mut q, &poll(&["alive"], now + 7 * MINUTE));
+    refresh(&mut q, &poll(&["alive"], now + 16 * MINUTE));
+    assert!(pending(dir.path(), &nodes)[0]);
+    refresh(&mut q, &poll(&["alive"], last));
+    assert_eq!(
+        pending(dir.path(), &nodes),
+        [false, true, true, false, true, false, true, false, true],
+        "a live dwarf's done report, a listed terminal's report and younger ones stay"
+    );
+    let history = crate::history::History::new(dir.path()).read().unwrap();
+    assert!(
+        history
+            .events
+            .iter()
+            .any(|e| e.kind == crate::history::Kind::Acknowledged)
+    );
+}
+
+#[test]
+fn dismissing_an_archived_report_acknowledges_only_that_report() {
+    let dir = tempfile::tempdir().unwrap();
+    save_report(dir.path(), "gone", "question", 0);
+    save_report(dir.path(), "other", "question", 0);
+    let mut q = AttentionQueue::load(dir.path().join(FILE));
+    let id = q
+        .ordered_entries()
+        .iter()
+        .filter_map(|e| e.report.as_ref())
+        .find(|r| r.node_id == "term:gone")
+        .unwrap()
+        .id
+        .clone();
+    q.dismiss_archived(&id).unwrap();
+    assert_eq!(
+        pending(dir.path(), &["term:gone", "term:other"]),
+        [false, true]
+    );
+    assert!(q.ordered_entries().iter().all(|e| e.node_id != "term:gone"));
 }

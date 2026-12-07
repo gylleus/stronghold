@@ -1213,16 +1213,6 @@ pub struct Palette {
     pub screen_bg: Color32,
 }
 
-fn rgb(hex: u32) -> Color32 {
-    Color32::from_rgb((hex >> 16) as u8, (hex >> 8) as u8, hex as u8)
-}
-
-/// `a` moved `t` of the way towards `b`, opaque.
-fn mix(a: Color32, b: Color32, t: f32) -> Color32 {
-    let lerp = |x: u8, y: u8| (x as f32 + (y as f32 - x as f32) * t).round() as u8;
-    Color32::from_rgb(lerp(a.r(), b.r()), lerp(a.g(), b.g()), lerp(a.b(), b.b()))
-}
-
 fn tint(color: Color32, alpha: f32) -> Color32 {
     color.gamma_multiply(alpha)
 }
@@ -1230,9 +1220,8 @@ fn tint(color: Color32, alpha: f32) -> Color32 {
 impl Palette {
     pub fn new(visuals: &Visuals) -> Self {
         let dark = visuals.dark_mode;
-        let pick = |d: u32, l: u32| rgb(if dark { d } else { l });
         let weak = visuals.weak_text_color();
-        let accent = pick(0xc4b5fd, 0x6d28d9);
+        let accent = visuals.hyperlink_color;
         let add = state_color(NodeState::Done, dark);
         let del = state_color(NodeState::Failed, dark);
         Palette {
@@ -1240,20 +1229,20 @@ impl Palette {
             text: visuals.text_color(),
             strong: visuals.strong_text_color(),
             dim: weak,
-            faint: mix(weak, visuals.extreme_bg_color, 0.4),
+            faint: crate::ui::tokens::mix(weak, visuals.extreme_bg_color, 0.4),
             assistant: state_color(NodeState::Working, dark),
             tool: add,
             accent,
             accent_bg: tint(accent, if dark { 0.12 } else { 0.09 }),
             status_glyph: state_color(NodeState::Stalled, dark),
-            code: pick(0xe8b77a, 0x9a3412),
+            code: visuals.strong_text_color(),
             code_bg: visuals.code_bg_color,
             link: visuals.hyperlink_color,
             error: visuals.error_fg_color,
             warning: visuals.warn_fg_color,
-            add: pick(0x86efac, 0x166534),
+            add,
             add_bg: tint(add, if dark { 0.16 } else { 0.14 }),
-            del: pick(0xfca5a5, 0x991b1b),
+            del,
             del_bg: tint(del, if dark { 0.16 } else { 0.12 }),
             input_bg: tint(visuals.selection.bg_fill, if dark { 0.35 } else { 0.25 }),
             screen_bg: visuals.extreme_bg_color,

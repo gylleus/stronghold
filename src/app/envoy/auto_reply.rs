@@ -62,6 +62,7 @@ impl AppEnvoy {
     pub(super) fn create_reply(&mut self, args: &Value) -> Result<Value, String> {
         let target: ReplyTo = serde_json::from_value(args["in_reply_to"].clone())
             .map_err(|_| "in_reply_to requires conversation and ts")?;
+        self.settings.check_write(&target.conversation)?;
         let event = self
             .inbox
             .get(&format!("{}:{}", target.conversation, target.ts))
@@ -319,10 +320,12 @@ impl AppEnvoy {
         Ok(self.draft_notice(&json!(draft)))
     }
 
-    /// Holds the pending or queued automatic sends `stale` picks.
+    /// Holds the drafts `stale` picks and cancels their queued sends: automatic ones, or all if
+    /// `manual`.
     pub(super) fn cancel_automatic(
         &mut self,
         reason: &str,
+        manual: bool,
         stale: impl Fn(&Draft) -> bool,
     ) -> Result<(), String> {
         let drafts: Vec<_> = self
@@ -336,7 +339,7 @@ impl AppEnvoy {
         // Signal every queued send before a failed persistence write can stop cancellation.
         if let Some(worker) = &self.worker {
             for draft in &drafts {
-                if draft.status == DraftStatus::Approved && draft.automatic {
+                if draft.status == DraftStatus::Approved && (draft.automatic || manual) {
                     worker.cancel_send(&draft.id);
                 }
             }
@@ -378,6 +381,7 @@ impl AppEnvoy {
             text: String::new(),
             kind: crate::envoy::channel::EventKind::ThreadReply,
             permalink: None,
+            email: None,
         };
         if self
             .worker()

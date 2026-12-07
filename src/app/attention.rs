@@ -116,6 +116,23 @@ impl StrongholdApp {
                 .map(|e| format!("Could not dismiss: {e}"));
             self.overlays_changed = true;
         }
+        if let Some(id) = response.restore_archived {
+            self.reports_panel.error = self
+                .attention
+                .restore_archived(&id, super::now_ms())
+                .err()
+                .map(|e| format!("Could not restore: {e}"));
+            self.overlays_changed = true;
+        }
+        if let Some(id) = response.dismiss_archived {
+            self.reports_panel.error = self
+                .attention
+                .dismiss_archived(&id)
+                .err()
+                .map(|e| format!("Could not dismiss: {e}"));
+            self.farm.set_attention(self.attention.ordered_entries());
+            self.overlays_changed = true;
+        }
         if let Some(kickoff) = response.start_dwarf {
             self.spawn.dialog.open_kickoff(kickoff);
         }

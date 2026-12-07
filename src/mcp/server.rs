@@ -46,6 +46,8 @@ prompt), stalled (the whip escalated it), done, failed. {user} can park an agent
 for later (park_agents): it sleeps in the resting area, out of the live clan, the whip and the \
 counts, its session and worktree kept; send_to_agent or park_agents wake=true wakes it.
 
+Before blocking on a human question, check karl_status (also included in clan_status and report_to_karl/notify receipts). Presence is context, never authorization.
+
 Start with clan_status. Agent ids (term:…, dispatch:…, sub:…) come from list_agents or \
 clan_status; a terminal handle or an exact label also works. send_to_agent, press_key, \
 close_agents, park_agents, bury, broadcast_to_coordinators, resolve_gate, set_whip, spawn_session, run_lorekeeper and run_quick_command act on real agents, so confirm \
@@ -67,6 +69,8 @@ in reports to Karl. mark_pr_ready {pr_url, summary?} is optional and adds a hand
 review_queue lists what is waiting, with CI, Ankra and ready-marker state.\n\
 For daily standup notes, call standup (also a prompt): it gathers read-only evidence and \
 writing rules for a short Yesterday / Today / Blockers report in {user}’s voice.
+
+Out-of-lane work: propose_task {summary, repo, why, url?} queues a task for {user}'s manual approval. Only their click sends it to the King, naming the proposer; a decline is reported back. Neither the King nor any agent may auto-approve these proposals.
 
 Progress: set_status {summary} quietly sets your dwarf’s current step, waiting on and next step (1–3 lines) at milestones. It overrides automatic summaries for 15 minutes; an empty string restores automatic updates.
 
@@ -110,6 +114,7 @@ pub fn tool_definitions() -> Vec<Value> {
     all.extend(notify::definitions());
     all.extend(crate::mcp::king_inbox::definitions());
     all.push(crate::status_summary::mcp::definition());
+    all.push(super::presence::definition());
     all.extend(lifecycle::definitions());
     all.extend(envoy::definitions());
     all.extend(worktrees::definitions());
@@ -119,11 +124,14 @@ pub fn tool_definitions() -> Vec<Value> {
     all.extend(super::quick_commands::definitions());
     all.extend(super::automations::definitions());
     all.push(super::standup::definition());
+    all.push(crate::tool_usage::definition());
+    all.extend(super::board::definitions());
     all
 }
 
 /// The MCP session state over one [`Control`].
 pub struct McpServer<C: Control> {
+    presence_path: Option<PathBuf>,
     control: C,
     /// Negotiated in `initialize`.
     protocol: Option<String>,
@@ -140,12 +148,15 @@ pub struct McpServer<C: Control> {
     last_spawn: Option<(Value, Value)>,
     /// The fact-finder job this process serves; it then offers only the helper's reads.
     fact_run: Option<String>,
+    usage_dir: Option<PathBuf>,
+    usage_repo: String,
 }
 
 impl<C: Control> McpServer<C> {
     pub fn new(control: C) -> Self {
         Self {
             control,
+            presence_path: (!cfg!(test)).then(crate::presence::default_path),
             protocol: None,
             playbook_dir: None,
             fetch_log: crate::playbook::fetches::default_path(),
@@ -153,7 +164,24 @@ impl<C: Control> McpServer<C> {
             interrupted: crate::spawn::interrupted::default_path(),
             last_spawn: None,
             fact_run: std::env::var(crate::envoy::facts::RUN_ENV).ok(),
+            usage_dir: (!cfg!(test)).then(crate::tool_usage::default_dir),
+            usage_repo: if cfg!(test) {
+                String::new()
+            } else {
+                crate::tool_usage::repo()
+            },
         }
+    }
+
+    /// Override the journal for isolated integration tests.
+    pub fn with_usage_dir(mut self, dir: impl Into<PathBuf>) -> Self {
+        self.usage_dir = Some(dir.into());
+        self
+    }
+
+    pub fn with_presence_path(mut self, path: impl Into<PathBuf>) -> Self {
+        self.presence_path = Some(path.into());
+        self
     }
 
     /// Serves fact-finder job `run` only.
@@ -291,7 +319,23 @@ impl<C: Control> McpServer<C> {
             return None;
         };
         // Instructions, tool texts, results and the playbook say `{user}` for the user's name.
-        let mut reply = match self.request(method, &params) {
+        let at_ms = now_ms();
+        let result = self.request(method, &params);
+        if method == "tools/call"
+            && let Some(root) = &self.usage_dir
+        {
+            let event = crate::tool_usage::Event {
+                tool: crate::tool_usage::tool_name(params["name"].as_str()),
+                dwarf: crate::tool_usage::dwarf(&self.review.origin),
+                repo: self.usage_repo.clone(),
+                at_ms,
+                ok: result.as_ref().is_ok_and(|value| value["isError"] != true),
+            };
+            if let Err(error) = crate::tool_usage::append(root, &event) {
+                log::warn!("Tool usage recording failed: {error}");
+            }
+        }
+        let mut reply = match result {
             Ok(result) => json!({"jsonrpc": "2.0", "id": id, "result": result}),
             Err((code, message)) => error(id, code, &message),
         };
@@ -430,8 +474,17 @@ impl<C: Control> McpServer<C> {
         if !(args.is_null() || args.is_object()) {
             return Err((INVALID_PARAMS, "arguments must be an object".into()));
         }
+        if name == "tool_usage" {
+            let output = match &self.usage_dir {
+                Some(root) => crate::tool_usage::query(root, &args, now_ms()),
+                None => tools::ToolOutput::error("Tool usage storage unavailable".into()),
+            };
+            return Ok(self.tool_result(output));
+        }
         let log = self.fetch_log.clone();
-        let output = playbook::call_tool(|| self.playbook(), name, &args, log.as_deref())
+        let output = (name == "karl_status")
+            .then(|| super::presence::read(self.presence_path.as_deref()))
+            .or_else(|| playbook::call_tool(|| self.playbook(), name, &args, log.as_deref()))
             .or_else(|| {
                 let dir = self.playbook_dir.clone();
                 playbook::call_template_tool(
@@ -467,6 +520,7 @@ impl<C: Control> McpServer<C> {
             .or_else(|| super::quick_commands::call(&mut self.control, name, &args))
             .or_else(|| super::automations::call(name, &args))
             .or_else(|| super::standup::call(&mut self.control, &self.review, name, &args))
+            .or_else(|| super::board::call(&mut self.control, &self.review.origin, name, &args))
             .or_else(|| tools::call(&mut self.control, &self.review.origin, name, &args))
             .ok_or_else(|| (INVALID_PARAMS, format!("unknown tool: {name}")))?;
         let mut output = output;
@@ -500,6 +554,12 @@ impl<C: Control> McpServer<C> {
                 }
             }
             _ => {}
+        }
+        if matches!(
+            name,
+            "clan_status" | "report_to_karl" | "tell_king" | "notify"
+        ) {
+            super::presence::append(self.presence_path.as_deref(), &mut output);
         }
         Ok(self.tool_result(output))
     }

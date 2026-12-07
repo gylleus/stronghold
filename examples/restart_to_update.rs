@@ -3,7 +3,7 @@
 use eframe::egui;
 use std::time::{Duration, Instant};
 use stronghold::{
-    ui::update::{details, pill},
+    ui::update::{details, label},
     update::Snapshot,
 };
 struct Demo {
@@ -40,7 +40,9 @@ impl eframe::App for Demo {
                                 3 => "error: failed to build stronghold\nThe full error tail appears here. Fix it and retry Install & restart.",
                                 _ => "",
                             };
-                            let _ = pill(ui, &state, installing, log, error);
+                            if let Some(text) = label(&state, installing, error) {
+                                ui.label(text);
+                            }
                             ui.separator();
                             details(ui, &state, installing, log, error, &mut None);
                             });

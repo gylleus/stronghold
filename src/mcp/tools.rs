@@ -195,7 +195,7 @@ pub fn definitions() -> Vec<Value> {
             "Clan status",
             "The King's view of the whole clan: its state, agent counts, every run with its \
              objective, coordinator and task counts, who needs {user}'s input, stalled or \
-             escalated agents, the whip, plan quotas and process-verified bare-shell count. Start here.",
+             escalated agents, the whip, plan quotas, process-verified bare-shell count and Karl's manual presence as karl_status. Start here.",
             object(json!({}), &[]),
             READ,
         ),
@@ -204,15 +204,17 @@ pub fn definitions() -> Vec<Value> {
             "Attention queue",
             "Read separate slots and reports sections: slots are {user}'s keybind-assigned Audience \
              entries; reports never assign Audience membership. Reports include summaries and links, \
-             with questions/blockers first, then done. Envoy items expose item_id, kind, thread, severity, queued answer, draft ids/destinations/first lines and stuck fixes; urgent items sort first. Closed reports stay until acknowledged. \
+             with questions/blockers first, then done. Envoy items expose item_id, kind, thread, severity, queued answer, draft ids/destinations/first lines and stuck fixes; urgent items sort first. \
              Every report shows its age, recent activity and any deadline. Envoy asks that expired (deadline passed, idle, \
-             superseded) leave the queue; they are counted, and listed with include_expired. Works from saved data while Stronghold is down.",
+             superseded) leave the queue; they are counted, and listed with include_expired. Archived reports (closed dwarves'; run failures, the Envoy's own reports and done reports 3+ days old) also leave the queue; they are counted, and listed with include_archived. Works from saved data while Stronghold is down.",
             object(
                 json!({
                     "sort": {"type": "string", "enum": ["priority", "newest", "oldest"], "default": "priority",
                         "description": "priority: questions and blockers first (default). newest/oldest: by last activity."},
                     "include_expired": {"type": "boolean", "default": false,
                         "description": "Also list expired Envoy asks (kept 30 days)."},
+                    "include_archived": {"type": "boolean", "default": false,
+                        "description": "Also list archived reports."},
                 }),
                 &[],
             ),
@@ -409,7 +411,7 @@ pub fn definitions() -> Vec<Value> {
             "Start a new dwarf",
             "Starts a new dwarf: a dedicated Claude or Codex agent session in Orca working on one \
              task, with an initial prompt (\"make a new dwarf for X\" means this). Include in the kickoff \
-             prompt: report done work and questions to {user} with report_to_karl; use kind todo with action for credential/setup steps, never tell_king, \
+             prompt: check karl_status before blocking on human questions; away/focus allows reversible choices only within existing authority, never new approval. Report done work and questions to {user} with report_to_karl; use kind todo with action for credential/setup steps, never tell_king, \
              and never message the King. Browser QA is headless only: never open preview URLs or \
              launch a visible browser unless {user} explicitly asks; attach screenshots and report the URL. Waits \
              until the prompt visibly started (answering the Bypass Permissions / folder trust \
@@ -429,13 +431,11 @@ pub fn definitions() -> Vec<Value> {
              copy. The plain shell Orca opens in a new worktree is closed once the agent runs. \
              After an interrupted or rejected spawn_session, run list_agents for that repo \
              before trying again: if the session started, use send_to_agent. Give every \
-             new session a label: a dwarf-flavoured first name and surname, often tied to its \
-             task (\"Bram Namewright\", \"Tova Cinderhall\", \"Orrin Stoneledger\"), or a fitting \
-             title and task-inspired name (\"Sir Flint\", \"Captain Flake\"; Master and Mr. also \
-             fit). The sprites have beards or stubble and no gender variant; do not assign Lady \
-             or Mrs. to new dwarves. Mix full and titled names, vary first-name sounds, and do \
-             not repeat surname/epithet endings among live dwarves (especially -wise, -keep and \
-             -well). Use 2-3 words, ideally under 20 characters. Check list_agents across the \
+             new session a label: a dwarf-flavoured first name and last name, often tied to its \
+             task (\"Bram Namewright\", \"Tova Cinderhall\", \"Orrin Stoneledger\"). Do not use titles or \
+             honorifics (Sir, Captain, Master, Mr., Lady, Mrs. and the like) for new dwarves. Vary \
+             first-name sounds, and do not repeat surname endings among live dwarves (especially \
+             -wise, -keep and -well). Use 2-3 words, ideally under 20 characters. Check list_agents across the \
              clan for uniqueness and variety, including siblings started together. Put ticket \
              ids and task details in the task/prompt, not the \
              label. Include the assigned name in the kickoff so the dwarf uses it when \
@@ -464,7 +464,7 @@ pub fn definitions() -> Vec<Value> {
                     "run_id": { "type": "string", "description": "Run to add a worker to (worker mode)." },
                     "terminal": { "type": "string", "description": "Worker mode: agent id, handle or label of a live agent terminal to run the task in." },
                     "title": { "type": "string", "description": "Worker task title (default: the prompt's first line)." },
-                    "label": { "type": "string", "description": "Dwarf-flavoured first name and surname, often task-inspired (Bram Namewright, Tova Cinderhall, Orrin Stoneledger), or fitting title and task-inspired name (Sir Flint, Captain Flake; Master and Mr. also fit). No Lady or Mrs. for new dwarves: sprites have beards or stubble, with no gender variant. Mix full and titled names, vary first-name sounds, and avoid repeated surname/epithet endings (-wise/-keep/-well) among live dwarves. Use 2-3 words, ideally under 20 characters. Check list_agents for uniqueness and variety, including siblings started together; no ticket ids or task summaries. Sets the worktree's Orca display name, or a worker's task display name. Preserve an existing live dwarf's name when reusing it." },
+                    "label": { "type": "string", "description": "Dwarf-flavoured first name and last name, often task-inspired (Bram Namewright, Tova Cinderhall, Orrin Stoneledger). Do not use titles or honorifics (Sir, Captain, Master, Mr., Lady, Mrs. and the like) for new dwarves. Vary first-name sounds, and avoid repeated surname endings (-wise/-keep/-well) among live dwarves. Use 2-3 words, ideally under 20 characters. Check list_agents for uniqueness and variety, including siblings started together; no ticket ids or task summaries. Sets the worktree's Orca display name, or a worker's task display name. Preserve an existing live dwarf's name when reusing it." },
                     "agent": { "type": "string", "enum": ["claude", "codex"], "description": "Omit to use Settings and quota-aware defaults. An explicit agent wins." },
                     "coordinator": { "type": "boolean", "default": false, "description": "This session coordinates work (not worker mode). Uses the saved default agent, including Codex. For Claude coordinators at the weekly threshold, a missing model defaults to Sonnet with medium effort." },
                     "model": { "type": "string", "description": "Model alias or id, e.g. fable, opus, sonnet, gpt-6-astra. An explicit model wins and uses the saved provider if agent is omitted; specify agent to use another provider. Otherwise Claude uses the Dwarves model in Settings (or quota Sonnet for coordinators), Codex uses its saved Dwarves defaults." },
@@ -484,6 +484,24 @@ pub fn definitions() -> Vec<Value> {
                 json!({
                     "id": id_prop(),
                     "raise_window": { "type": "boolean", "default": false, "description": "Also bring the Stronghold window to the front." },
+                }),
+                &["id"],
+            ),
+            DASHBOARD,
+        ),
+        tool(
+            "open_line",
+            "Open a voice call with a dwarf",
+            "King only. Puts {user} through to a dwarf on a 1:1 voice call: from then on \
+             {user}'s talk hotkey speaks straight into that dwarf's session and its replies are \
+             read aloud in its own voice, until {user} hangs up (\"that's all\", \"back to the \
+             King\"). Use it when {user} asks to talk to, or be put through to, a dwarf: find the \
+             dwarf first, say in your <say> line who it is and where it stands, then call this. \
+             Only live Claude or Codex dwarves can take a call.",
+            object(
+                json!({
+                    "id": id_prop(),
+                    "note": { "type": "string", "description": "Optional: one line on why, for the log." },
                 }),
                 &["id"],
             ),
@@ -548,11 +566,21 @@ pub fn definitions() -> Vec<Value> {
             READ,
         ),
     ];
+    tools.push(tool(
+        "mcp_status",
+        "MCP server status",
+        "Read the running app's MCP server inventory and last probe results from Claude and Codex \
+         user configs. Returns loading on first import; never starts servers or reads OAuth stores. \
+         Open Settings → MCP servers to test connections. Results include presence, per-source \
+         transport/status/reason/tools count/last checked; connection details and stderr are omitted.",
+        object(json!({}), &[]),
+        READ,
+    ));
     tools.extend(crate::lorekeeper::mcp::definitions());
     tools.push(tool(
         "run_lorekeeper",
         "Run Lorekeeper now",
-        "Start one Lorekeeper run using the saved model and mode, even when its schedule is off. Confirm with {user} first unless the King is in auto mode. Optional dry_run overrides the mode for this run only (false means live). Live runs retain the pre-run snapshot; concurrent runs are refused. The next scheduled deadline is unchanged. Requires the running Stronghold app; returns starting, not a completed report. See Settings → Lorekeeper for the last time and result.",
+        "Start one Lorekeeper drain with the saved settings, even when its schedule is off. Confirm with {user} first unless the King is in auto mode. Optional dry_run overrides the mode for this drain only (false means live). One snapshot is taken first; concurrent drains are refused. The next scheduled deadline is unchanged. Requires the running Stronghold app; returns starting, not a completed report. Progress and the last result are in Settings → Lorekeeper.",
         object(json!({"dry_run":{"type":"boolean"}}), &[]),
         ACTS,
     ));
@@ -585,6 +613,10 @@ pub fn call(
                 result,
             ))
         })(),
+        "mcp_status" => control
+            .call("mcp_status", json!({}))
+            .map(|result| ToolOutput::ok(serde_json::to_string_pretty(&result).unwrap(), result))
+            .map_err(Into::into),
         "clan_status" => clan_status(control),
         "attention_queue" => attention_queue(control, &p),
         "list_agents" => list_agents(control, &p),
@@ -600,6 +632,7 @@ pub fn call(
         "whip_agents" => whip_agents(control, &p),
         "spawn_session" => spawn_session(control, args),
         "focus_agent" => focus_agent(control, &p),
+        "open_line" => open_line(control, origin, &p),
         "set_filter" => set_filter(control, args),
         "open_whip_settings" => simple(
             control,
@@ -753,6 +786,7 @@ enum Sort {
 struct AttentionOptions {
     sort: Sort,
     include_expired: bool,
+    include_archived: bool,
 }
 
 fn attention_queue(control: &mut dyn Control, p: &Params) -> ToolResult {
@@ -769,6 +803,7 @@ fn attention_queue(control: &mut dyn Control, p: &Params) -> ToolResult {
     let options = AttentionOptions {
         sort,
         include_expired: p.bool("include_expired")?.unwrap_or(false),
+        include_archived: p.bool("include_archived")?.unwrap_or(false),
     };
     let (queue, fallback) = with_fallback(control, |c| c.call("attention_queue", Value::Null))?;
     attention_output(&queue, fallback, now_ms(), options)
@@ -812,17 +847,23 @@ fn attention_output(
         AttentionQueueView {
             slots,
             reports,
-            expired: Vec::new(),
+            ..Default::default()
         }
     } else {
         parse(queue)?
     };
     match options.sort {
         Sort::Priority => {}
-        Sort::Newest => sections
-            .reports
-            .sort_by_key(|e| std::cmp::Reverse(last_activity(e))),
-        Sort::Oldest => sections.reports.sort_by_key(last_activity),
+        Sort::Newest => {
+            for list in [&mut sections.reports, &mut sections.archived] {
+                list.sort_by_key(|e| std::cmp::Reverse(last_activity(e)));
+            }
+        }
+        Sort::Oldest => {
+            for list in [&mut sections.reports, &mut sections.archived] {
+                list.sort_by_key(last_activity);
+            }
+        }
     }
     let mut lines = vec![if fallback {
         "Attention queue (saved; Stronghold isn't running, membership may be stale):".to_owned()
@@ -880,20 +921,29 @@ fn attention_output(
                 }
                 continue;
             }
-            lines.push(format!(
-                "- {} {} `{}` · {} · {}{}",
-                report.kind,
-                e.label,
-                e.node_id,
-                timing(e, report, now),
-                report.summary,
-                report
-                    .url
-                    .as_ref()
-                    .map(|u| format!(" · {u}"))
-                    .unwrap_or_default()
-            ));
+            lines.push(report_line(e, report, None, now));
         }
+    }
+    let archived = &sections.archived;
+    if options.include_archived {
+        lines.push("Archived reports (restore from Reports → Archived):".into());
+        if archived.is_empty() {
+            lines.push("Empty.".into());
+        }
+        for (e, report) in archived
+            .iter()
+            .filter_map(|e| Some((e, e.report.as_ref()?)))
+        {
+            let reason = report
+                .archive_reason
+                .unwrap_or(crate::attention::needs::ArchiveReason::Other);
+            lines.push(report_line(e, report, Some(reason.label()), now));
+        }
+    } else if !archived.is_empty() {
+        lines.push(format!(
+            "Archived reports: {} (Reports → Archived)",
+            archived.len()
+        ));
     }
     let expired = &sections.expired;
     if options.include_expired {
@@ -928,11 +978,39 @@ fn attention_output(
         ));
     }
     let mut structured = json!({"source": if fallback { "saved" } else { "live" }, "fallback": fallback,
-        "slots": sections.slots, "reports": sections.reports, "expired_count": expired.len()});
+        "slots": sections.slots, "reports": sections.reports, "expired_count": expired.len(),
+        "archived_count": archived.len()});
     if options.include_expired {
         structured["expired"] = json!(expired);
     }
+    if options.include_archived {
+        structured["archived"] = json!(archived);
+    }
     Ok(ToolOutput::ok(lines.join("\n"), structured))
+}
+
+/// A plain report's line; `reason` says why it is archived.
+fn report_line(
+    e: &AttentionEntryView,
+    report: &ReportView,
+    reason: Option<&str>,
+    now: i64,
+) -> String {
+    format!(
+        "- {} {} `{}` · {}{} · {}{}{}",
+        report.kind,
+        e.label,
+        e.node_id,
+        reason.map(|r| format!("{r} · ")).unwrap_or_default(),
+        timing(e, report, now),
+        report.summary,
+        report
+            .url
+            .as_ref()
+            .map(|u| format!(" · {u}"))
+            .unwrap_or_default(),
+        if e.parked { " · parked" } else { "" }
+    )
 }
 
 /// Live review evidence embedded in a status report.
@@ -1992,6 +2070,30 @@ fn focus_agent(control: &mut dyn Control, p: &Params) -> ToolResult {
         );
     }
     Ok(ToolOutput::ok(text, result))
+}
+
+fn open_line(control: &mut dyn Control, origin: &Origin, p: &Params) -> ToolResult {
+    if std::env::var_os(crate::chat::config::KING_ENV).is_none() {
+        return Err(Error::Args(
+            "open_line is only for the King's chat; ask Karl to open a call from Stronghold".into(),
+        ));
+    }
+    let id = p.required_str("id")?;
+    let note = p.str("note")?;
+    let result = control.call(
+        "open_line",
+        json!({ "id": id, "note": note, "origin": origin, "king": true }),
+    )?;
+    let name = result
+        .get("connected")
+        .and_then(Value::as_str)
+        .unwrap_or(id);
+    Ok(ToolOutput::ok(
+        crate::user::fill(&format!(
+            "{{user}} is on the line with {name}. Their next words go to {name}, not you, until they hang up."
+        )),
+        result,
+    ))
 }
 
 fn set_filter(control: &mut dyn Control, args: &Value) -> ToolResult {

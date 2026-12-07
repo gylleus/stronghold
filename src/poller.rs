@@ -505,6 +505,7 @@ pub struct PromptSampler {
     cursor: Option<String>,
     pending_prompts: BTreeMap<String, Option<crate::prompt::PendingPrompt>>,
     forced: BTreeSet<String>,
+    network_errors: BTreeMap<String, String>,
 }
 
 impl PromptSampler {
@@ -519,6 +520,7 @@ impl PromptSampler {
             cursor: None,
             pending_prompts: BTreeMap::new(),
             forced: BTreeSet::new(),
+            network_errors: BTreeMap::new(),
         }
     }
 
@@ -554,6 +556,8 @@ impl PromptSampler {
         self.pending_prompts
             .retain(|handle, _| candidates.iter().any(|t| &t.handle == handle));
         verdicts.retain(|handle, _| candidates.iter().any(|t| &t.handle == handle));
+        self.network_errors
+            .retain(|handle, _| candidates.iter().any(|t| &t.handle == handle));
         composers.retain(|handle, _| candidates.iter().any(|t| &t.handle == handle));
         if !self.is_due(now) {
             return;
@@ -574,6 +578,15 @@ impl PromptSampler {
                 .and_then(|t| t.effective_identity());
             match screens.read_screen(handle) {
                 Ok(read) => {
+                    self.network_errors.remove(handle);
+                    if read.status == Some(TerminalStatus::Running)
+                        && read.source == Some(crate::orca::ReadSource::Screen)
+                        && !read.limited
+                        && read.draft.as_deref().is_none_or(|d| d.trim().is_empty())
+                        && let Some(error) = crate::detect::connection_error(&read.tail, agent)
+                    {
+                        self.network_errors.insert(handle.clone(), error);
+                    }
                     let reference = self
                         .sources
                         .get(handle)
@@ -949,6 +962,7 @@ impl PollState {
                 now,
                 wall_ms,
             );
+            data.network_errors.clone_from(&self.sampler.network_errors);
             data.pending_prompts
                 .clone_from(&self.sampler.pending_prompts);
         }
@@ -1480,7 +1494,7 @@ mod tests {
                     next_cursor: None,
                     latest_cursor: None,
                     returned_line_count: None,
-                    source: None,
+                    source: Some(crate::orca::ReadSource::Screen),
                     draft: None,
                 })
             })
@@ -2515,6 +2529,42 @@ mod tests {
             NOW_MS + 20_000,
         );
         assert_eq!(verdicts.len(), 6);
+    }
+
+    #[test]
+    fn connection_errors_share_idle_screen_samples_and_clear_on_progress() {
+        let fake = Fake::default();
+        fake.with(|s| {
+            s.terminals = vec![agent(
+                "lost",
+                Some(AgentIdentity::Codex),
+                Some(NOW_MS - 60_000),
+            )];
+            s.screen_rows.insert(
+                "lost".into(),
+                vec![
+                    "■ stream disconnected before completion: error sending request for url".into(),
+                    "›".into(),
+                ],
+            );
+        });
+        let mut state = PollState::new(PollerConfig::default());
+        let data = state
+            .tick_with_screens(&fake, &fake, secs(0), NOW_MS)
+            .unwrap();
+        assert!(data.network_errors.contains_key("lost"));
+        assert_eq!(
+            data.screen_composer("lost"),
+            Some(crate::detect::ComposerState::Empty)
+        );
+        assert_eq!(fake.with(|s| s.calls.screens.clone()), ["lost"]);
+        fake.with(|s| {
+            s.terminals[0].last_output_at = Some(Timestamp::Millis(NOW_MS + 2_000));
+        });
+        let data = state
+            .tick_with_screens(&fake, &fake, secs(2), NOW_MS + 2_000)
+            .unwrap();
+        assert!(data.network_errors.is_empty());
     }
 
     #[test]

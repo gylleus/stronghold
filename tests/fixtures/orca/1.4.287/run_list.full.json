@@ -1,0 +1,21 @@
+{
+  "id": "337387e4-50d0-4f91-818e-fb4308023476",
+  "ok": true,
+  "result": {
+    "runs": [
+      {
+        "id": "run_11a8c311b758",
+        "objective": "Full record fixture",
+        "coordinator_handle": "term_4c0a0e1a-a0a0-41d1-aa75-aa47d5a6a797",
+        "consumer_generation": 1,
+        "legacy": 0,
+        "created_at": "2026-12-03T10:40:59Z",
+        "updated_at": "2026-12-03T10:40:59Z"
+      }
+    ],
+    "nextCursor": null
+  },
+  "_meta": {
+    "runtimeId": "ce00a48d-bc68-4558-9727-ebcf6feb8194"
+  }
+}

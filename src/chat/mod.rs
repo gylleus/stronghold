@@ -383,6 +383,11 @@ impl ChatSession {
         self.history = None;
         self.transcript = Transcript::default();
         self.told_auto = None;
+        // Do not accept a message until NewSession has cleared the transcript and
+        // the replacement process has reported Ready.
+        if self.state == SessionState::Ready {
+            self.state = SessionState::Starting;
+        }
         self.handle.send(ChatCommand::NewChat);
     }
 

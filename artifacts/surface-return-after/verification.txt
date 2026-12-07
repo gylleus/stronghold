@@ -1,0 +1,12 @@
+Hakon Burrowback — myr-uioe — 2026-11-20
+
+Headless wgpu captures; no window was opened.
+Before: original report annotation on local main 8d29d51.
+After: Working preserved through report annotation; two-second placement debounce.
+
+At both 480x360 and 1280x800, blocked.png starts Hakon and Still blocked on the surface. working.png changes only Hakon to Working, leaving both question reports unacknowledged. The manual Audience slot remains occupied throughout. Before, Hakon stays on the surface; after, he returns to his tunnel with his question badge intact.
+
+Reproduce: cargo run --example attention_return -- OUT_DIR
+Disk-constrained build environment: CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0 CARGO_INCREMENTAL=0
+Regression: cargo test --lib answered_dwarf_returns_to_tunnel_with_its_report_still_open
+The regression failed before the fix at the sustained Working -> Chamber assertion and passed after it. It also covers Working blips and unanswered Idle/Done states.

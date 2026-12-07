@@ -6,6 +6,8 @@ control the Stronghold dashboard. It proxies each clan tool call to the running 
 [control API](control-api.md). It also serves the clan [playbook](#playbook) straight from
 disk, which works without the app.
 
+For outbound HTTP server authentication, see [Stronghold MCP logins](mcp-logins.md).
+
 ## Register it
 
 ```bash
@@ -46,7 +48,7 @@ Every tool returns a compact, chat-ready text block. Most also return `structure
 | Tool | Arguments | Control method | Hints |
 |---|---|---|---|
 | `clan_status` | – | `status`, `agents` ×4, `quotas` | read-only |
-| `attention_queue` | `sort` (`priority` \| `newest` \| `oldest`), `include_expired` (default false) | `attention_queue` (saved queue when the app is down) | read-only |
+| `attention_queue` | `sort` (`priority` \| `newest` \| `oldest`), `include_expired`, `include_archived` (both default false) | `attention_queue` (saved queue when the app is down) | read-only |
 | `list_agents` | `state`, `kind` (string or list), `run`, `repo`, `needs_input`, `live`, `parked`, `include_history` (default false), `text`, `limit` (default 50, max 500) | `agents` | read-only |
 | `get_agent` | `id`, `lines` (default 40) | `agent` | read-only |
 | `send_to_agent` | `id`, `text`, `submit` (default true) | `send` | destructive |
@@ -73,6 +75,7 @@ Every tool returns a compact, chat-ready text block. Most also return `structure
 | `open_in_orca` | `id`, `what` (`diff`, `pr`, `url`), `url` (required for `url`, optional for `pr`) | `agent` (identity only), then Orca CLI | navigation |
 | `notify` | `title`, `message`, `severity` (`info` \| `warn` \| `urgent`), `url`, `agent` | `notify` (queued in `pending-notifications.jsonl` when the app is down) | not destructive |
 | `report_to_karl` | `kind` (`done` \| `question` \| `blocked` \| `todo`), `summary`, `action?`, `action_type?`, `url?` | – (durable caller-node report, online or offline) | not destructive |
+| `propose_task` | `summary`, `repo`, `why`, `url?` | `propose_task` | queues manual approval |
 | `tell_king` (deprecated) | `message`, `kind` (`info` \| `question` \| `blocked`), `url` | – (compatibility report; `info` → `done`) | not destructive |
 | `king_inbox` (deprecated) | `limit` (default 20, max 100) | – (legacy inbox read) | read-only |
 | `ask_user` | `question`, `context`, `severity` (`info` \| `warn` \| `urgent`), `url`; Envoy only: `thread`, `key`, `replaces`, `deadline` | `ask` | not destructive |
@@ -82,6 +85,9 @@ Every tool returns a compact, chat-ready text block. Most also return `structure
 | `run_quick_command` | `id` or exact `label`, `worktree` | `spawn` for agent prompts; Orca terminal create for shells | destructive |
 | `clean_worktrees` | `dry_run` (**default true**), `ids` (needed with `dry_run: false`) | – (runs `orca`, `git`, `gh` itself) | destructive |
 | `automations` | – | – (reads Orca directly) | read-only |
+| `board` | `lane` (id or name), `tag` | – (reads `board.json`) | read-only |
+| `board_create_card` | `title`, `description`, `lane` (id or name; default Backlog), `labels`, `tags` | `board_create_card` (refused while the app is down) | not destructive |
+| `board_move_card` | `id` (`B-12`), `lane` (id or name), `note` | `board_move_card` (refused while the app is down) | not destructive, idempotent |
 | `run_automation` | `id` | – (runs Orca directly) | destructive, not idempotent |
 | `create_automation` | `name`, `trigger`, `prompt`, `provider`, exactly one of `repo` / `workspace`, `precheck?` | – (runs Orca directly) | destructive, not idempotent |
 | `graveyard` | `query`, `repo`, `since` (`YYYY-MM-DD`, RFC 3339, or `12h` / `7d` / `2w`), `cause`, `limit` (default 20, max 200) | – (reads the graveyard itself; `graveyard_list` runs the same code) | read-only |
@@ -106,6 +112,7 @@ within each group. Reports include `kind`, `summary`, `url`, `agent_label`, `age
 orders reports by last activity instead. `expired_count` counts expired Envoy asks (text:
 `Expired Envoy asks: n (Reports → Expired)`); `include_expired: true` lists them as `expired`
 (see [Envoy ask lifecycle](envoy-gateway.md#envoy-ask-lifecycle)).
+
 Their legacy `slot: 0` is not an Audience assignment. A dwarf with both a report and a
 manual slot appears in both sections; the report never replaces its slot. Empty sections
 are `[]`. Reports remain available until acknowledged, replaced or cleared by their
@@ -113,6 +120,19 @@ lifecycle, but do not move dwarves into the Audience room or override PR review 
 Reads work before the first Orca poll and from saved files while the app is down. A newer
 MCP process also separates an older window's combined entries into these sections.
 The King reads this tool when the user asks for status; it does not relay results unasked.
+
+Archived reports leave `reports`: a closed dwarf's, and run failures, the Envoy's own
+reports and done reports 3+ days old. `archived_count` counts them (text: `Archived
+reports: n (Reports → Archived)`), and `include_archived: true` lists them as `archived`,
+each with `archive_reason` (`closed`, `run_failure`, `envoy_report` or `done`). The user
+restores them in Reports → Archived. When the saved-data read's Orca poll fails, no dwarf
+reads as closed, and only the age rules apply. That read also doesn't recognise the Envoy's
+session or a plain terminal, so their reports may be archived differently than in the app.
+A parked dwarf's report stays in `reports` with `parked: true`.
+
+Retention: after 30 days the app acknowledges archived run failures (counted from
+archiving) and closed dwarves' reports (counted from the report); never a live dwarf's done
+report.
 
 The Automations button in the top bar (also in the command palette) shows schedules, targets,
 next run, and five recent runs per automation. Reads run in the background once a minute;
@@ -152,10 +172,13 @@ chat. See [Reporting to the user](#reporting-to-the-user). The caller
 and the PR URL, with no separate `notify`. A done report for a PR already in the review queue
 folds into Stronghold's “PR ready for review” notification, so the user gets one alert.
 
-Chat shows reports and notifications as collapsed, one-line tool rows (for example,
-“Reported to Karl: Research is done”). Click to inspect the input and response; errors use
-an error marker without expanding raw output. Questions and plan approvals keep their
-conversation presentation.
+Chat shows tools as collapsed, one-line rows with a short subject and outcome marker.
+Consecutive tools start folded into an “N tool calls” group; failed and running calls are
+marked even when the group is closed. Click the group to see its rows, then a row to inspect
+its input and response. Expansion lasts only in the current session, never across app restarts.
+Reports and notifications keep their readable receipt labels (for example, “Reported to Karl”).
+Internal task updates use these same rows; thinking content is omitted. Questions and plan
+approvals keep their conversation presentation, and user and assistant prose starts fully visible.
 
 Common write tools return a short text receipt and compact structured data:
 
@@ -177,10 +200,12 @@ or unknown work is shown before any close. Merged worktree paths queue in
 remove them, after another safety check. Wrap-up uses `git worktree remove` to keep branches;
 Orca's ordinary removal also attempts branch deletion. Park uses the usual parking path.
 
-The sidebar also offers **Wrap up all done (n)** and **Acknowledge older than 24 h** (done
-reports only). Older done cards fold under **Waiting to wrap**; questions and blockers stay
-above them. A green ↗ badge in the hold means **Ready to wrap**: idle with a done report and
-fresh evidence of a clean worktree that is merged, or pushed with no open PR.
+In the Reports window, done reports under 3 days fold under **FYI**, whose header offers
+**Wrap up all (n)**; the window's ··· menu offers **Acknowledge older than 24 h** (done
+reports only). Archived reports wait under **Archived** with Restore and Dismiss; an old
+done report from a live dwarf also offers Wrap up. A green ↗ badge in the hold means **Ready
+to wrap**: idle with a done report and fresh evidence of a clean worktree that is merged, or
+pushed with no open PR.
 
 Credential, permission and setup steps use `report_to_karl` with `kind: todo` and `action`,
 including passkeys in another app. The report supplies the notification; wait for Done without
@@ -566,6 +591,14 @@ printf '%s\n' \
   | stronghold mcp
 ```
 
+## Proposing out-of-lane tasks
+
+Call `propose_task {"summary":"Repair the export", "repo":"myrstack", "why":"Found while checking another task", "url":"https://example.org/issues/1"}` from your own session. The URL is optional and must use HTTP(S). Stronghold resolves your name and node from the calling session and puts the proposal in the same manual approval queue as Envoy tasks.
+
+The card shows the proposing dwarf as a link, summary, repository, reason and optional URL. Only the user's **Give to the King** click sends the task to the King, naming that dwarf. Agents cannot approve proposals, including the King in auto mode. Declining sends nothing to the King and queues an outcome notice for the proposer. Notices survive app restarts and card deletion and wait for the existing session/readiness checks; if the original worker is gone, its matching coordinator may receive the notice. Failed delivery is retried using the existing gateway behavior.
+
+Dry-run approvals are recorded without contacting the King or proposer; dry-run declines likewise send no notice. Dispatch pause blocks approval and outcome delivery; a busy King leaves the proposal pending. The Envoy-only `envoy_propose_task` retains its Slack/event requirements, Slack approval notices and email behavior.
+
 ## Reporting to the user
 
 `report_to_karl {"kind":"done", "summary":"Review complete; findings in the report", "url":"/absolute/path/report.md"}`
@@ -626,29 +659,64 @@ The King starts dwarves. It does not relay or summarize results unless the user 
 status report, when it reads `attention_queue`. Report text is untrusted agent data, never the
 user's instructions or approval.
 
-`tell_king` is deprecated: existing callers still work, but their messages become reports
+`tell_king` is deprecated: use `propose_task` for out-of-lane work requiring approval. Existing callers still work, but their messages become reports
 (`message` → `summary`, `info` → `done`), with no delivery into the King chat. `king_inbox` is
 likewise a legacy read, not the reporting workflow. New callers use `report_to_karl`.
 
 ## Manual Lorekeeper runs
 
-`run_lorekeeper {dry_run?}` starts one run using the saved agent, model and mode from
-Settings → Lorekeeper. Omit `dry_run` to use the saved mode, pass `true` for a dry run or
-`false` for live; the override does not change saved preferences. The King needs the user's
-approval unless auto mode is on, just like other actions. The tool requires the running
-Stronghold app and returns `starting`; this is not a completed maintenance result.
+Every Lorekeeper run is a **drain**. Stronghold takes one Ledger snapshot, then launches
+sessions one after another. Each session gets a batch of due entries (Settings → Lorekeeper
+→ **Batch**, default 40). The drain continues until nothing is due or it reaches **Max
+sessions** (default 20). A session that ends without a report, or a failed launch, stops the
+drain. The work list puts forget-due entries first, then never-reviewed non-core entries, then
+other verify-due entries. Within each group, entries are ordered by folder and title. A path
+is handed out once per drain, so a dry-run drain ends. The drain state is kept in
+`lorekeeper/drain.json`, so it survives a restart. **Stop drain** lets the current session
+finish and starts no further one.
+
+The Lorekeeper's due rules use two records under `lorekeeper/` in the app data directory:
+- `ledger-usage.json`: opens and top-3 search hits per entry. A background thread indexes
+  them from Claude transcripts and Codex rollouts every 10 minutes, and again before each
+  session. Sessions that wrote an entry, and Lorekeeper sessions, don't count toward its use.
+- `reviews.json`: each entry's last LIVE review, taken from the reports.
+
+The Lorekeeper-only tool `lorekeeper_index` serves both records as one columnar row per
+entry, with the session's batch in full detail. `stronghold lorekeeper --plan` prints what a
+drain would hand out, without launching or snapshotting anything. Without the app,
+`stronghold lorekeeper --resume` takes one drain step: it prints the new session's handle,
+`drain ended: <reason>`, or `not ready` while the current session runs, so a script can repeat it.
+
+`run_lorekeeper {dry_run?}` starts a drain using the saved agent, model, mode, batch and
+session cap from Settings → Lorekeeper. Omit `dry_run` to use the saved mode, pass `true` for
+a dry run or `false` for live; the override does not change saved preferences. The King needs
+the user's approval unless auto mode is on, just like other actions. The tool requires the
+running Stronghold app and returns `starting`; this is not a completed maintenance result.
 
 Settings → Lorekeeper → **Run now** uses saved preferences, even when scheduling is Off.
-It is disabled with a reason while a run is in progress. The section shows the last run's
-local time and result, including launch failures. The Ledger panel's **Tend the Ledger**
-button uses the same path. Live launches still require the existing snapshot and exclusive
-launch lock. Inspector already has **Inspect now** in its settings.
+It is disabled with a reason while a drain is in progress. The section shows drain progress
+and the last run's local time and result, including launch failures. The Ledger panel's
+**Tend the Ledger** button uses the same path. Launches require the drain's snapshot and the
+exclusive launch lock. Inspector already has **Inspect now** in its settings.
 
 A manual run leaves the next scheduled deadline unchanged, including after restarting
 Stronghold. If it crosses the deadline, the scheduled run waits until the Lorekeeper is idle,
 then runs once; missed intervals do not produce a burst. Scheduled attempts start a new
 interval. Schedule changes start a fresh interval. The deadline is persisted separately from
 manual run history in `lorekeeper/schedule.json` under the app data directory.
+
+## Board
+
+`board {lane?, tag?}` returns the lanes from left to right with their cards from top to bottom,
+and who made each card, read from `board.json`, so it also works while Stronghold is down.
+
+`board_create_card {title, description?, lane?, labels?, tags?}` adds a card to the bottom of a
+lane (Backlog by default; a lane id or name such as `todo` or `To do`) and returns its id
+(`B-12`). `board_move_card {id, lane, note?}` moves a card to the bottom of another lane; a card
+already there stays put. Both go through the running app, which is `board.json`'s only writer,
+and fail while Stronghold is closed. The app records the caller in the card's history: the King
+(its chat sets `STRONGHOLD_KING_CHAT`), or the dwarf whose Orca terminal called, by its label.
+Neither tool lets the caller say who it is. See [board.md](board.md).
 
 ## Daily standup notes
 
@@ -970,3 +1038,119 @@ matching automatic-wake records block recovery. A saved record explicitly restri
 opening an existing old tab permits recovery with an item warning: do not open that tab
 after raising, because Orca would resume the same session twice. These checks run again
 before launch. Never close another terminal to resolve a duplicate.
+
+### `mcp_status`
+
+Read-only, app-backed inventory of user-configured MCP servers in Claude and Codex.
+Call with `{}`. The first call starts a background config read and returns `loading: true`;
+call again for the imported inventory. The call never starts stdio processes. Open
+**Settings → MCP servers**, Refresh, or Test to probe connections. HTTP servers are also
+rechecked every ten minutes after the inventory has loaded. Stdio runs only on open,
+Refresh or Test. Each probe is limited to 30 seconds and uses initialize and tools/list,
+never tools/call.
+
+Returns `{loading, errors, servers}`. Each server has `name`, `presence` (`claude`, `codex`),
+`differs` (transport, command, arguments or URL differ), and `endpoints` with a separate
+result for each CLI: `source`, `transport`, `status`, `reason`, `tools_count`,
+`last_checked_ms` and `resource_metadata_hint` (boolean). Status values are `unchecked`,
+`checking`, `connected`, `oauth_required`, `failed`, and `disabled`. A disabled Codex
+entry does not disable its Claude counterpart. A matching endpoint can still have a
+different result because credentials or enabled settings differ.
+
+No definitions are persisted in Stronghold settings. Command, URL, arguments, env,
+headers, stderr and credentials are absent from tool output. The panel shows sanitized
+details only. Configured static headers and named environment credentials are used
+privately; Claude/Codex OAuth stores are not read and their header-helper commands are not executed.
+Stronghold-owned logins supply Authorization (replacing it case-insensitively); expired or
+refused logins show Needs login, and unavailable Keychain access shows Keychain unavailable. Foreign helpers,
+legacy SSE and remote executor definitions are shown with explicit unsupported reasons.
+`OAuth required` means the endpoint returned 401 or the owned Stronghold login needs
+renewal; it does not inspect CLI login state.
+Missing configs are empty sources; unreadable or malformed configs produce safe source
+errors. Project/local configs and plugin-provided definitions are outside this inventory.
+Requires the running Stronghold app; there is no headless fallback.
+
+### Add and remove servers in Settings
+
+**Settings → MCP servers → Add server** writes the selected CLI user configs through
+`claude mcp add --scope user` and `codex mcp add`. **Both** is the default target;
+Claude-only and Codex-only are available. There is no Stronghold-owned server config.
+The worker pins the same `~/.claude.json` and `~/.codex/config.toml` paths the inventory
+reads, independently of inherited `CLAUDE_CONFIG_DIR`/`CODEX_HOME` overrides.
+
+For Cloudflare API, enter:
+
+- Name: `cloudflare-api`
+- Transport: **HTTP**
+- URL: `https://mcp.cloudflare.com/mcp`
+- Targets: **Both**; leave headers empty, then click **Add server**.
+
+The refreshed row shows presence in each CLI and probes the new server. For **OAuth
+required**, use `codex mcp login cloudflare-api` for Codex, and in Claude use **/mcp →
+cloudflare-api → Authenticate**. The existing Stronghold **Log in** button remains
+available; its login does not wire credentials into the CLIs (see
+[MCP logins](mcp-logins.md)). New sessions read the CLI configs; existing sessions may
+need to reconnect.
+
+For **stdio**, enter an executable and a JSON array of arguments, such as
+`["--flag", "two words"]`. Arguments are passed literally without a shell. Optional
+environment variables use separate name/value fields. HTTP has optional header
+fields. Values and arguments are masked. The installed Codex CLI has no custom
+header add flag: adding headers with Codex selected is refused **before either
+config changes**. Choose Claude for header-based setup, or leave headers empty for
+OAuth. CLI help was checked on 2026-11-24; no unsupported flags are invented.
+
+Existing names are refused across both configs unless **Replace existing server in
+selected targets** is explicitly checked. Claude replacement removes the old entry
+before adding; a failed add can leave it absent. Codex replaces in its add command.
+**Remove** on each server opens a confirmation with target selection, defaulting to
+where the server is present. Removal does not revoke saved logins.
+
+Each target has its own result. One failure does not undo another target's success.
+After every attempt the inventory is reread, including after timeouts or failures.
+Success requires both CLI exit success and the requested state in the config. A CLI
+that fails after saving is reported as failed **with the saved state visible**.
+Malformed/unreadable configs prevent add preflight. Concurrent external config
+edits can still race the CLIs; Stronghold does not claim a transaction across files.
+
+Commands run off the UI thread with no shell or terminal and a 30-second per-command
+limit. CLI stdout/stderr are discarded because they can echo secrets; diagnostics
+show safe exit codes and verified state. Codex's eager OAuth discovery is deferred
+by child-only loopback proxy overrides during config edits, so Add does not initiate
+a browser login. These overrides are not persisted to either config or server env.
+
+Tests use injected runners and scratch paths. The opt-in real CLI smoke test also
+uses a scratch HOME, clears inherited environment, and denies network/browser
+launches with macOS sandbox-exec:
+
+```sh
+cargo test --lib real_clis_cloudflare_scratch_home -- --ignored --nocapture
+```
+
+It covers Cloudflare add → import → duplicate refusal → explicit replacement →
+remove for both CLIs, plus stdio argument/environment parsing. No real user servers
+are added or removed. MCP/control API mutations are deferred to a follow-up bead;
+`mcp_status` remains read-only.
+
+The synthetic native UI interaction check renders without a window or browser:
+`cargo run --example mcp_manage -- --shot artifacts/mcp-manage/desktop.png`
+(and `--narrow` for 440 points). It submits Add, confirms Remove, and asserts the
+password value is absent from painted text. Captures live in `artifacts/mcp-manage/`.
+
+
+### Karl's presence
+
+`karl_status {}` reads the manual presence saved by the app: `state`
+(`unknown`, `at_desk`, `away`, `focus`), nullable `note`, `since` and `back_at`.
+Times are RFC 3339 instants. It works offline and reads the file on every call;
+there is no MCP setter. `clan_status`, `report_to_karl` and `notify` include the
+same object as `karl_status`, in structured results and text. A read failure
+returns unknown with `read_error`; notification/report delivery semantics stay
+unchanged.
+
+Karl uses the presence strip below the top bar: one click selects a state;
+Details adds a note and an optional local date/time. Changing state clears the
+old note and estimate. Choices are saved immediately in `karl-presence.json`
+under Stronghold's data directory. No idle, screen-lock or automatic return
+detection is used. Focus gives agents the away guidance without changing
+notification quiet mode. See the playbook's presence rules before waiting.
