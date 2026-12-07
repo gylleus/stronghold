@@ -44,6 +44,7 @@ pub mod paths;
 pub mod persist;
 pub mod playbook;
 pub mod poller;
+pub mod presence;
 pub mod prompt;
 pub mod quota;
 pub mod review;

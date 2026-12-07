@@ -86,6 +86,7 @@ fn prompt_reference(
 
 /// Top-level application state.
 pub struct StrongholdApp {
+    presence: ui::presence::Panel,
     /// Global show-window hotkey; `None` if registration failed.
     hotkey: Option<Hotkey>,
     poller: Poller,
@@ -275,6 +276,7 @@ impl StrongholdApp {
             ui::recovery::port::LiveRecovery::new(control.recovery_spawn()),
         ));
         let mut app = Self {
+            presence: ui::presence::Panel::new(crate::presence::default_path()),
             recovery_panel,
             envoy_session,
             control,
@@ -1693,7 +1695,8 @@ impl eframe::App for StrongholdApp {
             self.keyboard(ui.ctx());
         }
         self.chronicle.tick(ui.ctx(), now_ms);
-        let top_bar = ui::top_bar::panel().show(ui, |ui| self.top_bar(ui, now_ms));
+        ui::top_bar::panel().show(ui, |ui| self.top_bar(ui, now_ms));
+        let top_bar = egui::Panel::top("karl_presence").show(ui, |ui| self.presence.show(ui));
         ui::status_bar::panel().show(ui, |ui| self.status_bar(ui, now_ms));
         let toast_top = self
             .notification_permission_banner(ui)

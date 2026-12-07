@@ -17,6 +17,7 @@ pub mod lifecycle;
 pub mod notify;
 pub mod open_in_orca;
 pub mod playbook;
+pub mod presence;
 pub mod quick_commands;
 pub mod recovery;
 pub mod review;

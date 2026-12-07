@@ -379,12 +379,15 @@ impl ChatSession {
     }
 
     pub fn new_chat(&mut self) {
-        // NewSession resets the transcript asynchronously; do not accept a turn before it.
-        self.state = SessionState::Starting;
         self.end_speech_turn();
         self.history = None;
         self.transcript = Transcript::default();
         self.told_auto = None;
+        // Do not accept a message until NewSession has cleared the transcript and
+        // the replacement process has reported Ready.
+        if self.state == SessionState::Ready {
+            self.state = SessionState::Starting;
+        }
         self.handle.send(ChatCommand::NewChat);
     }
 

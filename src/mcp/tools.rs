@@ -195,7 +195,7 @@ pub fn definitions() -> Vec<Value> {
             "Clan status",
             "The King's view of the whole clan: its state, agent counts, every run with its \
              objective, coordinator and task counts, who needs {user}'s input, stalled or \
-             escalated agents, the whip, plan quotas and process-verified bare-shell count. Start here.",
+             escalated agents, the whip, plan quotas, process-verified bare-shell count and Karl's manual presence as karl_status. Start here.",
             object(json!({}), &[]),
             READ,
         ),
@@ -411,7 +411,7 @@ pub fn definitions() -> Vec<Value> {
             "Start a new dwarf",
             "Starts a new dwarf: a dedicated Claude or Codex agent session in Orca working on one \
              task, with an initial prompt (\"make a new dwarf for X\" means this). Include in the kickoff \
-             prompt: report done work and questions to {user} with report_to_karl; use kind todo with action for credential/setup steps, never tell_king, \
+             prompt: check karl_status before blocking on human questions; away/focus allows reversible choices only within existing authority, never new approval. Report done work and questions to {user} with report_to_karl; use kind todo with action for credential/setup steps, never tell_king, \
              and never message the King. Browser QA is headless only: never open preview URLs or \
              launch a visible browser unless {user} explicitly asks; attach screenshots and report the URL. Waits \
              until the prompt visibly started (answering the Bypass Permissions / folder trust \
