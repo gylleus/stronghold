@@ -6,7 +6,9 @@
 //!
 //! The screen of one watched terminal ([`PollerCommand::WatchScreen`]) is read on its own
 //! thread and cadence, so slow clan calls never delay it; results arrive as [`ScreenUpdate`]s
-//! on a separate channel ([`Poller::latest_screen`]).
+//! on a separate channel ([`Poller::latest_screen`]). Every read spawns an Orca CLI process, so
+//! [`ScreenWatch`] reads fast only while the screen changes and pauses while the window is
+//! inactive.
 
 mod cards;
 
@@ -46,8 +48,11 @@ pub struct PollerConfig {
     pub tasks: Duration,
     pub inbox: Duration,
     pub inbox_limit: u64,
-    /// `terminal read --screen` of the watched terminal.
+    /// `terminal read --screen` of the watched terminal while its screen changes.
     pub screen: Duration,
+    /// Slowest screen cadence: the backoff ceiling while the watched screen stays unchanged, and
+    /// the cadence of a dormant terminal ([`TerminalActivity::dormant`]).
+    pub screen_idle: Duration,
     /// Background screen sampling of idle agents for NeedsInput ([`PromptSampler`]).
     pub prompt_sample: Duration,
     /// Most screens read per sampling cycle.
@@ -65,6 +70,7 @@ impl Default for PollerConfig {
             inbox: Duration::from_secs(5),
             inbox_limit: 300,
             screen: Duration::from_millis(500),
+            screen_idle: Duration::from_secs(5),
             prompt_sample: Duration::from_secs(10),
             prompt_sample_budget: 5,
             prompt_idle_after: Duration::from_secs(20),
@@ -83,8 +89,13 @@ pub enum PollerCommand {
     PromptSources(BTreeMap<String, (crate::orca::AgentIdentity, crate::prompt::TranscriptRef)>),
     /// Read this terminal's screen on the screen cadence, starting now; `None` stops reading.
     WatchScreen(Option<String>),
-    /// Read the watched screen now (e.g. right after sending input), then resume the cadence.
+    /// Read the watched screen now (e.g. right after sending input), then resume the fast cadence.
     RefreshScreen,
+    /// Whether any Stronghold window is visible and focused. The screen watch reads nothing
+    /// while it is not, and reads at once when it is again.
+    WindowActive(bool),
+    /// The latest `terminal list`, by handle; the clan poller sends it to the screen watch.
+    TerminalActivity(BTreeMap<String, TerminalActivity>),
     /// Forces a fresh prompt sample even when the terminal is busy.
     RefreshPrompt(String),
     /// Stop the thread.
@@ -227,27 +238,79 @@ pub struct ScreenUpdate {
     pub error: Option<String>,
 }
 
+/// How long an orphaned terminal must be silent before the screen watch treats it as dormant.
+const DORMANT_AFTER_MS: i64 = 10_000;
+
+/// What the clan poller last saw of one terminal in `terminal list`; paces the screen watch.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct TerminalActivity {
+    /// Orca's `lastOutputAt`, epoch ms.
+    pub last_output_ms: Option<i64>,
+    pub connected: bool,
+    pub orphaned: bool,
+}
+
+impl TerminalActivity {
+    pub fn of(terminal: &Terminal) -> Self {
+        Self {
+            last_output_ms: terminal.last_output_at.as_ref().and_then(|t| t.epoch_ms()),
+            connected: terminal.connected,
+            orphaned: terminal.orphaned,
+        }
+    }
+
+    /// Whether the screen is unlikely to change at `wall_ms`: disconnected, or orphaned and
+    /// silent for [`DORMANT_AFTER_MS`]. Orphaned terminals often still run a working agent.
+    pub fn dormant(&self, wall_ms: i64) -> bool {
+        !self.connected
+            || (self.orphaned
+                && self
+                    .last_output_ms
+                    .is_none_or(|ms| wall_ms.saturating_sub(ms) > DORMANT_AFTER_MS))
+    }
+}
+
 /// The screen watcher's state: which handle to read and when. Pure apart from the call into the
 /// [`ScreenSource`], so tests can drive it with a fake source and clock.
+///
+/// Reads follow the `fast` cadence while the screen changes. Each unchanged read doubles the
+/// wait, up to `idle`; a dormant terminal waits `idle` right after its first read. New output
+/// in Orca's `lastOutputAt` ([`Self::observe`]), a new handle or [`Self::refresh`] read at
+/// once. Nothing is read while paused ([`Self::set_active`]).
 #[derive(Debug, Clone)]
 pub struct ScreenWatch {
     identities: BTreeMap<String, crate::orca::AgentIdentity>,
     sources: BTreeMap<String, (crate::orca::AgentIdentity, crate::prompt::TranscriptRef)>,
+    fast: Duration,
+    idle: Duration,
+    /// Wait after the latest read.
     interval: Duration,
     handle: Option<String>,
     next_due: Duration,
+    /// No read of `handle` yet.
+    fresh: bool,
+    paused: bool,
+    activity: BTreeMap<String, TerminalActivity>,
+    /// Wall-clock start of the latest read of `handle`, epoch ms.
+    last_read_ms: Option<i64>,
     /// Last good read of the current handle, reused when a read fails.
     last_good: Option<(Vec<String>, Option<TerminalStatus>)>,
 }
 
 impl ScreenWatch {
-    pub fn new(interval: Duration) -> Self {
+    pub fn new(fast: Duration, idle: Duration) -> Self {
         Self {
-            interval,
+            fast,
+            idle: idle.max(fast),
+            interval: fast,
             identities: BTreeMap::new(),
             sources: BTreeMap::new(),
             handle: None,
             next_due: Duration::ZERO,
+            fresh: true,
+            paused: false,
+            activity: BTreeMap::new(),
+            last_read_ms: None,
             last_good: None,
         }
     }
@@ -260,19 +323,49 @@ impl ScreenWatch {
     pub fn set(&mut self, handle: Option<String>, now: Duration) {
         if handle != self.handle {
             self.last_good = None;
+            self.last_read_ms = None;
+            self.fresh = true;
         }
         self.handle = handle;
+        self.interval = self.fast;
         self.next_due = now;
     }
 
-    /// Makes the next read due at `now`.
+    /// Makes the next read due at `now` and restores the fast cadence.
     pub fn refresh(&mut self, now: Duration) {
+        self.interval = self.fast;
         self.next_due = self.next_due.min(now);
     }
 
-    /// When the next read is due; `None` while nothing is watched.
+    /// Pauses reads while the window is inactive; becoming active makes a read due at `now`.
+    pub fn set_active(&mut self, active: bool, now: Duration) {
+        if active && self.paused {
+            self.next_due = self.next_due.min(now);
+        }
+        self.paused = !active;
+    }
+
+    /// Records the latest `terminal list`. Output on the watched terminal after its latest read
+    /// makes a read due at `now`; that read decides the cadence.
+    pub fn observe(&mut self, activity: BTreeMap<String, TerminalActivity>, now: Duration) {
+        self.activity = activity;
+        let unseen = self
+            .handle
+            .as_ref()
+            .and_then(|h| self.activity.get(h)?.last_output_ms)
+            .zip(self.last_read_ms)
+            .is_some_and(|(output, read)| output > read);
+        if unseen {
+            self.next_due = self.next_due.min(now);
+        }
+    }
+
+    /// When the next read is due; `None` while nothing is watched or reads are paused.
     pub fn next_due(&self) -> Option<Duration> {
-        self.handle.as_ref().map(|_| self.next_due)
+        self.handle
+            .as_ref()
+            .filter(|_| !self.paused)
+            .map(|_| self.next_due)
     }
 
     /// Reads the screen if a read is due at `now`.
@@ -282,12 +375,34 @@ impl ScreenWatch {
         now: Duration,
         wall_ms: i64,
     ) -> Option<ScreenUpdate> {
+        if self.paused {
+            return None;
+        }
         let handle = self.handle.clone()?;
         if now < self.next_due {
             return None;
         }
+        self.last_read_ms = Some(wall_ms);
+        let result = source.read_screen(&handle);
+        let changed = result.as_ref().is_ok_and(|read| {
+            self.last_good
+                .as_ref()
+                .is_none_or(|(lines, status)| *lines != read.tail || *status != read.status)
+        });
+        let dormant = self
+            .activity
+            .get(&handle)
+            .is_some_and(|a| a.dormant(wall_ms));
+        self.interval = if self.fresh && dormant {
+            self.idle
+        } else if changed {
+            self.fast
+        } else {
+            (self.interval * 2).min(self.idle)
+        };
+        self.fresh = false;
         self.next_due = now + self.interval;
-        let update = match source.read_screen(&handle) {
+        let update = match result {
             Ok(read) => {
                 self.last_good = Some((read.tail.clone(), read.status.clone()));
                 let mapped = self.sources.get(&handle);
@@ -938,7 +1053,7 @@ impl Poller {
         let (screen_cmd_tx, screen_cmd_rx) = crossbeam_channel::unbounded();
 
         let screen_source = source.clone();
-        let screen_interval = config.screen;
+        let screen_watch = ScreenWatch::new(config.screen, config.screen_idle);
         let screen_repaint = repaint.clone();
         let screen_backlog = screen_rx.clone();
         let screen_thread = std::thread::Builder::new()
@@ -946,7 +1061,7 @@ impl Poller {
             .spawn(move || {
                 screen_loop(
                     &screen_source,
-                    screen_interval,
+                    screen_watch,
                     screen_repaint.as_deref(),
                     &screen_tx,
                     &screen_backlog,
@@ -955,6 +1070,7 @@ impl Poller {
             })
             .expect("spawn screen poller thread");
         let cards = cards::CardPoller::spawn(source.clone());
+        let activity_tx = screen_cmd_tx.clone();
         let clan_thread = std::thread::Builder::new()
             .name("orca-poller".into())
             .spawn(move || {
@@ -964,6 +1080,7 @@ impl Poller {
                     config,
                     repaint.as_deref(),
                     &snap_tx,
+                    &activity_tx,
                     &cmd_rx,
                     cards,
                 )
@@ -1012,7 +1129,10 @@ impl Poller {
                     .commands
                     .send(PollerCommand::SessionIdentities(terminals));
             }
-            PollerCommand::WatchScreen(_) | PollerCommand::RefreshScreen => {
+            PollerCommand::WatchScreen(_)
+            | PollerCommand::RefreshScreen
+            | PollerCommand::WindowActive(_)
+            | PollerCommand::TerminalActivity(_) => {
                 let _ = self.screen_commands.send(cmd);
             }
             PollerCommand::RefreshNow | PollerCommand::RefreshPrompt(_) => {
@@ -1039,14 +1159,13 @@ impl Drop for Poller {
 
 fn screen_loop(
     source: &dyn ScreenSource,
-    interval: Duration,
+    mut watch: ScreenWatch,
     repaint: Option<&Repaint>,
     updates: &Sender<ScreenUpdate>,
     backlog: &Receiver<ScreenUpdate>,
     commands: &Receiver<PollerCommand>,
 ) {
     let start = Instant::now();
-    let mut watch = ScreenWatch::new(interval);
     loop {
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             watch.tick(source, start.elapsed(), wall_clock_ms())
@@ -1091,6 +1210,10 @@ fn screen_loop(
             }
             Ok(PollerCommand::WatchScreen(handle)) => watch.set(handle, start.elapsed()),
             Ok(PollerCommand::RefreshScreen) => watch.refresh(start.elapsed()),
+            Ok(PollerCommand::WindowActive(active)) => watch.set_active(active, start.elapsed()),
+            Ok(PollerCommand::TerminalActivity(activity)) => {
+                watch.observe(activity, start.elapsed());
+            }
             Ok(PollerCommand::RefreshNow | PollerCommand::RefreshPrompt(_))
             | Err(RecvTimeoutError::Timeout) => {}
             Ok(PollerCommand::Shutdown) | Err(RecvTimeoutError::Disconnected) => return,
@@ -1098,12 +1221,14 @@ fn screen_loop(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn run_loop(
     source: &dyn ClanSource,
     screens: &dyn ScreenSource,
     config: PollerConfig,
     repaint: Option<&Repaint>,
     snapshots: &Sender<ClanData>,
+    screen_commands: &Sender<PollerCommand>,
     commands: &Receiver<PollerCommand>,
     mut cards: cards::CardPoller,
 ) {
@@ -1123,6 +1248,12 @@ fn run_loop(
         }));
         match result {
             Ok(Some(mut snapshot)) => {
+                let activity = snapshot
+                    .terminals
+                    .iter()
+                    .map(|t| (t.handle.clone(), TerminalActivity::of(t)))
+                    .collect();
+                let _ = screen_commands.send(PollerCommand::TerminalActivity(activity));
                 cards.enrich(&mut snapshot.worktrees);
                 match snapshots.try_send(snapshot) {
                     Ok(()) => {
@@ -1156,7 +1287,12 @@ fn run_loop(
                     .collect();
             }
             // Routed to the screen thread by `Poller::send`.
-            Ok(PollerCommand::WatchScreen(_) | PollerCommand::RefreshScreen) => {}
+            Ok(
+                PollerCommand::WatchScreen(_)
+                | PollerCommand::RefreshScreen
+                | PollerCommand::WindowActive(_)
+                | PollerCommand::TerminalActivity(_),
+            ) => {}
             Ok(PollerCommand::Shutdown) | Err(RecvTimeoutError::Disconnected) => return,
             Err(RecvTimeoutError::Timeout) => {}
         }
@@ -1441,6 +1577,7 @@ mod tests {
         assert_eq!(c.inbox, secs(5));
         assert_eq!(c.inbox_limit, 300);
         assert_eq!(c.screen, ms(500));
+        assert_eq!(c.screen_idle, secs(5));
     }
 
     #[test]
@@ -1493,6 +1630,38 @@ mod tests {
         assert_eq!(snapshots, 12);
     }
 
+    /// A screen watch with the default cadence: 500 ms while changing, backing off to 5 s.
+    fn watch() -> ScreenWatch {
+        let config = PollerConfig::default();
+        ScreenWatch::new(config.screen, config.screen_idle)
+    }
+
+    /// Makes `handle`'s screen show `rows` on every read.
+    fn show(fake: &Fake, handle: &str, rows: &[&str]) {
+        let rows = rows.iter().map(|r| (*r).to_owned()).collect();
+        fake.with(|s| s.screen_rows.insert(handle.into(), rows));
+    }
+
+    /// Read times of `updates`, in ms of the fake clock.
+    fn read_times(updates: &[ScreenUpdate]) -> Vec<i64> {
+        updates.iter().map(|u| u.read_at_ms - NOW_MS).collect()
+    }
+
+    /// A `terminal list` holding one terminal.
+    fn listed(
+        handle: &str,
+        last_output_ms: Option<i64>,
+        connected: bool,
+        orphaned: bool,
+    ) -> BTreeMap<String, TerminalActivity> {
+        let activity = TerminalActivity {
+            last_output_ms,
+            connected,
+            orphaned,
+        };
+        BTreeMap::from([(handle.to_owned(), activity)])
+    }
+
     /// Ticks `watch` every 100 ms over `[from, to)`, returning the updates.
     fn run_watch(watch: &mut ScreenWatch, fake: &Fake, from: u64, to: u64) -> Vec<ScreenUpdate> {
         (from..to)
@@ -1504,7 +1673,7 @@ mod tests {
     #[test]
     fn both_samplers_handle_unmapped_prompts_and_normal_screens() {
         let fake = Fake::default();
-        let mut watch = ScreenWatch::new(ms(1));
+        let mut watch = ScreenWatch::new(ms(1), ms(1));
         watch.identities.insert("t1".into(), AgentIdentity::Claude);
         watch.set(Some("t1".into()), ms(0));
         let mut sampler = PromptSampler::new(&PollerConfig::default());
@@ -1566,7 +1735,7 @@ mod tests {
     #[test]
     fn screen_watch_idle_until_a_handle_is_set() {
         let fake = Fake::default();
-        let mut watch = ScreenWatch::new(ms(500));
+        let mut watch = watch();
         assert_eq!(watch.next_due(), None);
         assert!(run_watch(&mut watch, &fake, 0, 2000).is_empty());
         fake.with(|s| assert!(s.calls.screens.is_empty()));
@@ -1575,7 +1744,7 @@ mod tests {
     #[test]
     fn screen_watch_reads_on_cadence() {
         let fake = Fake::default();
-        let mut watch = ScreenWatch::new(ms(500));
+        let mut watch = watch();
         watch.set(Some("t1".into()), ms(0));
         let updates = run_watch(&mut watch, &fake, 0, 2000);
         let times: Vec<i64> = updates.iter().map(|u| u.read_at_ms - NOW_MS).collect();
@@ -1592,7 +1761,7 @@ mod tests {
     #[test]
     fn screen_watch_switches_handle_immediately() {
         let fake = Fake::default();
-        let mut watch = ScreenWatch::new(ms(500));
+        let mut watch = watch();
         watch.set(Some("t1".into()), ms(0));
         run_watch(&mut watch, &fake, 0, 700);
         watch.set(Some("t2".into()), ms(700));
@@ -1606,7 +1775,7 @@ mod tests {
     #[test]
     fn screen_watch_refresh_reads_early() {
         let fake = Fake::default();
-        let mut watch = ScreenWatch::new(ms(500));
+        let mut watch = watch();
         watch.set(Some("t1".into()), ms(0));
         run_watch(&mut watch, &fake, 0, 200);
         watch.refresh(ms(200));
@@ -1623,7 +1792,7 @@ mod tests {
     #[test]
     fn screen_watch_stops_on_none() {
         let fake = Fake::default();
-        let mut watch = ScreenWatch::new(ms(500));
+        let mut watch = watch();
         watch.set(Some("t1".into()), ms(0));
         run_watch(&mut watch, &fake, 0, 600);
         watch.set(None, ms(600));
@@ -1635,7 +1804,7 @@ mod tests {
     #[test]
     fn screen_watch_failure_keeps_last_lines_for_the_same_handle() {
         let fake = Fake::default();
-        let mut watch = ScreenWatch::new(ms(500));
+        let mut watch = watch();
         watch.set(Some("t1".into()), ms(0));
         let good = watch.tick(&fake, ms(0), NOW_MS).unwrap();
         fake.with(|s| s.fail_screen = true);
@@ -1648,6 +1817,191 @@ mod tests {
         let other = watch.tick(&fake, ms(600), NOW_MS + 600).unwrap();
         assert!(other.lines.is_empty());
         assert!(other.error.is_some());
+    }
+
+    #[test]
+    fn screen_watch_backs_off_while_the_screen_is_unchanged() {
+        let fake = Fake::default();
+        show(&fake, "t1", &["❯"]);
+        let mut watch = watch();
+        watch.set(Some("t1".into()), ms(0));
+        let updates = run_watch(&mut watch, &fake, 0, 20_000);
+        // Each unchanged read doubles the wait, up to the 5 s ceiling.
+        assert_eq!(
+            read_times(&updates),
+            vec![0, 500, 1500, 3500, 7500, 12_500, 17_500]
+        );
+        assert!(updates.iter().all(|u| u.lines == vec!["❯"]));
+    }
+
+    #[test]
+    fn screen_watch_stays_fast_while_the_screen_changes_and_slows_after() {
+        let fake = Fake::default();
+        let mut watch = watch();
+        watch.set(Some("t1".into()), ms(0));
+        // The fake's default rows change on every read.
+        let busy = run_watch(&mut watch, &fake, 0, 3000);
+        assert_eq!(read_times(&busy), vec![0, 500, 1000, 1500, 2000, 2500]);
+        show(&fake, "t1", &["❯"]);
+        // 3000 sees the new rows (a change); the ones after are unchanged.
+        let quiet = run_watch(&mut watch, &fake, 3000, 12_000);
+        assert_eq!(read_times(&quiet), vec![3000, 3500, 4500, 6500, 10_500]);
+        show(&fake, "t1", &["working"]);
+        let resumed = run_watch(&mut watch, &fake, 12_000, 17_000);
+        assert_eq!(read_times(&resumed), vec![15_500, 16_000]);
+    }
+
+    #[test]
+    fn screen_watch_reads_dormant_terminals_at_the_slow_cadence_from_the_start() {
+        for (connected, orphaned) in [(false, false), (true, true)] {
+            let fake = Fake::default();
+            show(&fake, "t1", &["❯"]);
+            let mut watch = watch();
+            watch.observe(
+                listed("t1", Some(NOW_MS - HOUR_MS), connected, orphaned),
+                ms(0),
+            );
+            watch.set(Some("t1".into()), ms(0));
+            let updates = run_watch(&mut watch, &fake, 0, 16_000);
+            assert_eq!(read_times(&updates), vec![0, 5000, 10_000, 15_000]);
+        }
+    }
+
+    #[test]
+    fn orphaned_terminals_with_recent_output_are_not_dormant() {
+        let quiet = TerminalActivity {
+            last_output_ms: Some(NOW_MS - 60_000),
+            connected: true,
+            orphaned: true,
+        };
+        assert!(quiet.dormant(NOW_MS));
+        let never = TerminalActivity {
+            last_output_ms: None,
+            ..quiet
+        };
+        assert!(never.dormant(NOW_MS));
+        let working = TerminalActivity {
+            last_output_ms: Some(NOW_MS - 2000),
+            ..quiet
+        };
+        assert!(!working.dormant(NOW_MS));
+        let attached = TerminalActivity {
+            orphaned: false,
+            ..quiet
+        };
+        assert!(!attached.dormant(NOW_MS));
+        let gone = TerminalActivity {
+            connected: false,
+            ..working
+        };
+        assert!(gone.dormant(NOW_MS));
+
+        let fake = Fake::default();
+        let mut watch = watch();
+        watch.observe(listed("t1", Some(NOW_MS - 2000), true, true), ms(0));
+        watch.set(Some("t1".into()), ms(0));
+        let updates = run_watch(&mut watch, &fake, 0, 1200);
+        assert_eq!(read_times(&updates), vec![0, 500, 1000]);
+    }
+
+    #[test]
+    fn screen_watch_reads_at_once_on_new_output() {
+        let fake = Fake::default();
+        show(&fake, "t1", &["❯"]);
+        let mut watch = watch();
+        watch.set(Some("t1".into()), ms(0));
+        run_watch(&mut watch, &fake, 0, 8000);
+        assert_eq!(watch.next_due(), Some(ms(12_500)));
+
+        // Output from before the latest read (7500) is already on screen.
+        watch.observe(listed("t1", Some(NOW_MS + 7000), true, false), ms(8000));
+        assert_eq!(watch.next_due(), Some(ms(12_500)));
+
+        // Newer output: read now; the changed screen restores the fast cadence.
+        show(&fake, "t1", &["output", "❯"]);
+        watch.observe(listed("t1", Some(NOW_MS + 7900), true, false), ms(8000));
+        assert_eq!(watch.next_due(), Some(ms(8000)));
+        let updates = run_watch(&mut watch, &fake, 8000, 9100);
+        assert_eq!(read_times(&updates), vec![8000, 8500]);
+        assert_eq!(updates[0].lines, vec!["output", "❯"]);
+
+        // Output for another terminal leaves the cadence alone.
+        watch.observe(listed("t2", Some(NOW_MS + 9000), true, false), ms(9100));
+        assert_eq!(watch.next_due(), Some(ms(9500)));
+    }
+
+    #[test]
+    fn answerable_prompt_shows_up_right_after_new_output_on_a_quiet_screen() {
+        let prompt: TerminalRead = serde_json::from_str(
+            &std::fs::read_to_string("tests/fixtures/prompts/claude-initial.json").unwrap(),
+        )
+        .unwrap();
+        let fake = Fake::default();
+        show(&fake, "t1", &["❯"]);
+        let mut watch = watch();
+        watch.identities.insert("t1".into(), AgentIdentity::Claude);
+        watch.set(Some("t1".into()), ms(0));
+        let quiet = run_watch(&mut watch, &fake, 0, 13_000);
+        assert!(quiet.iter().all(|u| u.pending_prompt.is_none()));
+        assert_eq!(watch.next_due(), Some(ms(17_500)));
+
+        fake.with(|s| s.screen_rows.insert("t1".into(), prompt.tail.clone()));
+        watch.observe(listed("t1", Some(NOW_MS + 12_900), true, false), ms(13_000));
+        let update = watch.tick(&fake, ms(13_000), NOW_MS + 13_000).unwrap();
+        assert!(update.pending_prompt.is_some());
+        assert_eq!(watch.next_due(), Some(ms(13_500)));
+    }
+
+    #[test]
+    fn screen_watch_pauses_while_the_window_is_inactive() {
+        let fake = Fake::default();
+        let mut watch = watch();
+        watch.set(Some("t1".into()), ms(0));
+        run_watch(&mut watch, &fake, 0, 1000);
+        watch.set_active(false, ms(1000));
+        assert_eq!(watch.next_due(), None);
+        // Neither new output, a refresh nor a new selection reads while paused.
+        watch.observe(listed("t1", Some(NOW_MS + 5000), true, false), ms(5000));
+        watch.refresh(ms(6000));
+        watch.set(Some("t2".into()), ms(7000));
+        assert!(run_watch(&mut watch, &fake, 1000, 60_000).is_empty());
+        fake.with(|s| assert_eq!(s.calls.screens, vec!["t1", "t1"]));
+
+        watch.set_active(true, ms(60_000));
+        assert!(watch.next_due() <= Some(ms(60_000)));
+        let updates = run_watch(&mut watch, &fake, 60_000, 61_100);
+        assert_eq!(read_times(&updates), vec![60_000, 60_500, 61_000]);
+        assert!(updates.iter().all(|u| u.handle == "t2"));
+        // Staying active never pulls a read earlier.
+        watch.set_active(true, ms(61_100));
+        assert_eq!(watch.next_due(), Some(ms(61_500)));
+    }
+
+    #[test]
+    fn refresh_and_selection_restore_the_fast_cadence() {
+        let fake = Fake::default();
+        show(&fake, "t1", &["❯"]);
+        let mut watch = watch();
+        watch.set(Some("t1".into()), ms(0));
+        run_watch(&mut watch, &fake, 0, 13_000);
+        assert_eq!(watch.next_due(), Some(ms(17_500)));
+
+        watch.refresh(ms(13_000));
+        show(&fake, "t1", &["sent", "❯"]);
+        let updates = run_watch(&mut watch, &fake, 13_000, 15_000);
+        assert_eq!(read_times(&updates), vec![13_000, 13_500, 14_500]);
+
+        // A dormant terminal is read fast after a refresh too (input was just sent to it).
+        watch.observe(listed("t1", Some(NOW_MS - HOUR_MS), true, true), ms(15_000));
+        watch.refresh(ms(15_000));
+        show(&fake, "t1", &["reply", "❯"]);
+        let updates = run_watch(&mut watch, &fake, 15_000, 16_100);
+        assert_eq!(read_times(&updates), vec![15_000, 15_500]);
+
+        // Selecting another terminal reads it at once at the fast cadence.
+        watch.set(Some("t2".into()), ms(20_000));
+        let updates = run_watch(&mut watch, &fake, 20_000, 21_100);
+        assert_eq!(read_times(&updates), vec![20_000, 20_500, 21_000]);
     }
 
     #[test]
@@ -1687,6 +2041,51 @@ mod tests {
         let started = Instant::now();
         drop(poller);
         assert!(started.elapsed() < ms(500));
+    }
+
+    #[test]
+    fn spawned_poller_pauses_the_screen_and_wakes_it_on_new_output() {
+        let fake = Fake::default();
+        let long_ago = wall_clock_ms() - HOUR_MS;
+        fake.with(|s| {
+            s.terminals = vec![Terminal {
+                orphaned: true,
+                last_output_at: Some(Timestamp::Millis(long_ago)),
+                ..terminal("t1")
+            }];
+            s.screen_rows.insert("t1".into(), vec!["❯".into()]);
+        });
+        let config = PollerConfig {
+            terminals: ms(50),
+            screen: ms(50),
+            screen_idle: secs(60),
+            ..PollerConfig::default()
+        };
+        let poller = Poller::spawn(fake.clone(), config, None);
+        // Let the first terminal list reach the screen thread.
+        std::thread::sleep(ms(300));
+        poller.send(PollerCommand::WatchScreen(Some("t1".into())));
+        poller.screens.recv_timeout(secs(2)).unwrap();
+        // Dormant: the next read is a minute away.
+        assert!(poller.screens.recv_timeout(ms(400)).is_err());
+
+        // New output reaches the screen thread with the next terminal list.
+        fake.with(|s| s.terminals[0].last_output_at = Some(Timestamp::Millis(wall_clock_ms())));
+        poller.screens.recv_timeout(secs(2)).unwrap();
+
+        poller.send(PollerCommand::WindowActive(false));
+        std::thread::sleep(ms(100));
+        let _ = poller.latest_screen();
+        let reads = fake.with(|s| s.calls.screens.len());
+        fake.with(|s| s.terminals[0].last_output_at = Some(Timestamp::Millis(wall_clock_ms())));
+        poller.send(PollerCommand::RefreshScreen);
+        std::thread::sleep(ms(400));
+        assert!(poller.latest_screen().is_none(), "paused");
+        fake.with(|s| assert_eq!(s.calls.screens.len(), reads));
+
+        poller.send(PollerCommand::WindowActive(true));
+        let resumed = poller.screens.recv_timeout(secs(2)).unwrap();
+        assert_eq!(resumed.handle, "t1");
     }
 
     #[test]

@@ -118,6 +118,8 @@ pub struct StrongholdApp {
     watched_screen: Option<String>,
     /// Newest screen of `watched_screen`.
     screen: Option<ScreenUpdate>,
+    /// Some Stronghold window is visible and focused; the screen watch pauses while not.
+    window_active: bool,
     /// Which nodes the clan shows; edited in the sidebar.
     filter: ClanFilter,
     /// Maps terminals to Claude sessions and scans subagents off the UI thread.
@@ -306,6 +308,7 @@ impl StrongholdApp {
             chat_hidden: false,
             watched_screen: None,
             screen: None,
+            window_active: true,
             filter: ClanFilter::default(),
             claude,
             claude_data: None,
@@ -517,6 +520,18 @@ impl StrongholdApp {
             self.poller.send(PollerCommand::WatchScreen(handle.clone()));
             self.watched_screen = handle;
             self.screen = None;
+        }
+    }
+
+    /// Pauses the screen watch while no Stronghold window (the main one or a popped-out pane)
+    /// is focused and visible, and resumes it when one is.
+    fn sync_window_active(&mut self, ctx: &egui::Context) {
+        let active = std::iter::once(egui::ViewportId::ROOT)
+            .chain(self.panes.windows().iter().map(|w| w.pane.viewport_id()))
+            .any(|id| ctx.input_for(id, |input| window_active(input.viewport())));
+        if active != self.window_active {
+            self.window_active = active;
+            self.poller.send(PollerCommand::WindowActive(active));
         }
     }
 
@@ -1307,6 +1322,7 @@ impl eframe::App for StrongholdApp {
             .name_dwarves(self.snapshot.as_ref(), self.claude_data.as_ref());
         self.frame_stats.tick(ctx);
         self.updates.poll(ctx);
+        self.sync_window_active(ctx);
         self.poll_gates();
         if let Some(hotkey) = &mut self.hotkey {
             hotkey.poll(ctx);
@@ -1343,7 +1359,9 @@ impl eframe::App for StrongholdApp {
                 data.forwards.clone_from(&claude.forwards);
                 claude.apply_identities(&mut data.terminals);
             }
-            if let Some(screen) = &self.screen
+            // A paused screen watch goes stale, so the background sampler's verdicts stand.
+            if self.window_active
+                && let Some(screen) = &self.screen
                 && let Some(old) = &self.data
             {
                 if let Some(verdict) = old.needs_input.get(&screen.handle) {
@@ -1406,8 +1424,9 @@ impl eframe::App for StrongholdApp {
             if self.input.observe_prompt(&update) {
                 self.remove_attention(&NodeId::terminal(&update.handle));
             }
-            // The selected terminal's screen is read every 500 ms, fresher than the poller's
-            // background sampling, so its prompt verdict overrides the sampled one.
+            // The selected terminal's screen is read within a couple of seconds of new output,
+            // fresher than the poller's background sampling, so its prompt verdict overrides
+            // the sampled one.
             if update.error.is_none()
                 && let Some(data) = &mut self.data
             {
@@ -1785,6 +1804,12 @@ fn repaint_once(ctx: &egui::Context) -> Box<dyn Fn() + Send + Sync> {
     Box::new(move || ctx.request_repaint_after(REPAINT_SOON))
 }
 
+/// Focused (or not yet known) and neither minimised nor covered by other windows. On macOS
+/// egui only reads `minimized` at startup, but a minimised window loses focus.
+fn window_active(info: &egui::ViewportInfo) -> bool {
+    info.focused != Some(false) && info.minimized != Some(true) && info.occluded != Some(true)
+}
+
 fn now_ms() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -1805,4 +1830,25 @@ fn open_in_browser(url: &str) {
             log::warn!("browser: could not open link: {error}");
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_window_is_active_while_focused_and_uncovered() {
+        let info = |focused, minimized, occluded| egui::ViewportInfo {
+            focused,
+            minimized,
+            occluded,
+            ..Default::default()
+        };
+        assert!(window_active(&info(Some(true), Some(false), Some(false))));
+        // Not reported yet: keep reading.
+        assert!(window_active(&info(None, None, None)));
+        assert!(!window_active(&info(Some(false), Some(false), Some(false))));
+        assert!(!window_active(&info(Some(true), Some(true), None)));
+        assert!(!window_active(&info(Some(true), None, Some(true))));
+    }
 }
