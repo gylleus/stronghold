@@ -90,7 +90,7 @@ fn main() {
                                         sampled_pending: None,
                                         prompt_transcript: None,
                                         conversation: Some(&mut conversation),
-                                        is_node: &|_| false,
+                                        names: &|_| None,
                                         review_rows: &[],
                                     },
                                     120_001,

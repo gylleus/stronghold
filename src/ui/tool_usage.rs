@@ -6,6 +6,7 @@ use std::sync::mpsc::{self, Receiver};
 use std::time::{Duration, Instant};
 
 use crate::tool_usage::{Journal, Tool};
+use crate::ui::kit::{self, Kind};
 use eframe::egui::{self, Ui};
 
 pub struct Panel {
@@ -120,10 +121,18 @@ impl Panel {
     pub fn show(&mut self, ui: &mut Ui, now: i64) {
         self.refresh(ui, now);
         ui.horizontal_wrapped(|ui| {
-            for (days, label) in [(1, "24h"), (7, "7d"), (30, "30d")] {
-                ui.selectable_value(&mut self.days, days, label);
+            let selected = [1, 7, 30]
+                .iter()
+                .position(|days| *days == self.days)
+                .unwrap_or(1);
+            if let Some(index) = kit::segmented(ui, &["24h", "7d", "30d"], selected) {
+                self.days = [1, 7, 30][index];
             }
-            if ui.button("Refresh counts").clicked() {
+            if kit::button(Kind::Secondary, "Refresh counts")
+                .small()
+                .show(ui)
+                .clicked()
+            {
                 self.refreshed = None;
             }
             if self.pending.is_some() {
@@ -175,12 +184,12 @@ impl Panel {
             "{calls} calls · {errors} errors · {unused} tools with no calls"
         ));
         ui.horizontal_wrapped(|ui| {
-            ui.add(
-                egui::TextEdit::singleline(&mut self.filter)
-                    .hint_text("Find a tool")
-                    .desired_width(200.0),
-            );
-            ui.checkbox(&mut self.unused_only, "No calls only");
+            kit::field(&mut self.filter, "Find a tool")
+                .width(200.0)
+                .show(ui);
+            if kit::checkbox(ui, self.unused_only, "No calls only").clicked() {
+                self.unused_only = !self.unused_only;
+            }
         });
         let mut dwarves = self.observed.clone();
         dwarves.extend(self.dwarves.clone());

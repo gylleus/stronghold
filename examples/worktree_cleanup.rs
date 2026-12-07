@@ -135,8 +135,9 @@ impl eframe::App for Demo {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         self.panel.tick(None, now_ms());
-        egui::Panel::top("top_bar").show(ui, |ui| {
-            self.panel.top_bar(ui, &[]);
+        egui::Panel::top("status_bar").show(ui, |ui| {
+            let item = ui.button(self.panel.summary(&[]));
+            egui::Popup::menu(&item).show(|ui| self.panel.menu(ui, &[]));
         });
         self.panel.show(ui);
         egui::CentralPanel::default().show(ui, |ui| {

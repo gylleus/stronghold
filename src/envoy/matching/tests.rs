@@ -12,6 +12,7 @@ fn event(ts: &str, thread: Option<&str>, text: &str) -> InboundEvent {
         text: text.into(),
         kind: EventKind::ThreadReply,
         permalink: None,
+        email: None,
     }
 }
 

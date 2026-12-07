@@ -1,6 +1,6 @@
-//! Notifications in the window: pop-ups (toasts) at the top right, the notifications panel
-//! (the history, newest first, with a strip showing the unread count while collapsed) and the
-//! top bar's bell that opens it. They report what the user clicked; the app acts on it.
+//! Notifications in the window: pop-ups (toasts) at the top right and the notifications panel
+//! (the history, newest first, with a strip showing the unread count while collapsed). They
+//! report what the user clicked; the app acts on it.
 
 use std::collections::HashSet;
 
@@ -52,11 +52,11 @@ const TOAST_MESSAGE_CHARS: usize = 280;
 
 /// The color of a severity's icon, badge and toast stripe.
 pub fn severity_color(severity: Severity, dark: bool) -> Color32 {
-    match (severity, dark) {
-        (Severity::Info, true) => Color32::from_rgb(0x5a, 0x9c, 0xe6),
-        (Severity::Info, false) => Color32::from_rgb(0x2a, 0x6c, 0xc0),
-        (Severity::Warn, _) => Color32::from_rgb(0xd0, 0x9a, 0x2a),
-        (Severity::Urgent, _) => Color32::from_rgb(0xd8, 0x44, 0x44),
+    let states = super::tokens::StateColors::new(dark);
+    match severity {
+        Severity::Info => states.working,
+        Severity::Warn => states.needs_input,
+        Severity::Urgent => states.failed,
     }
 }
 
@@ -244,33 +244,6 @@ fn toast_ui(ui: &mut Ui, toast: &Toast) -> Option<NoticeAction> {
     action
 }
 
-/// The top bar's bell: the unread count in the loudest unread severity's color. Clicking it
-/// opens or collapses the notifications panel.
-pub fn bell_button(ui: &mut Ui, entries: &[Entry], quiet: bool, open: bool) -> bool {
-    let (unread, loudest) = unread_summary(entries);
-    let color = loudest.map(|s| severity_color(s, ui.visuals().dark_mode));
-    let count = if unread == 0 {
-        String::new()
-    } else {
-        unread.to_string()
-    };
-    let label = icons::with_icon(
-        ui,
-        bell_icon(quiet, unread),
-        &count,
-        TextStyle::Button,
-        color,
-    );
-    let hover = match (unread, open) {
-        (0, true) => "Notifications: hide the panel".to_owned(),
-        (0, false) => "Notifications: show the panel".to_owned(),
-        (n, _) => format!("{n} unread notifications"),
-    };
-    ui.add(egui::Button::new(label).selected(open))
-        .on_hover_text(hover)
-        .clicked()
-}
-
 fn bell_icon(quiet: bool, unread: usize) -> char {
     match (quiet, unread > 0) {
         (true, _) => icons::BELL_SLASH,
@@ -321,14 +294,16 @@ pub fn collapsed_strip(ui: &mut Ui, entries: &[Entry], quiet: bool) -> bool {
         } else {
             unread.to_string()
         };
-        let galley = painter.layout_no_wrap(text, egui::FontId::proportional(12.0), Color32::WHITE);
+        let fill = severity_color(severity, dark);
+        let ink = super::tokens::on_color(fill);
+        let galley = painter.layout_no_wrap(text, egui::FontId::proportional(12.0), ink);
         let size = egui::vec2(
             galley.size().x.max(galley.size().y) + 8.0,
             galley.size().y + 4.0,
         );
         let pill = egui::Rect::from_center_size(egui::pos2(rect.center().x, y), size);
-        painter.rect_filled(pill, size.y / 2.0, severity_color(severity, dark));
-        painter.galley(pill.center() - galley.size() / 2.0, galley, Color32::WHITE);
+        painter.rect_filled(pill, size.y / 2.0, fill);
+        painter.galley(pill.center() - galley.size() / 2.0, galley, ink);
         y += size.y;
     }
     let title = egui::epaint::TextShape::new(
@@ -558,8 +533,8 @@ fn entry_row(ui: &mut Ui, entry: &Entry, expanded: bool, now_ms: i64, dark: bool
     });
     let rect = shown.response.rect;
     let header = shown.inner;
+    let accent = crate::ui::tokens::of(ui).p.accent;
     let visuals = ui.visuals();
-    let accent = visuals.selection.bg_fill;
     let (fill, stroke) = if expanded {
         (
             accent.gamma_multiply(if dark { 0.22 } else { 0.12 }),

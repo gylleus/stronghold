@@ -8,6 +8,8 @@ use super::secrets;
 
 pub const NOTE_TYPES: &[&str] = &["finding", "decision", "how-to", "contact", "context"];
 
+pub const EMAIL_REFUSED: &str = "Email content never goes to the Ledger";
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum LedgerAction {
@@ -128,6 +130,12 @@ impl Proposal {
     }
 
     pub fn validate(&self, rationale: &str, link: &str) -> Result<(), String> {
+        let fields = serde_json::to_string(self).unwrap_or_default();
+        if [link, rationale, &fields].into_iter().any(|text| {
+            super::settings::Source::of_reference(text) == super::settings::Source::Gmail
+        }) {
+            return Err(EMAIL_REFUSED.into());
+        }
         scan_fields(&json!(self))?;
         scan_fields(&json!([rationale, link]))?;
         bounded(&self.title, "title", 200)?;

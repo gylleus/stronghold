@@ -348,7 +348,7 @@ fn dirty_worktree_and_active_dispatch_warnings_remain_visible() {
     let mut output = render();
     output.textures_delta.clear();
     for text in [
-        "⚠ /repo/work: Uncommitted or untracked work: modified.rs",
+        "/repo/work: Uncommitted or untracked work: modified.rs",
         "Active dispatch: it will be stopped before closing the terminal.",
         "Close whole tab",
     ] {

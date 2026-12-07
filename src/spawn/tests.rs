@@ -1194,7 +1194,7 @@ fn worker_run_creates_task_starts_worker_and_checks_the_preamble() {
         .screens(vec![screen!("claude_working_synthetic.txt")]);
     let (result, _) = run(&plan, &mut fake);
     let outcome = result.unwrap();
-    assert_eq!(fake.calls[4][2], "--task=task_4e5f6a7b8c9d");
+    assert!(fake.calls[4].contains(&"--task=task_4e5f6a7b8c9d".into()));
     let ctx = &outcome.context;
     assert_eq!(ctx.task_id.as_deref(), Some("task_4e5f6a7b8c9d"));
     assert_eq!(ctx.dispatch_id.as_deref(), Some("dispatch_0a1b2c3d4e5f"));

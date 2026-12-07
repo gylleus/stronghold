@@ -13,40 +13,19 @@ pub const ALL_STATES: [NodeState; 6] = [
 const FADE_START_ALPHA: f32 = 0.6;
 const FADE_END_ALPHA: f32 = 0.1;
 pub fn envoy_color(dark: bool) -> Color32 {
-    if dark {
-        Color32::from_rgb(105, 208, 215)
-    } else {
-        Color32::from_rgb(20, 109, 121)
-    }
+    super::super::tokens::StateColors::new(dark).envoy
 }
 
-pub fn king_color(dark_mode: bool) -> Color32 {
-    if dark_mode {
-        Color32::from_rgb(0xd9, 0xc3, 0x8c)
-    } else {
-        Color32::from_rgb(0x8c, 0x7a, 0x2e)
-    }
+pub fn king_color(dark: bool) -> Color32 {
+    super::super::tokens::StateColors::new(dark).king
 }
 
-pub fn state_color(state: NodeState, dark_mode: bool) -> Color32 {
-    let (dark, light) = match state {
-        NodeState::Working => (0x38bdf8, 0x0284c7),
-        NodeState::Idle => (0x8b929c, 0x6b7280),
-        NodeState::NeedsInput => (0xfbbf24, 0xb86e00),
-        NodeState::Stalled => (0xfb7a3c, 0xd4480f),
-        NodeState::Done => (0x5fae7a, 0x2f8552),
-        NodeState::Failed => (0xf04c4c, 0xc81e1e),
-    };
-    let rgb: u32 = if dark_mode { dark } else { light };
-    Color32::from_rgb((rgb >> 16) as u8, (rgb >> 8) as u8, rgb as u8)
+pub fn state_color(state: NodeState, dark: bool) -> Color32 {
+    super::super::tokens::StateColors::new(dark).node(state)
 }
 
 pub fn pr_color(dark: bool) -> Color32 {
-    if dark {
-        Color32::from_rgb(0xa3, 0x71, 0xf7)
-    } else {
-        Color32::from_rgb(0x82, 0x50, 0xdf)
-    }
+    super::super::tokens::StateColors::new(dark).pr
 }
 
 pub fn fade_alpha(released_at_ms: Option<i64>, now_ms: i64) -> f32 {

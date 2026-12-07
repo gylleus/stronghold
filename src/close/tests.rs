@@ -97,7 +97,7 @@ fn active_worker_is_fenced_then_closed() {
     assert!(plan.can_run());
     assert_eq!(
         plan.steps[0].command(),
-        "orca orchestration worker-stop --dispatch=d1"
+        "orca orchestration worker-stop --full --dispatch=d1"
     );
     assert_eq!(
         plan.steps[1].command(),

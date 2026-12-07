@@ -4,7 +4,7 @@
 //! [`Talk`] is the state machine. It borrows the app's one [`Dictation`] machine (one
 //! microphone, one loaded Parakeet model) for the recording, so while it owns a recording the
 //! ⌘E dictation code must leave that machine alone (see [`Talk::owns_dictation`]). The chat
-//! and the speaker sit behind [`KingChat`] and [`Say`], so tests drive it with fakes.
+//! and the speaker sit behind [`VoiceTarget`] and [`Say`], so tests drive it with fakes.
 //!
 //! Behaviour:
 //! - A press stops him speaking (and silences the rest of that reply) and starts recording.
@@ -18,6 +18,10 @@
 //!   first sentences; never tool calls. A new turn stops the old reply.
 //! - Nothing here downloads anything: without the voice model a reply that should be spoken
 //!   produces [`TalkEvent::VoiceMissing`] instead.
+//!
+//! On a voice call with a dwarf ([`super::call`]) the app passes the call as the
+//! [`VoiceTarget`] instead of the King's chat: it is never "running", so nothing is
+//! interrupted and every transcript goes out at once (the dwarf's CLI queues follow-ups).
 
 use std::time::{Duration, Instant};
 
@@ -48,8 +52,8 @@ impl Say for Speaker {
     }
 }
 
-/// The King's chat as the talk machine drives it ([`ChatSession`] in the app).
-pub trait KingChat {
+/// Where transcripts go: the King's chat ([`ChatSession`]) or a call with a dwarf.
+pub trait VoiceTarget {
     /// Ready and not in a turn.
     fn can_send(&self) -> bool;
     /// A turn is running.
@@ -58,9 +62,14 @@ pub trait KingChat {
     fn is_up(&self) -> bool;
     fn send_voice(&mut self, text: &str) -> bool;
     fn interrupt(&mut self);
+    /// Takes `text` without the chat (a call, or "put me through to Quill" at the King's
+    /// desk): it is then neither sent nor waits for the chat.
+    fn take_local(&mut self, _text: &str) -> bool {
+        false
+    }
 }
 
-impl KingChat for ChatSession {
+impl VoiceTarget for ChatSession {
     fn can_send(&self) -> bool {
         ChatSession::can_send(self)
     }
@@ -106,6 +115,8 @@ pub enum TalkEvent {
     NotSent(String),
     /// A reply should be spoken but the voice model is not installed.
     VoiceMissing,
+    /// The target took the text locally ([`VoiceTarget::take_local`]).
+    Local(String),
 }
 
 /// The pending transcript.
@@ -271,7 +282,7 @@ impl<S: Say> Talk<S> {
 
     /// Advances the machine: collects the transcript and sends it when the chat can take it.
     /// Call every frame (also while the window is hidden).
-    pub fn tick<C: Capture, R: Recognize, Q: KingChat + ?Sized>(
+    pub fn tick<C: Capture, R: Recognize, Q: VoiceTarget + ?Sized>(
         &mut self,
         dictation: &mut Dictation<C, R>,
         chat: &mut Q,
@@ -298,6 +309,13 @@ impl<S: Say> Talk<S> {
                 None => {}
             }
         }
+        if let Some(pending) = &mut self.pending
+            && chat.take_local(&pending.text)
+        {
+            let text = std::mem::take(&mut pending.text);
+            self.pending = None;
+            events.push(TalkEvent::Local(text));
+        }
         if let Some(pending) = &mut self.pending {
             if chat.can_send() {
                 let text = std::mem::take(&mut pending.text);
@@ -317,6 +335,11 @@ impl<S: Say> Talk<S> {
             }
         }
         events
+    }
+
+    /// Sends `text` as if it had just been said (a call handing an utterance to the King).
+    pub fn send_said(&mut self, text: String) {
+        self.queue(text);
     }
 
     fn queue(&mut self, text: String) {
@@ -519,7 +542,7 @@ mod tests {
         interrupts: usize,
     }
 
-    impl KingChat for Chat {
+    impl VoiceTarget for Chat {
         fn can_send(&self) -> bool {
             self.up && !self.running
         }
@@ -735,6 +758,59 @@ mod tests {
             [TalkEvent::Sent("Stop that and check run 7.".into())]
         );
         assert_eq!(r.chat.sent, ["Stop that and check run 7."]);
+    }
+
+    /// A target that takes texts starting with "local" itself.
+    struct Desk<'a> {
+        chat: &'a mut Chat,
+        taken: Vec<String>,
+    }
+
+    impl VoiceTarget for Desk<'_> {
+        fn can_send(&self) -> bool {
+            self.chat.can_send()
+        }
+        fn is_running(&self) -> bool {
+            self.chat.is_running()
+        }
+        fn is_up(&self) -> bool {
+            self.chat.is_up()
+        }
+        fn send_voice(&mut self, text: &str) -> bool {
+            self.chat.send_voice(text)
+        }
+        fn interrupt(&mut self) {
+            self.chat.interrupt();
+        }
+        fn take_local(&mut self, text: &str) -> bool {
+            let local = text.starts_with("local");
+            if local {
+                self.taken.push(text.to_owned());
+            }
+            local
+        }
+    }
+
+    #[test]
+    fn local_texts_neither_wait_for_nor_interrupt_the_chat() {
+        let mut r = rig();
+        r.chat.running = true;
+        r.talk.press(&mut r.dict).unwrap();
+        r.talk.release(&mut r.dict);
+        r.stt.answer("local: put me through to Quill");
+        let mut desk = Desk {
+            chat: &mut r.chat,
+            taken: Vec::new(),
+        };
+        let events = r.talk.tick(&mut r.dict, &mut desk);
+        assert_eq!(
+            events,
+            [TalkEvent::Local("local: put me through to Quill".into())]
+        );
+        assert_eq!(desk.taken, ["local: put me through to Quill"]);
+        assert_eq!(r.chat.interrupts, 0);
+        assert!(r.chat.sent.is_empty());
+        assert_eq!(r.talk.phase(&r.dict), TalkPhase::Idle);
     }
 
     #[test]

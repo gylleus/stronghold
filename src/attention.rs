@@ -1,8 +1,14 @@
 //! Outstanding agent reports followed by the user's saved priority slots.
 
 mod failures;
+pub mod needs;
+pub mod restores;
 
-use std::{fs, io, path::PathBuf};
+use std::{
+    collections::{HashMap, HashSet},
+    fs, io,
+    path::PathBuf,
+};
 
 use serde::{Deserialize, Serialize};
 
@@ -11,6 +17,11 @@ use crate::model::{ClanSnapshot, Node, NodeId, NodeKind, NodeState};
 
 pub const FILE: &str = "attention-queue.json";
 pub const ROOM: &str = "Audience";
+/// Closed and run-failure reports are acknowledged this long after archiving; a closed
+/// dwarf's counts from the report, since when it closed isn't stored.
+pub const ARCHIVED_KEPT_MS: i64 = 30 * crate::wrap_up::DAY_MS;
+/// A report reads Closed this long on fresh polls before retention may acknowledge it.
+const CLOSED_SETTLE_MS: i64 = 10 * 60_000;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Entry {
@@ -26,7 +37,7 @@ pub struct Entry {
 impl Entry {
     /// Synthetic run reports have no agent session to close or wrap up.
     pub fn failure_run(&self) -> Option<&str> {
-        self.node_id.strip_prefix("run-failures:")
+        self.node_id.strip_prefix(failures::NODE_PREFIX)
     }
 
     /// Only a saved keybind slot grants a place in the Audience room.
@@ -50,6 +61,13 @@ pub struct AttentionQueue {
     reports: Vec<Entry>,
     asks: crate::agent_reports::EnvoyAsks,
     ordered: Vec<Entry>,
+    restores: restores::Restores,
+    /// Why `restores` couldn't be read; Restore and retention stay off so earlier restores
+    /// aren't lost.
+    restores_error: Option<String>,
+    /// Report id → the first fresh poll that read it Closed; in memory only, so a relaunch
+    /// restarts the settle.
+    closed_since: HashMap<String, i64>,
 }
 
 impl AttentionQueue {
@@ -66,9 +84,19 @@ impl AttentionQueue {
         entries.sort_by_key(|e| (e.slot, e.queued_at_ms));
         let store =
             crate::agent_reports::Store::open(&path.with_file_name(crate::agent_reports::FILE));
+        let (restores, restores_error) =
+            match crate::envoy::inbox::load(&path.with_file_name(restores::FILE)) {
+                Ok(restores) => (restores, None),
+                Err(e) => {
+                    log::warn!("loading {}: {e}", restores::FILE);
+                    (restores::Restores::default(), Some(e.to_string()))
+                }
+            };
         let mut queue = Self {
             path: Some(path),
             entries,
+            restores,
+            restores_error,
             ..Self::default()
         };
         match store {
@@ -101,6 +129,35 @@ impl AttentionQueue {
 
     pub fn asks(&self) -> &crate::agent_reports::EnvoyAsks {
         &self.asks
+    }
+
+    pub fn restores(&self) -> &restores::Restores {
+        &self.restores
+    }
+
+    /// Brings an archived report back into the list until it is acknowledged.
+    pub fn restore_archived(&mut self, id: &str, now: i64) -> io::Result<()> {
+        if let Some(error) = &self.restores_error {
+            return Err(io::Error::other(format!(
+                "{} is unreadable ({error}); not overwriting it",
+                restores::FILE
+            )));
+        }
+        let path = self
+            .sibling(restores::FILE)
+            .ok_or_else(|| io::Error::other("No report store"))?;
+        let pending: HashSet<&str> = self
+            .reports
+            .iter()
+            .filter_map(|e| e.report.as_ref().map(|r| r.id.as_str()))
+            .collect();
+        self.restores
+            .restore(&path, id, now, |id| pending.contains(id))
+    }
+
+    /// Acknowledges one archived report by id, never its node's other reports.
+    pub fn dismiss_archived(&mut self, id: &str) -> io::Result<()> {
+        self.change_store(|s| s.acknowledge(id))
     }
 
     fn report_entries(reports: Vec<crate::agent_reports::Report>) -> Vec<Entry> {
@@ -214,10 +271,13 @@ impl AttentionQueue {
         self.ordered.extend(self.entries.iter().cloned());
     }
 
+    /// `file` in the queue's data dir.
+    fn sibling(&self, file: &str) -> Option<PathBuf> {
+        self.path.as_ref().map(|p| p.with_file_name(file))
+    }
+
     fn reports_path(&self) -> Option<PathBuf> {
-        self.path
-            .as_ref()
-            .map(|p| p.with_file_name(crate::agent_reports::FILE))
+        self.sibling(crate::agent_reports::FILE)
     }
 
     pub fn snooze_todo(&mut self, id: &str, now: i64) -> io::Result<()> {
@@ -321,11 +381,69 @@ impl AttentionQueue {
                 changed = true;
             }
         }
+        changed |= self.retire(&mut store.reports, data, snapshot);
         if changed {
             store.save()?;
         }
         self.set_store(store);
         Ok(())
+    }
+
+    /// Acknowledges closed dwarves' and run failures' archived reports past retention.
+    /// Irreversible, so a dwarf counts as closed only on a list that proves absence.
+    fn retire(
+        &mut self,
+        reports: &mut [crate::agent_reports::Report],
+        data: &ClanData,
+        snapshot: &ClanSnapshot,
+    ) -> bool {
+        use needs::{ArchiveReason, RUN_FAILURE_MAX_AGE_MS, Reporter};
+        if self.restores_error.is_some() {
+            return false;
+        }
+        let now = snapshot.built_at_ms;
+        let polled = data
+            .terminals_polled_at_ms
+            .filter(|_| data.proves_absence(now));
+        let mut closed = HashSet::new();
+        let mut changed = false;
+        for report in reports.iter_mut().filter(|r| !r.acknowledged) {
+            let reporter = Reporter::of(snapshot, &report.node_id);
+            // Check the terminal list too: a listed plain terminal joins the snapshot's nodes
+            // only later.
+            let listed = report
+                .origin
+                .terminal_handle
+                .as_deref()
+                .or_else(|| report.node_id.strip_prefix("term:"))
+                .is_some_and(|h| data.terminals.iter().any(|t| t.handle == h));
+            let age = now - report.at_ms;
+            let due = match (self.restores.archive_reason(report, reporter, now), polled) {
+                (Some(ArchiveReason::RunFailure), _) => {
+                    age >= RUN_FAILURE_MAX_AGE_MS + ARCHIVED_KEPT_MS
+                }
+                (Some(ArchiveReason::Closed), Some(polled)) if !listed => {
+                    // One fresh poll can be partial while Orca restores tabs after a relaunch.
+                    let since = *self.closed_since.entry(report.id.clone()).or_insert(polled);
+                    closed.insert(report.id.clone());
+                    age >= ARCHIVED_KEPT_MS && polled - since >= CLOSED_SETTLE_MS
+                }
+                // A live dwarf's done report keeps the whip off it and keeps it wrappable.
+                (Some(ArchiveReason::Done), _) => false,
+                _ => false,
+            };
+            if due {
+                report.acknowledged = true;
+                changed = true;
+            }
+        }
+        if polled.is_some() {
+            self.closed_since.retain(|id, _| closed.contains(id));
+        } else {
+            // An outage then a partial list must not count as a settled absence.
+            self.closed_since.clear();
+        }
+        changed
     }
 
     fn save_if_changed(&mut self, before: usize) -> bool {

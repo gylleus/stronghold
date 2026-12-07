@@ -1,5 +1,7 @@
-//! Synthetic Envoy panel: `cargo run --example envoy_panel -- [--outbox] [--highlight] [--shot path.png]`.
+//! Synthetic Envoy panel: `cargo run --example envoy_panel -- [--outbox] [--highlight] [--shot path.png]`;
+//! `--outbox` swaps in decided drafts: the failed one on Needs you, the rest on History.
 //! Headless inbox captures: `cargo run --example envoy_panel -- --headless DIR [--collapse-all] [--held]`.
+//! Message classification captures: `cargo run --example envoy_panel -- --headless DIR --message-history`.
 //! Decisions only change these in-memory fixtures; no app services or delivery are started.
 
 #[path = "support/headless.rs"]
@@ -86,6 +88,7 @@ fn fixtures(outbox: bool) -> (Vec<Draft>, Inbox) {
         text: "The fixture build is ready. Can someone review it?".into(),
         kind: EventKind::AgentComms,
         permalink: Some(link.into()),
+        email: None,
     });
     let reply = Draft::reply(
         ReplyTo {
@@ -241,15 +244,105 @@ fn capture_inbox(directory: &str, collapse_all: bool, held: bool) {
             );
         }
         if collapse_all {
+            capture.click(&stronghold::ui::icons::DOTS.to_string(), &mut draw);
             capture.click("Collapse all", &mut draw);
         }
         capture.save(&format!("{directory}/{}x{}.png", size[0], size[1]));
     }
 }
 
+// Includes an old undelivered message and an old forwarded message to exercise the cutoff.
+fn capture_messages(directory: &str) {
+    std::fs::create_dir_all(directory).unwrap();
+    let gpu = headless::Gpu::new();
+    let now = stronghold::control::server::now_ms();
+    let mut inbox = Inbox::default();
+    for (age, name, text, forwarded) in [
+        (60_000, "Avery", "New message waiting for the Envoy.", false),
+        (
+            31 * 86_400_000,
+            "Morgan",
+            "Still waiting, even after 31 days.",
+            false,
+        ),
+        (
+            120_000,
+            "Robin",
+            "This message has been passed to the Envoy.",
+            true,
+        ),
+        (
+            32 * 86_400_000,
+            "Casey",
+            "Old forwarded message: retained, outside display history.",
+            true,
+        ),
+    ] {
+        let event = InboundEvent {
+            channel_kind: "slack".into(),
+            conversation: "C123".into(),
+            ts: format!("{}.000000", (now - age) / 1000),
+            thread_ts: None,
+            user: name.into(),
+            user_name: name.into(),
+            text: text.into(),
+            kind: EventKind::Mention,
+            permalink: None,
+            email: None,
+        };
+        let id = event.id();
+        inbox.insert(event);
+        if forwarded {
+            inbox.mark_forwarded(&[id]);
+        }
+    }
+    for size in [[1200, 900], [390, 844]] {
+        let ctx = egui::Context::default();
+        stronghold::ui::theme::install(&ctx);
+        ctx.set_theme(egui::Theme::Dark);
+        let mut panel = DraftsPanel::default();
+        let mut capture = headless::Capture::new(&gpu, &ctx, size);
+        let mut draw = |ui: &mut egui::Ui| {
+            panel.show(ui, &[], &inbox, false, None);
+        };
+        for f in 0..4 {
+            capture.frame(
+                headless::input(size, 10.0 + f as f64 * 0.1, vec![]),
+                &mut draw,
+            );
+        }
+        for tab in ["Waiting", "History"] {
+            capture.click(tab, &mut draw);
+            capture.click(&stronghold::ui::icons::DOTS.to_string(), &mut draw);
+            capture.click("Expand all", &mut draw);
+            capture.idle(0.8, &mut draw);
+            capture.save(&format!(
+                "{directory}/{}-{}x{}.png",
+                tab.to_lowercase(),
+                size[0],
+                size[1]
+            ));
+            capture.click(&stronghold::ui::icons::DOTS.to_string(), &mut draw);
+            capture.click("Clear this tab…", &mut draw);
+            capture.idle(0.8, &mut draw);
+            capture.save(&format!(
+                "{directory}/{}-clear-{}x{}.png",
+                tab.to_lowercase(),
+                size[0],
+                size[1]
+            ));
+            capture.click("Cancel", &mut draw);
+        }
+    }
+}
+
 fn main() -> eframe::Result {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if let Some(i) = args.iter().position(|a| a == "--headless") {
+        if args.iter().any(|a| a == "--message-history") {
+            capture_messages(args.get(i + 1).expect("--headless OUTPUT_DIRECTORY"));
+            return Ok(());
+        }
         capture_inbox(
             args.get(i + 1).expect("--headless OUTPUT_DIRECTORY"),
             args.iter().any(|a| a == "--collapse-all"),
@@ -353,9 +446,6 @@ fn main() -> eframe::Result {
                     draft_id:"envoy-draft-fixture".into(),event_id:"C123:1.000001".into(),conversation:"C123".into(),thread_root:"1.000001".into(),asker:"U123".into(),asker_name:"Avery (U123)".into(),asker_is_bot:false,
                     question:"How does the cache choose its key?".into(),text:"The cache hashes the normalized query together with the index version. Entries expire after 15 minutes.".into(),sources:vec![Source{kind:SourceKind::Code,reference:"src/cache.rs:42".into()}],thread_link:"https://example.slack.com/archives/C123/p1".into(),status:Status::Sent,created_ms:stronghold::control::server::now_ms(),updated_ms:stronghold::control::server::now_ms(),notified:true,reason:None,findings:vec![],rule:Default::default(),requester:None,karl_asked:None
                 }],true);
-            }
-            if outbox {
-                panel.open(&[]);
             }
             if args.iter().any(|a| a == "--highlight") {
                 panel.open_draft(&drafts[0].id);

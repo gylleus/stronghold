@@ -34,15 +34,34 @@ pub fn init() {
     let mut builder =
         env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info"));
     let path = path();
-    match RotatingFile::open(&path, MAX_BYTES, KEEP) {
+    let failure = match RotatingFile::open(&path, MAX_BYTES, KEEP) {
         Ok(file) => {
             builder.target(env_logger::Target::Pipe(Box::new(Tee { file })));
-            builder.init();
+            None
         }
-        Err(e) => {
-            builder.init();
-            log::warn!("no log file at {}: {e}", path.display());
+        Err(e) => Some(e),
+    };
+    let logger = builder.build();
+    log::set_max_level(logger.filter());
+    log::set_boxed_logger(Box::new(PrivateHttpLogger(logger))).expect("install logger");
+    if let Some(e) = failure {
+        log::warn!("no log file at {}: {e}", path.display());
+    }
+}
+
+// HTTP trace records contain credential-bearing URLs and arbitrary config header values.
+struct PrivateHttpLogger(env_logger::Logger);
+impl log::Log for PrivateHttpLogger {
+    fn enabled(&self, metadata: &log::Metadata<'_>) -> bool {
+        !metadata.target().starts_with("ureq") && self.0.enabled(metadata)
+    }
+    fn log(&self, record: &log::Record<'_>) {
+        if self.enabled(record.metadata()) {
+            self.0.log(record);
         }
+    }
+    fn flush(&self) {
+        self.0.flush();
     }
 }
 
@@ -203,5 +222,27 @@ mod tests {
         file.write_all(b"another\n").unwrap();
         assert_eq!(read(&path), "another\n");
         assert!(!RotatingFile::rotated(&path, 1).exists());
+    }
+}
+
+#[cfg(test)]
+mod privacy_tests {
+    use log::Log;
+    #[test]
+    fn http_wire_logs_stay_disabled_even_with_explicit_trace_filter() {
+        let inner = env_logger::Builder::new()
+            .parse_filters("trace,ureq::run=trace")
+            .build();
+        let logger = super::PrivateHttpLogger(inner);
+        let http = log::Metadata::builder()
+            .target("ureq::run")
+            .level(log::Level::Trace)
+            .build();
+        let app = log::Metadata::builder()
+            .target("stronghold::app")
+            .level(log::Level::Trace)
+            .build();
+        assert!(!logger.enabled(&http));
+        assert!(logger.enabled(&app));
     }
 }

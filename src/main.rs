@@ -11,13 +11,18 @@ fn main() -> eframe::Result {
         );
         return Ok(());
     }
-    stronghold::legacy::carry_over_data_dir();
     let args: Vec<String> = std::env::args().skip(1).collect();
+    // Header helpers must not migrate data, start logging or initialize the app.
+    if let Some(code) = stronghold::mcp_auth::run_cli(&args) {
+        std::process::exit(code);
+    }
+    stronghold::legacy::carry_over_data_dir();
     let cli = stronghold::claude::hook::run_cli(&args)
         .or_else(|| stronghold::control::client::run_cli(&args))
         .or_else(|| stronghold::mcp::run_cli(&args))
         .or_else(|| stronghold::mcp::standup::run_cli(&args))
         .or_else(|| stronghold::lorekeeper::run_cli(&args))
+        .or_else(|| stronghold::lorekeeper::archive::run_cli(&args))
         .or_else(|| stronghold::spawn::restricted_codex::run_cli(&args))
         .or_else(|| stronghold::playbook::run_cli(&args))
         .or_else(|| stronghold::notify::run_cli(&args))
@@ -35,6 +40,7 @@ fn main() -> eframe::Result {
 
     stronghold::logfile::init();
     stronghold::notify::init();
+    stronghold::login_path::init();
 
     let options = eframe::NativeOptions {
         viewport: eframe::egui::ViewportBuilder::default()
@@ -48,10 +54,15 @@ fn main() -> eframe::Result {
         ..Default::default()
     };
 
+    let auth = stronghold::mcp_auth::Service::production();
     let result = eframe::run_native(
         APP_NAME,
         options,
-        Box::new(|cc| Ok(Box::new(StrongholdApp::new(cc)))),
+        Box::new(move |cc| {
+            let mut app = StrongholdApp::new(cc);
+            app.configure_mcp_auth(auth);
+            Ok(Box::new(app))
+        }),
     );
     if let Err(error) = stronghold::update::reopen_after_exit() {
         log::error!("Could not reopen Stronghold: {error}");

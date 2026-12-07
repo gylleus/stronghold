@@ -1,12 +1,15 @@
 //! A selected Claude subagent: its metadata (details column) and its read-only conversation
 //! (conversation column).
 
-use eframe::egui::{self, RichText, Ui};
+use eframe::egui::{self, Ui};
 
 use crate::claude::{SubagentInfo, SubagentState};
 use crate::model::{Node, NodeId};
 use crate::ui::chat::TranscriptView;
-use crate::ui::clan_view::{format_ago, state_color};
+use crate::ui::clan_view::format_ago;
+use crate::ui::kit;
+use crate::ui::kit::state_tone;
+use crate::ui::tokens::{self, Weight, space, ty};
 
 /// Header rows (label, value) describing `info` as of `now_ms`.
 pub fn header_rows(info: &SubagentInfo, now_ms: i64) -> Vec<(&'static str, String)> {
@@ -37,21 +40,26 @@ pub fn header_rows(info: &SubagentInfo, now_ms: i64) -> Vec<(&'static str, Strin
 
 /// The details column for a subagent: its label, description and header rows.
 pub fn subagent_details(ui: &mut Ui, node: &Node, info: &SubagentInfo, now_ms: i64) {
+    let t = tokens::of(ui);
     ui.horizontal(|ui| {
-        let color = state_color(node.state, ui.visuals().dark_mode);
-        ui.label(RichText::new("●").color(color));
-        ui.add(egui::Label::new(RichText::new(&node.label).strong()).wrap());
+        kit::dot(ui, state_tone(node.state));
+        kit::text(
+            ui,
+            &node.label,
+            ty::LABEL.weight(Weight::Semibold),
+            t.p.text,
+        );
     });
     if !info.description.is_empty() && info.description != node.label {
         crate::ui::file_links::text(ui, &info.description, false);
     }
     egui::Grid::new(("subagent_header", &info.agent_id))
         .num_columns(2)
-        .spacing([12.0, 2.0])
+        .spacing([space::LG, space::XXS])
         .show(ui, |ui| {
             for (label, value) in header_rows(info, now_ms) {
-                ui.label(RichText::new(label).weak());
-                ui.label(value);
+                kit::text_line(ui, label, ty::UI, t.p.text_tertiary);
+                kit::text_line(ui, &value, ty::UI, t.p.text);
                 ui.end_row();
             }
         });
@@ -64,27 +72,36 @@ pub fn subagent_transcript(
     node: &Node,
     info: &SubagentInfo,
     view: Option<&mut TranscriptView>,
-    is_node: &dyn Fn(&NodeId) -> bool,
+    names: &dyn Fn(&NodeId) -> Option<String>,
 ) -> Option<NodeId> {
+    let t = tokens::of(ui);
     ui.horizontal(|ui| {
-        let color = state_color(node.state, ui.visuals().dark_mode);
-        ui.label(RichText::new("●").color(color));
+        kit::dot(ui, state_tone(node.state));
         crate::ui::chat::model_label(
             ui,
             view.as_ref()
                 .and_then(|view| view.transcript.model.as_deref())
                 .or(info.model.as_deref()),
         );
-        ui.add(egui::Label::new(RichText::new(&node.label).strong()).truncate());
+        kit::text_line(
+            ui,
+            &node.label,
+            ty::LABEL.weight(Weight::Semibold),
+            t.p.text,
+        );
     });
-    ui.separator();
+    kit::hairline(ui);
     let running = !info.state.is_finished();
-    crate::ui::chat::transcript_conversation(
+    let mut view = view;
+    if let Some(view) = view.as_deref_mut() {
+        view.speaker = names(&node.id);
+    }
+    crate::ui::chat::transcript_conversation_with_names(
         ui,
         ("subagent_conversation", &info.agent_id),
         view,
         running,
-        is_node,
+        names,
         node.worktree_path.as_deref().map(std::path::Path::new),
     )
 }

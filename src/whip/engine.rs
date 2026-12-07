@@ -90,6 +90,7 @@ struct NeedsInputWait {
 #[derive(Debug)]
 pub struct WhipEngine {
     tracker: ProgressTracker,
+    pub network: super::network::Recovery,
     targets: BTreeMap<StallTarget, TargetState>,
     escalations: BTreeMap<StallTarget, EscalationHistory>,
     terminals: BTreeMap<GroupKey, TerminalNudge>,
@@ -117,6 +118,7 @@ impl WhipEngine {
     pub fn with_log_capacity(log_capacity: usize) -> Self {
         Self {
             tracker: ProgressTracker::new(),
+            network: Default::default(),
             targets: BTreeMap::new(),
             escalations: BTreeMap::new(),
             terminals: BTreeMap::new(),
@@ -167,7 +169,12 @@ impl WhipEngine {
             waiting_on_karl: Some(&self.waiting_on_karl.handles),
         };
         let mut findings = evaluate(&report, data, &ctx, now_ms);
-        findings.retain(|f| !self.parked.contains(f.target.handle()));
+        findings.retain(|f| {
+            !self.parked.contains(f.target.handle())
+                && !(settings.network_resume
+                    && (data.network_errors.contains_key(f.target.handle())
+                        || self.network.owns(f.target.handle())))
+        });
 
         // Retain the ladder through brief missing findings, without showing them as stalled.
         let current: BTreeSet<&StallTarget> = findings.iter().map(|f| &f.target).collect();
@@ -274,7 +281,16 @@ impl WhipEngine {
         let needs_input: BTreeSet<String> = needs_input.difference(&self.parked).cloned().collect();
         actions.extend(self.track_needs_input(data, &needs_input, settings, now_ms));
         if settings.forward_events {
-            actions.extend(self.forwarder.tick(data, &report, &findings, now_ms));
+            for action in self.forwarder.tick(data, &report, &findings, now_ms) {
+                if let WhipAction::Forward { handle, keys, .. } = &action
+                    && settings.network_resume
+                    && (data.network_errors.contains_key(handle) || self.network.owns(handle))
+                {
+                    self.forwarder.defer(keys);
+                } else {
+                    actions.push(action);
+                }
+            }
         }
         self.findings = findings;
         actions
@@ -312,7 +328,14 @@ impl WhipEngine {
                 };
                 self.forwarder.record(handle, keys, run_ids, result, now_ms);
             }
-            if let WhipAction::Nudge { handle, .. } = action
+            if let WhipAction::ResumeNetwork { handle, .. } = action
+                && !dry_run
+                && outcome != SENT
+            {
+                self.network.failed_send(handle);
+            }
+            if let WhipAction::Nudge { handle, .. } | WhipAction::ResumeNetwork { handle, .. } =
+                action
                 && outcome == SENT
             {
                 self.tracker.record_nudge(handle, now_ms);
@@ -595,6 +618,15 @@ fn task_ref(data: &ClanData, run_id: &str, task_id: &str) -> TaskRef {
 
 fn perform(action: &WhipAction, executor: &dyn WhipExecutor, settings: &WhipSettings) -> String {
     let result = match action {
+        WhipAction::ResumeNetwork { handle, .. } => executor.resume_network(handle),
+        WhipAction::NetworkRecoveryFailed { handles } => {
+            if !settings.notify {
+                return "notifications off".into();
+            }
+            executor.notify("Stronghold: network recovery needs your help",
+                &format!("Automatic recovery stopped for {} dwarves: {}. Check their terminals before retrying.", handles.len(), handles.join(", ")));
+            Ok(())
+        }
         WhipAction::Nudge {
             targets, via, text, ..
         } => send_nudge(via, targets, text, executor),
@@ -667,6 +699,10 @@ fn send_nudge(
 
 fn action_reason(action: &WhipAction) -> String {
     match action {
+        WhipAction::ResumeNetwork { .. } => "continue".into(),
+        WhipAction::NetworkRecoveryFailed { .. } => {
+            "Connection recovery budget exhausted or safe input refused".into()
+        }
         WhipAction::Nudge { text, .. } => text.clone(),
         WhipAction::Escalate {
             reason, evidence, ..

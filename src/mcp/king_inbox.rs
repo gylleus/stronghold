@@ -13,7 +13,7 @@ pub fn definitions() -> Vec<Value> {
                 "action_type":{"type":"string", "enum":["command","link","step"], "description":"Todo action type; defaults to step. Only command offers Run in terminal, after the user's click and review."},
                 "url":{"type":"string", "description":"An http(s) link, file:// URL or local report path (absolute, ~/ or relative to the dwarf worktree)."}}, "required":["kind","summary"], "additionalProperties":false},
             "annotations":{"readOnlyHint":false,"destructiveHint":false,"idempotentHint":false,"openWorldHint":false}}),
-        json!({"name":"tell_king", "description":"Deprecated: use report_to_karl. Records a report for {user}, never a King chat message; info maps to done.",
+        json!({"name":"tell_king", "description":"Deprecated: use report_to_karl for reports and questions. For out-of-lane tasks, use propose_task; only {user} can approve delivery to the King. This tool records a report for {user}, never a King chat message; info maps to done.",
             "inputSchema":{"type":"object", "properties":{
                 "message":{"type":"string", "minLength":1, "maxLength":1000},
                 "kind":{"type":"string", "enum":["info","question","blocked"], "default":"info"},

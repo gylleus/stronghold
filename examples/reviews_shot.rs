@@ -50,11 +50,8 @@ impl eframe::App for Demo {
             ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
             ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
         }
-        egui::Panel::top("badge").show(ui, |ui| {
-            ui.horizontal(|ui| {
-                ui.heading("Review Bench");
-                stronghold::ui::reviews::review_badge(ui, 1, 2);
-            });
+        egui::Panel::top("title").show(ui, |ui| {
+            ui.heading("Review Bench");
         });
         egui::CentralPanel::default().show(ui, |ui| {
             egui_dock::DockArea::new(&mut self.dock)

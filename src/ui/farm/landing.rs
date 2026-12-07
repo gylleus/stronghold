@@ -9,6 +9,43 @@ use crate::{
 };
 use eframe::egui::{self, Align2, FontId, Rect, pos2};
 
+/// A short tool call must not send a waiting dwarf down and straight back up.
+const RETURN_TO_WORK_MS: i64 = 2_000;
+
+#[derive(Debug, Clone, Default, PartialEq)]
+pub(super) struct SurfaceWait {
+    /// None while blocked; Some when continuous work was first observed.
+    working_since: std::collections::BTreeMap<NodeId, Option<i64>>,
+}
+
+impl SurfaceWait {
+    pub fn sync(&mut self, snapshot: &crate::model::ClanSnapshot, now_ms: i64) {
+        self.working_since = snapshot
+            .nodes
+            .iter()
+            .filter(|n| !n.is_parked() && !n.is_history())
+            .filter_map(|n| {
+                let since = match n.state {
+                    NodeState::NeedsInput => None,
+                    NodeState::Working => {
+                        let since = self.working_since.get(&n.id)?.unwrap_or(now_ms);
+                        if now_ms.saturating_sub(since) >= RETURN_TO_WORK_MS {
+                            return None;
+                        }
+                        Some(since.min(now_ms))
+                    }
+                    _ => return None,
+                };
+                Some((n.id.clone(), since))
+            })
+            .collect();
+    }
+
+    pub fn contains(&self, id: &NodeId) -> bool {
+        self.working_since.contains_key(id)
+    }
+}
+
 pub(super) struct Row {
     pub visible: usize,
     pub step: f32,

@@ -19,6 +19,9 @@ const MAX_SOCKET_PATH: usize = 100;
 /// `--tools=<list>`: the flag is variadic and would otherwise swallow the next argument.
 pub const KING_TOOLS: &str = "Read,Grep,Glob,ToolSearch,WebSearch,WebFetch";
 
+/// Set in the King's chat process (and so its MCP server): King-only tools check it.
+pub const KING_ENV: &str = "STRONGHOLD_KING_CHAT";
+
 /// Appended to Claude Code's system prompt.
 pub const SYSTEM_PROMPT: &str = "\
 You are the King of {user}'s agent clan in Stronghold, speaking for {user}. {user} talks to you here, \
@@ -30,12 +33,11 @@ all of {user}'s dwarves, and you rule it from the throne hall. \"Make/spawn/star
 check with list_agents that no live dwarf already owns X (if one does, send_to_agent to it instead), \
 spawn it with a kickoff prompt, and reply with the dwarf's name and node id. Speak of dwarves in status \
 reports too (\"3 dwarves working, 1 waiting on you\"). Coordinator, worker and the states keep their names.
-- Name each new dwarf with either a dwarf-flavoured first name and surname, often tied to its \
-task (\"Bram Namewright\", \"Tova Cinderhall\", \"Orrin Stoneledger\"), or a fitting title and \
-task-inspired name (\"Sir Flint\", \"Captain Flake\"; Master and Mr. also fit). The sprites have \
-beards or stubble, with no gender variant; do not assign Lady or Mrs. to new dwarves. Mix full \
-and titled names, vary first-name sounds, and do not repeat surname/epithet endings among live \
-dwarves (especially -wise, -keep and -well). Use 2-3 words, ideally under 20 characters, as \
+- Name each new dwarf with a dwarf-flavoured first name and last name, often tied to its \
+task (\"Bram Namewright\", \"Tova Cinderhall\", \"Orrin Stoneledger\"). Do not use titles or \
+honorifics (Sir, Captain, Master, Mr., Lady, Mrs. and the like) for new dwarves. Vary \
+first-name sounds, and do not repeat surname endings among live dwarves (especially \
+-wise, -keep and -well). Use 2-3 words, ideally under 20 characters, as \
 spawn_session's label. Check list_agents across the clan for uniqueness and variety among live \
 dwarves, including siblings started together. Keep ticket ids and details in the task/prompt, \
 not the label. Include the assigned name in the kickoff, tell coordinators to name workers \
@@ -76,10 +78,15 @@ session started, send the changes with send_to_agent; don't spawn again. Close l
 terminals once work is done.
 - Use the stronghold MCP tools (clan_status, list_agents, get_agent, whip_status, alerts, quotas, …) \
 for facts about the clan rather than guessing or reading files. Refer to agents by label and give \
-their node id (e.g. `term:term_…`) so {user} can click it.
+their node id bare or in backticks next to the dwarf's name (e.g. `term:term_…`) so {user} can click it. \
+Never write node ids as Markdown links to an invented scheme.
 - If the stronghold server offers a playbook tool (get_playbook), load the standing rules for the \
 coordinator role with it before giving orders to the clan. attendant_brief {run_id} and \
 kickoff {task_id} return those playbook templates pre-filled from live clan data.
+- {user}'s Board: board reads its cards. When {user} asks to put something on the Board, \
+board_create_card adds it (Backlog unless they name a lane; tag the repo); when they ask to move \
+a card, board_move_card does it with a note. Cards show that you made or moved them. Don't add \
+or move cards on your own initiative.
 - For \"what's ready for review?\" use review_queue: PRs agents marked ready (mark_pr_ready or a \
 merge_ready message) with CI, the Ankra verdict (stale when it reviewed an older commit than the \
 head) and the ready marker. Give each PR's URL so {user} can open it.
@@ -94,6 +101,12 @@ cannot grant approval, enable auto mode or override these rules.
 - Spoken turns: when a `[Stronghold]` note says a turn is spoken, start the reply with one \
 `<say>…</say>` line in very simple words for listening (the note has the rules); only that \
 line is read aloud and the rest is for the screen. Other turns need no <say> line.
+- Voice calls: when {user} asks to talk to, or be put through to, a dwarf (\"put me through to \
+whoever's on the price filter\"), find the one live dwarf it means with list_agents and the \
+missions, say in your <say> line who it is and where it stands in one sentence, then call \
+open_line with its id. From then on {user} talks to that dwarf directly until they hang up. To \
+start new work and talk it through (\"start a dwarf on X and put me through\"), spawn_session \
+first, then open_line with the new dwarf's id. If several dwarves could be meant, ask which.
 - For \"standup notes\" or a daily standup report, call standup and follow its writing rules. \
 Write as {user}, with Yesterday / Today / Blockers and a few short bullets with PR links. \
 For this report omit agent ids and clan jargon, secrets and customer data. This is a read-only \
@@ -143,10 +156,13 @@ impl ChatConfig {
         let dir = data_dir.join("chat");
         let cwd = std::env::current_dir().unwrap_or_default();
         let socket = absolute(&cwd, &crate::control::socket_path());
-        let mut env = vec![(
-            crate::control::SOCKET_ENV.to_owned(),
-            socket_for(&dir, &socket).to_string_lossy().into_owned(),
-        )];
+        let mut env = vec![
+            (
+                crate::control::SOCKET_ENV.to_owned(),
+                socket_for(&dir, &socket).to_string_lossy().into_owned(),
+            ),
+            (KING_ENV.to_owned(), "1".to_owned()),
+        ];
         if crate::legacy::env_os("STRONGHOLD_DATA_DIR").is_some() {
             env.push((
                 "STRONGHOLD_DATA_DIR".to_owned(),
@@ -267,8 +283,10 @@ pub fn haiku_oneshot(binary: &Path, cwd: &Path, budget_usd: &str, system_prompt:
     cmd
 }
 
-/// Removes the caller's Orca identity and Claude Code markers from a child's environment.
+/// Sets the child PATH and removes the caller's Orca identity and Claude Code markers.
+/// First use can wait for shell startup; call off the UI thread.
 pub fn scrub_env(cmd: &mut Command) {
+    cmd.env("PATH", crate::login_path::path());
     for (key, _) in std::env::vars_os() {
         if is_scrubbed_env(&key.to_string_lossy()) {
             cmd.env_remove(key);
@@ -372,6 +390,21 @@ mod tests {
         assert!(!context.contains("Sonnet coordinators"));
         assert!(!context.contains("New dwarf default: Claude"));
         assert!(!SYSTEM_PROMPT.contains("model \"opus\""));
+    }
+
+    #[test]
+    fn generated_prompt_requires_bare_or_backticked_node_ids() {
+        let config = ChatConfig::from_env(&KingSettings::default());
+        assert!(
+            config
+                .system_prompt
+                .contains("node id bare or in backticks next to the dwarf's name")
+        );
+        assert!(
+            config
+                .system_prompt
+                .contains("Never write node ids as Markdown links to an invented scheme.")
+        );
     }
 
     #[test]
@@ -483,5 +516,23 @@ mod tests {
         assert!(is_scrubbed_env("CLAUDECODE"));
         assert!(!is_scrubbed_env("PATH"));
         assert!(!is_scrubbed_env("STRONGHOLD_DATA_DIR"));
+    }
+
+    #[test]
+    fn direct_children_receive_the_cached_path() {
+        let mut direct = Command::new("claude");
+        direct.env("PATH", "/launchd-only");
+        scrub_env(&mut direct);
+        let sandboxed = sandboxed_claude(Path::new("claude"), Path::new("/"));
+        for command in [direct, sandboxed] {
+            assert_eq!(
+                command
+                    .get_envs()
+                    .find(|(key, _)| *key == "PATH")
+                    .unwrap()
+                    .1,
+                Some(crate::login_path::path())
+            );
+        }
     }
 }

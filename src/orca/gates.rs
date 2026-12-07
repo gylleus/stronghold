@@ -35,6 +35,7 @@ pub fn gate_list_args(run_id: &str) -> Vec<String> {
     vec![
         "orchestration".into(),
         "gate-list".into(),
+        "--full".into(),
         format!("--run={run_id}"),
         "--status=pending".into(),
     ]
@@ -44,6 +45,7 @@ pub fn gate_resolve_args(gate_id: &str, resolution: &str, coordinator: &str) -> 
     vec![
         "orchestration".into(),
         "gate-resolve".into(),
+        "--full".into(),
         format!("--id={gate_id}"),
         format!("--resolution={resolution}"),
         format!("--from={coordinator}"),
@@ -169,6 +171,7 @@ mod tests {
             [
                 "orchestration",
                 "gate-list",
+                "--full",
                 "--run=run_1",
                 "--status=pending",
             ]
@@ -178,6 +181,7 @@ mod tests {
             [
                 "orchestration",
                 "gate-resolve",
+                "--full",
                 "--id=gate_1",
                 "--resolution=--choice=two\nthree",
                 "--from=term_1",

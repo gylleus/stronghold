@@ -134,6 +134,7 @@ pub fn execute(request: &Request, control: &Control) -> Outcome {
         return Outcome::failed(Status::Failed, format!("cannot write the MCP file: {e}"));
     }
     let mut command = std::process::Command::new(&request.claude);
+    command.env("PATH", crate::login_path::path());
     command.args(launch.args()).current_dir(dir.join("work"));
     for key in super::command::scrubbed_env() {
         command.env_remove(key);

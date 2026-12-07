@@ -4179,6 +4179,11 @@ fn unacknowledged_reports_never_assign_audience_but_keybind_slots_do() {
                 .unwrap();
             let mut queue =
                 crate::attention::AttentionQueue::load(dir.path().join(crate::attention::FILE));
+            snapshot.apply_reports(queue.ordered_entries());
+            assert_eq!(
+                snapshot.node(&reporter.id).unwrap().state,
+                NodeState::Working
+            );
             for reviewing in [false, true] {
                 let ready = if reviewing {
                     HashSet::from([reporter.id.clone()])
@@ -4813,4 +4818,81 @@ fn a_large_cell_hold_shows_the_graveyard_and_the_head_of_the_queue() {
             }
         }
     }
+}
+
+#[test]
+fn answered_dwarf_returns_to_tunnel_with_its_report_still_open() {
+    let mut raw = ClanSnapshot::default();
+    raw.nodes.push(node(
+        "reporter",
+        NodeKind::Terminal,
+        None,
+        NodeState::NeedsInput,
+    ));
+    raw.add_king();
+    let mut report = crate::agent_reports::Report::new(
+        &serde_json::json!({"kind":"question", "summary":"Which tunnel?"}),
+        crate::review::Origin {
+            terminal_handle: Some("reporter".into()),
+            ..Default::default()
+        },
+        0,
+    )
+    .unwrap();
+    report.node_id = "reporter".into();
+    let entries = [crate::attention::Entry {
+        node_id: "reporter".into(),
+        handle: "reporter".into(),
+        label: "reporter".into(),
+        slot: 0,
+        queued_at_ms: 0,
+        report: Some(report),
+    }];
+    let mut plan = super::rooms::RoomPlan::default();
+    let mut frame = |state, now_ms| {
+        raw.nodes[0].state = state;
+        let mut snapshot = raw.clone();
+        snapshot.apply_reports(&entries);
+        if state == NodeState::Working {
+            assert_eq!(snapshot.node(&id("reporter")).unwrap().state, state);
+        }
+        let scene = layout_in(
+            &FarmInput {
+                snapshot: &snapshot,
+                attention: &entries,
+                hidden: &BTreeSet::new(),
+                pr_ready: &HashSet::new(),
+                building: &HashSet::new(),
+                now_ms,
+            },
+            RECT,
+            &mut plan,
+        );
+        assert!(snapshot.pending_reports.contains_key(&id("reporter")));
+        assert!(!entries[0].report.as_ref().unwrap().acknowledged);
+        scene.dwarf(&id("reporter")).unwrap().spot.clone()
+    };
+    assert!(matches!(frame(NodeState::NeedsInput, 0), Spot::Landing(_)));
+    assert!(
+        matches!(frame(NodeState::Working, 100), Spot::Landing(_)),
+        "debounce a tool blip"
+    );
+    assert!(matches!(
+        frame(NodeState::NeedsInput, 500),
+        Spot::Landing(_)
+    ));
+    assert!(matches!(frame(NodeState::Working, 1000), Spot::Landing(_)));
+    assert!(matches!(frame(NodeState::Working, 2999), Spot::Landing(_)));
+    assert!(
+        matches!(frame(NodeState::Working, 3000), Spot::Chamber(..)),
+        "resumed work must leave the surface even with an open report"
+    );
+    assert!(
+        matches!(frame(NodeState::Idle, 4000), Spot::Landing(_)),
+        "unanswered idle dwarf still waits"
+    );
+    assert!(
+        matches!(frame(NodeState::Done, 5000), Spot::Landing(_)),
+        "unanswered done dwarf still waits"
+    );
 }

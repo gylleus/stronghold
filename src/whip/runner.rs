@@ -45,6 +45,8 @@ pub struct WhipInput {
     pub needs_input: BTreeSet<String>,
     /// Handles of parked agents ([`crate::park`]): never nudged, escalated or notified about.
     pub parked: BTreeSet<String>,
+    /// Finished/failed nodes and Stronghold input drafts: never resumed automatically.
+    pub recovery_blocked: BTreeSet<String>,
     pub waiting_on_karl: crate::waiting::WaitingOnKarl,
 }
 
@@ -66,11 +68,21 @@ impl WhipLogItem {
     /// Numbers `entry` and takes its structured target from the `action` it logged.
     pub fn new(seq: u64, entry: WhipLogEntry, action: &WhipAction) -> Self {
         let (handle, target) = match action {
+            WhipAction::NetworkRecoveryFailed { .. } => {
+                return Self {
+                    seq,
+                    entry,
+                    handle: None,
+                    run_id: None,
+                    task_id: None,
+                };
+            }
             WhipAction::Nudge {
                 handle, targets, ..
             } => (Some(handle), (targets.len() == 1).then(|| &targets[0])),
             WhipAction::Escalate { target, .. } => (Some(target_handle(target)), Some(target)),
-            WhipAction::NotifyNeedsInput { handle, .. } => (Some(handle), None),
+            WhipAction::ResumeNetwork { handle, .. }
+            | WhipAction::NotifyNeedsInput { handle, .. } => (Some(handle), None),
             WhipAction::Forward {
                 handle, run_ids, ..
             } => {
@@ -132,6 +144,8 @@ pub struct WhipStatus {
     pub last_tick_ms: Option<i64>,
     pub enabled: bool,
     pub dry_run: bool,
+    pub network_offline: bool,
+    pub network_waiting: usize,
 }
 
 /// What a "whip now" request did: the log entries it produced, in order.
@@ -147,6 +161,7 @@ pub struct WhipNowReport {
 /// The whip thread's state: engine, settings and the newest input.
 pub struct WhipLoop {
     engine: WhipEngine,
+    reachability: super::network::Reachability,
     settings: WhipSettings,
     input: Option<WhipInput>,
     actions_logged: u64,
@@ -161,6 +176,7 @@ impl WhipLoop {
     pub fn new(settings: WhipSettings) -> Self {
         Self {
             engine: WhipEngine::new(),
+            reachability: Default::default(),
             settings,
             input: None,
             actions_logged: 0,
@@ -194,6 +210,13 @@ impl WhipLoop {
     }
 
     pub fn set_settings(&mut self, settings: WhipSettings) {
+        if settings.network_resume != self.settings.network_resume
+            || settings.enabled != self.settings.enabled
+            || settings.dry_run != self.settings.dry_run
+        {
+            self.engine.network = Default::default();
+            self.reachability = Default::default();
+        }
         self.settings = settings;
     }
 
@@ -230,6 +253,39 @@ impl WhipLoop {
         }
         self.save_forwarded();
         self.last_tick_ms = Some(now_ms);
+        Some(self.take_status())
+    }
+
+    /// Connection recovery uses the same engine, executor, log and settings, on a short
+    /// service cadence independent of the ordinary stall threshold/tick count.
+    fn network_tick(
+        &mut self,
+        now_ms: i64,
+        live: &dyn Fn() -> Box<dyn WhipExecutor>,
+    ) -> Option<WhipStatus> {
+        let input = self.input.as_ref()?;
+        if !self.settings.enabled || !self.settings.network_resume {
+            return None;
+        }
+        let mut blocked = input.recovery_blocked.clone();
+        blocked.extend(input.needs_input.iter().cloned());
+        blocked.extend(input.parked.iter().cloned());
+        blocked.extend(input.waiting_on_karl.handles.iter().cloned());
+        let actions = self
+            .engine
+            .network
+            .tick(&input.data, &blocked, &self.reachability, now_ms);
+        if !actions.is_empty() {
+            let mut executor: Box<dyn WhipExecutor> = if self.settings.dry_run {
+                Box::new(DryRunExecutor::new())
+            } else {
+                live()
+            };
+            executor.set_identity_evidence(&input.data.terminals);
+            self.engine
+                .execute(&actions, executor.as_ref(), &self.settings, now_ms);
+            self.record(&actions);
+        }
         Some(self.take_status())
     }
 
@@ -312,6 +368,11 @@ impl WhipLoop {
             last_tick_ms: self.last_tick_ms,
             enabled: self.settings.enabled,
             dry_run: self.settings.dry_run,
+            network_offline: self.settings.enabled
+                && self.settings.network_resume
+                && self.reachability.checked_at.is_some()
+                && self.reachability.reachable.contains(&false),
+            network_waiting: self.engine.network.offline_waiting,
         }
     }
 }
@@ -435,17 +496,61 @@ fn run(
     let mut last_tick: Option<Instant> = None;
     // `None` until the first input arrives.
     let mut deadline: Option<Instant> = None;
+    let mut network_deadline = Instant::now();
+    let mut probe_result: Option<Receiver<[bool; 2]>> = None;
     loop {
-        let command = match deadline {
-            None => match commands.recv() {
-                Ok(c) => Some(c),
-                Err(_) => return,
-            },
-            Some(d) => match commands.recv_deadline(d) {
+        // Apply queued UI state before recovery; a newly parked terminal or draft wins.
+        let queued = match commands.try_recv() {
+            Ok(c) => Some(c),
+            Err(crossbeam_channel::TryRecvError::Disconnected) => return,
+            Err(crossbeam_channel::TryRecvError::Empty) => None,
+        };
+        if queued.is_none() && Instant::now() >= network_deadline {
+            let now = now_ms();
+            if let Some(rx) = &probe_result {
+                match rx.try_recv() {
+                    Ok(result) => {
+                        whip.reachability.record(result, now);
+                        probe_result = None;
+                    }
+                    Err(crossbeam_channel::TryRecvError::Disconnected) => {
+                        whip.reachability.record([false, false], now);
+                        probe_result = None;
+                    }
+                    Err(crossbeam_channel::TryRecvError::Empty) => {}
+                }
+            }
+            if whip.has_input() && whip.settings.enabled && whip.settings.network_resume {
+                if probe_result.is_none() && whip.reachability.due(now) {
+                    let (tx, rx) = crossbeam_channel::bounded(1);
+                    if thread::Builder::new()
+                        .name("whip-reachability".into())
+                        .spawn(move || {
+                            let _ = tx.send(super::network::probe());
+                        })
+                        .is_ok()
+                    {
+                        probe_result = Some(rx);
+                    } else {
+                        whip.reachability.record([false, false], now);
+                    }
+                }
+                if let Some(status) = whip.network_tick(now, &|| live()) {
+                    publish(status);
+                }
+            }
+            network_deadline =
+                Instant::now() + Duration::from_millis(super::network::SERVICE_MS as u64);
+        }
+        let wake = deadline.map_or(network_deadline, |d| d.min(network_deadline));
+        let command = if queued.is_some() {
+            queued
+        } else {
+            match commands.recv_deadline(wake) {
                 Ok(c) => Some(c),
                 Err(RecvTimeoutError::Timeout) => None,
                 Err(RecvTimeoutError::Disconnected) => return,
-            },
+            }
         };
         match command {
             Some(Command::Input(input)) => {
@@ -485,6 +590,9 @@ fn run(
             }
             Some(Command::Shutdown) => return,
             None => {
+                if deadline.is_none_or(|d| Instant::now() < d) {
+                    continue;
+                }
                 let now = Instant::now();
                 if let Some(status) = whip.tick(now_ms(), &|| live()) {
                     publish(status);
@@ -559,6 +667,97 @@ mod tests {
         }
     }
 
+    fn connection_input(now: i64) -> WhipInput {
+        let mut input = stalled_worker(now);
+        input.data.terminals_polled_at_ms = Some(now);
+        let handle = input.data.terminals[0].handle.clone();
+        let t = &mut input.data.terminals[0];
+        t.connected = true;
+        t.writable = true;
+        t.agent_identity = Some(crate::orca::AgentIdentity::Claude);
+        input
+            .data
+            .network_errors
+            .insert(handle.clone(), "API Error: Connection error".into());
+        input
+            .data
+            .composers
+            .insert(handle.clone(), crate::detect::ComposerState::Empty);
+        input.data.needs_input.insert(handle, None);
+        input
+    }
+
+    #[test]
+    fn network_recovery_obeys_all_user_holds_and_settings() {
+        let now = 1_790_000_000_000;
+        for mode in 0..8 {
+            let rec = Recorder::default();
+            let factory = rec.factory();
+            let mut input = connection_input(now);
+            let handle = input.data.terminals[0].handle.clone();
+            let mut settings = WhipSettings {
+                dry_run: false,
+                ..Default::default()
+            };
+            match mode {
+                0 => {
+                    input.needs_input.insert(handle);
+                }
+                1 => {
+                    input.parked.insert(handle);
+                }
+                2 => {
+                    input.waiting_on_karl.handles.insert(handle);
+                }
+                3 => {
+                    input.recovery_blocked.insert(handle);
+                }
+                4 => settings.enabled = false,
+                5 => settings.network_resume = false,
+                6 => settings.dry_run = true,
+                _ => {}
+            }
+            let mut whip = WhipLoop::new(settings);
+            whip.set_input(input);
+            whip.reachability.record([true, true], now);
+            let status = whip.network_tick(now, &|| factory());
+            assert_eq!(rec.calls().len(), usize::from(mode == 7), "mode {mode}");
+            if mode >= 6 {
+                let status = status.unwrap();
+                assert_eq!(status.new_log.len(), 1);
+                assert_eq!(status.new_log[0].entry.reason, "continue");
+                assert_eq!(status.new_log[0].entry.dry_run, mode == 6);
+            }
+        }
+    }
+
+    #[test]
+    fn network_errors_do_not_get_ordinary_stall_nudges_or_forwarded_context() {
+        let now = 1_790_000_000_000;
+        let rec = Recorder::default();
+        let factory = rec.factory();
+        let mut whip = WhipLoop::new(WhipSettings {
+            dry_run: false,
+            ..Default::default()
+        });
+        whip.set_input(connection_input(now));
+        assert!(whip.tick(now, &|| factory()).unwrap().new_log.is_empty());
+        assert!(rec.calls().is_empty());
+
+        let mut input = report_input(now);
+        input
+            .data
+            .network_errors
+            .insert("term_coord".into(), "connection error".into());
+        whip.set_input(input.clone());
+        whip.tick(now, &|| factory());
+        assert!(rec.calls().is_empty());
+        input.data.network_errors.clear();
+        whip.set_input(input);
+        whip.tick(now + MIN, &|| factory());
+        assert_eq!(rec.calls(), vec!["terminal term_coord"]);
+    }
+
     /// A terminal that has waited on Karl since an hour before `now_ms`: the first tick notifies.
     fn waiting_input(now_ms: i64) -> WhipInput {
         WhipInput {
@@ -573,6 +772,7 @@ mod tests {
             },
             needs_input: BTreeSet::from([HANDLE.to_string()]),
             parked: BTreeSet::new(),
+            recovery_blocked: BTreeSet::new(),
             waiting_on_karl: Default::default(),
         }
     }
@@ -619,6 +819,7 @@ mod tests {
             data,
             needs_input: BTreeSet::new(),
             parked: BTreeSet::new(),
+            recovery_blocked: BTreeSet::new(),
             waiting_on_karl: Default::default(),
         }
     }
@@ -835,6 +1036,7 @@ mod tests {
         let rec = Recorder::default();
         let settings = WhipSettings {
             tick_ms: 20,
+            network_resume: false,
             ..WhipSettings::default()
         };
         let runner = WhipRunner::spawn(settings.clone(), rec.factory(), None);
@@ -901,6 +1103,7 @@ mod tests {
             data,
             needs_input: BTreeSet::new(),
             parked: BTreeSet::new(),
+            recovery_blocked: BTreeSet::new(),
             waiting_on_karl: Default::default(),
         }
     }
@@ -970,6 +1173,7 @@ mod tests {
         let rec = Recorder::default();
         let settings = WhipSettings {
             tick_ms: 60 * MIN,
+            network_resume: false,
             ..WhipSettings::default()
         };
         let runner = WhipRunner::spawn(settings, rec.factory(), None);

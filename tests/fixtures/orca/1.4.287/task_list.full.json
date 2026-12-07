@@ -1,0 +1,31 @@
+{
+  "id": "edfd7679-a984-4518-8e04-393ca5d2d77a",
+  "ok": true,
+  "result": {
+    "runId": "run_de6b5d03cf99",
+    "legacyReadOnly": false,
+    "tasks": [
+      {
+        "id": "task_b630b4973612",
+        "run_id": "run_de6b5d03cf99",
+        "parent_id": null,
+        "created_by_terminal_handle": "term_db61e6f9-0aa5-4daa-96b3-f09de11e3424",
+        "created_by_pane_key": "94b8f92a-4ade-445b-aae7-3e7844430de9:703f2465-2afc-40fb-9bf4-5f9f4e6aa5d7",
+        "created_by_process_incarnation": "fixture-worktree::fixture-process",
+        "created_by_run_generation": 1,
+        "task_title": "Full task fixture",
+        "display_name": "Fixture worker",
+        "spec": "Read the full task record.",
+        "status": "completed",
+        "deps": "[]",
+        "result": "{\"provenance\":\"worker_report\",\"outcome\":\"succeeded\",\"messageId\":\"msg_4c5479e11c90\",\"reportedBy\":\"term_20576265-1366-46b2-8675-c0e4de1496bf\",\"subject\":\"fixture\",\"body\":\"fixture\",\"completedBy\":\"term_20576265-1366-46b2-8675-c0e4de1496bf\",\"filesModified\":[\"fixture.rs\"],\"reportPath\":\"fixture\",\"completedAt\":\"2026-12-01T20:01:50.805Z\"}",
+        "created_at": "2026-12-01 19:28:23",
+        "completed_at": "2026-12-01T20:01:50.806Z"
+      }
+    ],
+    "count": 11
+  },
+  "_meta": {
+    "runtimeId": "ce00a48d-bc68-4558-9727-ebcf6feb8194"
+  }
+}

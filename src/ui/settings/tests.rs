@@ -31,6 +31,7 @@ fn cx<'a>(
         king,
         general,
         voice: VoiceStatus::default(),
+        replies: ReplyStatus::default(),
         notify: NotifyStatus::default(),
         cleanup: worktrees::Status::default(),
     }
@@ -109,7 +110,11 @@ fn each_section_renders_headless() {
                 "Poll interval (seconds)",
                 "Channels (IDs, one per line)",
                 "Save Envoy settings",
-                "Policies, fact-finder settings, owned channels, ask expiry and recheck, and dry run ON apply when saved. Other changes apply on the next Start.",
+                "Policies, fact-finder settings, owned channels, ask expiry and recheck, Slack write, and dry run ON apply when saved. Other changes apply on the next Start.",
+                "SOURCES",
+                "Envoy can write to Slack",
+                "Read only",
+                "Enabled",
                 "Expire idle asks after",
                 "Daily recheck (local hour)",
             ],
@@ -117,7 +122,8 @@ fn each_section_renders_headless() {
         (
             Section::Whip,
             &[
-                "Dry run (log nudges, send none)",
+                "Dry run",
+                "Log nudges, send none.",
                 "Stall threshold",
                 "Whip all stalled now",
             ],
@@ -125,7 +131,7 @@ fn each_section_renders_headless() {
         (
             Section::Notifications,
             &[
-                "Quiet mode (do not disturb)",
+                "Quiet mode",
                 "macOS notifications",
                 "Pop-ups in the Stronghold window",
                 "Play sounds from",
@@ -138,10 +144,10 @@ fn each_section_renders_headless() {
         (
             Section::Voice,
             &[
-                "Talk to the King",
+                "TALK TO THE KING",
                 "⌘⇧E",
                 "Speak all of the King's replies",
-                "▶ Test voice",
+                "Test voice",
                 "Speech recognition (Parakeet)",
             ],
         ),
@@ -153,9 +159,11 @@ fn each_section_renders_headless() {
             Section::General,
             &[
                 general::FOCUS_NEW_LABEL,
+                "Suggest replies to dwarves",
+                "Qwen3-4B-Instruct-2507-Q4_K_M",
                 "/data/stronghold",
                 "/data/stronghold/control.sock",
-                "● listening",
+                "Listening",
                 "0.1.0 (abc1234)",
                 "/pb",
                 "1b0b685 (clean) · hash 3f9a1c2",
@@ -198,22 +206,16 @@ fn king_section_shows_the_env_override() {
 }
 
 #[test]
-fn old_whip_entry_points_open_the_whip_section() {
+fn whip_and_settings_entry_points_pick_their_section() {
     let mut pane = SettingsPane::load(None);
     assert!(!pane.open);
     pane.open_window();
     assert!(pane.open);
     assert_eq!(pane.section, Section::Whip);
 
-    // The top bar's "Whip…" button.
-    let mut pane = SettingsPane::load(None);
-    click_label("Whip…", |ui| pane.button(ui));
-    assert!(pane.open);
-    assert_eq!(pane.section, Section::Whip);
-
     // The gear opens the last section shown (King at first).
     let mut pane = SettingsPane::load(None);
-    click_label("⚙", |ui| pane.gear_button(ui));
+    pane.open_settings();
     assert!(pane.open);
     assert_eq!(pane.section, Section::King);
     pane.open = false;
@@ -530,12 +532,12 @@ fn missing_models_offer_downloads_without_starting_them() {
     assert_eq!(out.voice, None);
 
     // Test voice needs the model.
-    let out = click_label("▶ Test voice", |ui| pane.show(ui.ctx(), &c));
+    let out = click_label("Test voice", |ui| pane.show(ui.ctx(), &c));
     assert_eq!(out.test_voice, None, "disabled without the voice model");
     c.voice.voice_model = ModelStatus::Installed("Loaded".into());
     c.voice.speech_model = ModelStatus::Missing;
     pane.voice_draft.speed_percent = 130;
-    let out = click_label("▶ Test voice", |ui| pane.show(ui.ctx(), &c));
+    let out = click_label("Test voice", |ui| pane.show(ui.ctx(), &c));
     assert_eq!(out.test_voice.unwrap().speed_percent, 130);
     let speech_label = voice::speech_download_label();
     let out = click_label(&speech_label, |ui| pane.show(ui.ctx(), &c));
@@ -588,7 +590,7 @@ fn notification_test_buttons_report_the_draft() {
     let mut pane = SettingsPane::load(None);
     pane.open_section(Section::Notifications);
     pane.notify_draft.volume_percent = 40;
-    let out = click_label("Test urgent", |ui| {
+    let out = crate::ui::test_util::click_label_in_view("Test urgent", |ui| {
         pane.show(ui.ctx(), &cx(&status, &info, KingStatus::default()))
     });
     let (severity, settings) = out.test_notification.expect("test notification");
@@ -596,7 +598,7 @@ fn notification_test_buttons_report_the_draft() {
     assert_eq!(settings.volume_percent, 40, "the unsaved draft");
     assert_eq!(pane.notifications().volume_percent, 70, "nothing saved");
 
-    let out = click_label("▶ Test", |ui| {
+    let out = click_label("Test", |ui| {
         pane.show(ui.ctx(), &cx(&status, &info, KingStatus::default()))
     });
     assert_eq!(
@@ -832,6 +834,17 @@ fn lorekeeper_run_now_uses_saved_preferences_with_schedule_off_and_shows_status(
         drawn(&mut pane, &context, &[&labels[0], &labels[1]]),
         labels
     );
+    assert_eq!(
+        drawn(&mut pane, &context, &["Stop drain"]),
+        Vec::<String>::new(),
+        "no drain"
+    );
+    let progress = "Drain running (dry run): 2 of at most 20 sessions, 80 entries handed out.";
+    pane.lorekeeper_drain = Some(progress.into());
+    pane.lorekeeper_draining = true;
+    assert_eq!(drawn(&mut pane, &context, &[progress]), [progress]);
+    click_label("Stop drain", |ui| pane.show(ui.ctx(), &context));
+    assert!(std::mem::take(&mut pane.stop_lorekeeper_drain));
     pane.lorekeeper_busy = true;
     click_label("Run now", |ui| pane.show(ui.ctx(), &context));
     assert!(!pane.run_lorekeeper);
@@ -842,5 +855,210 @@ fn lorekeeper_run_now_uses_saved_preferences_with_schedule_off_and_shows_status(
             &["Lorekeeper is already tending the Ledger."]
         ),
         ["Lorekeeper is already tending the Ledger."]
+    );
+}
+
+#[test]
+fn interface_colours_default_to_forge_save_and_apply_live() {
+    use crate::ui::tokens::Direction;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("settings.json");
+    std::fs::write(&path, r#"{"whip":{"dry_run":false}}"#).unwrap();
+    let mut pane = SettingsPane::load(Some(path.clone()));
+    assert_eq!(
+        pane.interface_palette(),
+        Direction::Forge,
+        "a file without the key loads Forge"
+    );
+
+    pane.open_section(Section::General);
+    let status = WhipStatus::default();
+    let info = general();
+    for direction in Direction::ALL.into_iter().skip(1).chain([Direction::Forge]) {
+        let current = pane.interface_palette().name();
+        crate::ui::test_util::click_labels(&[current, direction.name()], |ui| {
+            pane.show(ui.ctx(), &cx(&status, &info, KingStatus::default()))
+        });
+        assert_eq!(pane.interface_palette(), direction);
+        let reloaded = SettingsPane::load(Some(path.clone()));
+        assert_eq!(reloaded.interface_palette(), direction);
+        assert!(!reloaded.whip().dry_run, "other sections kept");
+        let ctx = egui::Context::default();
+        crate::ui::theme::install(&ctx);
+        crate::ui::theme::set_direction(&ctx, reloaded.interface_palette());
+        for os in [egui::Theme::Light, egui::Theme::Dark] {
+            ctx.set_theme(os);
+            let t = crate::ui::tokens::of_ctx(&ctx);
+            assert_eq!(t.direction, direction);
+            assert_eq!(ctx.style_of(os).visuals.panel_fill, t.p.panel);
+            assert_eq!(ctx.style_of(os).visuals.dark_mode, t.dark);
+        }
+    }
+}
+
+#[test]
+fn nav_rows_select_their_section() {
+    let status = WhipStatus::default();
+    let info = general();
+    let mut pane = SettingsPane::load(None);
+    pane.open_section(Section::King);
+    click_label("Notifications", |ui| {
+        pane.show(ui.ctx(), &cx(&status, &info, KingStatus::default()))
+    });
+    assert_eq!(pane.section, Section::Notifications);
+}
+
+#[test]
+fn footer_saves_reverts_and_stays_off_while_clean() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("settings.json");
+    let mut pane = SettingsPane::load(Some(path.clone()));
+    pane.open_section(Section::Whip);
+    let status = WhipStatus::default();
+    let info = general();
+    let c = cx(&status, &info, KingStatus::default());
+    let out = click_label("Save", |ui| pane.show(ui.ctx(), &c));
+    assert_eq!(out.whip, None, "nothing to save");
+    assert!(!path.exists());
+
+    pane.whip_draft.threshold_ms = 120 * SEC;
+    click_label("Revert", |ui| pane.show(ui.ctx(), &c));
+    assert_eq!(pane.whip_draft, *pane.whip());
+
+    pane.whip_draft.threshold_ms = 120 * SEC;
+    let out = click_label("Save", |ui| pane.show(ui.ctx(), &c));
+    assert_eq!(out.whip.unwrap().threshold_ms, 120 * SEC);
+    assert_eq!(
+        Settings::load_from(&path).settings.whip.threshold_ms,
+        120 * SEC
+    );
+}
+
+#[test]
+fn command_s_saves_the_section() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("settings.json");
+    let mut pane = SettingsPane::load(Some(path.clone()));
+    pane.open_section(Section::Notifications);
+    pane.notify_draft.volume_percent = 35;
+    let status = WhipStatus::default();
+    let info = general();
+    let c = cx(&status, &info, KingStatus::default());
+    let ctx = egui::Context::default();
+    let mut saved = None;
+    for i in 0..4 {
+        let events = if i == 3 {
+            vec![egui::Event::Key {
+                key: egui::Key::S,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::COMMAND,
+            }]
+        } else {
+            vec![]
+        };
+        let input = egui::RawInput {
+            events,
+            ..Default::default()
+        };
+        let mut output = ctx.run_ui(input, |ui| {
+            let out = pane.show(ui.ctx(), &c);
+            saved = saved.take().or(out.notifications);
+        });
+        output.textures_delta.clear();
+    }
+    assert_eq!(saved.unwrap().volume_percent, 35);
+    assert_eq!(
+        Settings::load_from(&path)
+            .settings
+            .notifications
+            .volume_percent,
+        35
+    );
+}
+
+/// One Save covers the King and the dwarves; a refused King keeps its error on screen.
+#[test]
+fn king_save_stops_at_a_refused_king() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("settings.json");
+    let mut pane = SettingsPane::load(Some(path.clone()));
+    pane.open_section(Section::King);
+    pane.king_draft.pick_custom("claude opus");
+    pane.dwarves_draft.pick(Some("sonnet"));
+    let status = WhipStatus::default();
+    let info = general();
+    let c = cx(&status, &info, KingStatus::default());
+    let out = click_label("Save and restart the King", |ui| pane.show(ui.ctx(), &c));
+    assert_eq!((out.king, out.dwarves), (None, None));
+    assert!(pane.message.as_ref().unwrap().0, "the error stays");
+    assert!(!path.exists());
+
+    pane.king_draft.pick(Some("opus"));
+    let out = click_label("Save and restart the King", |ui| pane.show(ui.ctx(), &c));
+    assert_eq!(out.king.unwrap().model.as_deref(), Some("opus"));
+    assert_eq!(out.dwarves.unwrap().model.as_deref(), Some("sonnet"));
+}
+
+/// A field in a row keeps focus while typing.
+#[test]
+fn keyboard_fields_take_typing() {
+    let mut pane = SettingsPane::load(None);
+    pane.open_section(Section::Keyboard);
+    let status = WhipStatus::default();
+    let info = general();
+    let c = cx(&status, &info, KingStatus::default());
+    let ctx = egui::Context::default();
+    let first = &crate::ui::keys::bindings::DEFINITIONS[0];
+    let text = pane.keyboard_draft.text(first).to_owned();
+    let mut at = None;
+    let run = |events: Vec<egui::Event>, pane: &mut SettingsPane| {
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1200.0, 900.0),
+            )),
+            events,
+            ..Default::default()
+        };
+        let mut output = ctx.run_ui(input, |ui| {
+            pane.show(ui.ctx(), &c);
+        });
+        output.textures_delta.clear();
+        output
+    };
+    for _ in 0..3 {
+        at = text_center(&run(vec![], &mut pane), &text).or(at);
+    }
+    let at = at.expect("the first binding is drawn");
+    let press = |pressed| egui::Event::PointerButton {
+        pos: at,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    };
+    run(vec![egui::Event::PointerMoved(at), press(true)], &mut pane);
+    run(vec![press(false)], &mut pane);
+    run(vec![egui::Event::Text("x".into())], &mut pane);
+    run(vec![], &mut pane);
+    assert_ne!(
+        pane.keyboard_draft.text(first),
+        text,
+        "the typed text landed"
+    );
+}
+
+#[test]
+fn nav_search_filters_sections_by_name() {
+    let status = WhipStatus::default();
+    let info = general();
+    let mut pane = SettingsPane::load(None);
+    pane.open_section(Section::Whip);
+    pane.nav_query = "VOI".into();
+    let c = cx(&status, &info, KingStatus::default());
+    assert_eq!(
+        drawn(&mut pane, &c, &["Voice", "Keyboard", "CLAN"]),
+        ["Voice"]
     );
 }
