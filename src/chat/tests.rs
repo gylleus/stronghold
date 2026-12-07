@@ -573,10 +573,12 @@ fn new_chat_stops_a_running_turn_and_accepts_a_fresh_message() {
     let first = session::SessionStore::open(&fake.root.join("chat")).record;
 
     chat.new_chat();
+    assert_eq!(chat.state, SessionState::Starting);
     assert!(
         !chat.can_send(),
-        "New chat must wait for the fresh process to become ready"
+        "wait until the supervisor resets the old session"
     );
+    assert!(!chat.send("too early"));
     assert!(chat.transcript.items.is_empty());
     assert!(!chat.transcript.running);
     wait_until(&mut chat, "fresh session", |c| {

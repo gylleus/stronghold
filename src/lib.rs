@@ -81,3 +81,5 @@ pub mod shells;
 pub mod recovery;
 
 pub mod file_paths;
+
+pub mod tool_usage;
