@@ -30,6 +30,7 @@ predates recording or includes trimmed history.
 Caller identity comes from the MCP process's Orca terminal handle, falling back
 to pane/task identity, then an explicit unattributed bucket. The UI resolves
 terminal handles against the current clan; departed callers retain their IDs.
+Subagents sharing one terminal are attributed to that terminal together.
 The no-call roster combines current dwarves with callers in retained history;
 it cannot enumerate departed dwarves that never made a recorded call. Repository
 metadata is the Git common checkout path (shared by linked worktrees), falling
@@ -86,5 +87,11 @@ catalog entries, concurrent writers, rotation, retention, privacy, MCP dispatch
 Ledger modal with synthetic metadata through `examples/support/headless.rs`.
 It uses an offscreen wgpu device with no window or browser. Outputs: `desktop.png`,
 `narrow.png`, `empty.png`. No live tool data is used in the screenshots.
+
+A scratch-directory smoke test against the compiled `stronghold mcp` binary ran
+four concurrent processes with ten queries each: all 40 calls were retained,
+including 20 invalid-window errors, with four caller identities and the canonical
+main-checkout repository path. The JSONL contained only the five metadata fields,
+excluded a sentinel argument, and had 0600 permissions.
 
 Implemented for myr-kuwd, 2026-12-07 — Ragna Tallyhorn, Karl's AI agent.
