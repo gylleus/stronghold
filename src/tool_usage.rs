@@ -272,7 +272,7 @@ pub fn read(root: &Path, now: i64) -> io::Result<Journal> {
 pub fn definition() -> Value {
     json!({"name":"tool_usage","description":"Read metadata-only Stronghold MCP counts for 1, 7 or 30 days. Includes unused registered tools, recorded caller IDs, repositories, errors and coverage limits. Ledger/CLI/skill calls are not tracked. This query is counted after it returns.",
         "inputSchema":{"type":"object","properties":{"days":{"type":"integer","enum":[1,7,30],"default":7}},"additionalProperties":false},
-        "annotations":{"readOnlyHint":true,"destructiveHint":false,"openWorldHint":false}})
+        "annotations":{"readOnlyHint":true,"destructiveHint":false,"idempotentHint":true,"openWorldHint":false}})
 }
 
 pub fn query(root: &Path, args: &Value, now: i64) -> crate::mcp::tools::ToolOutput {
