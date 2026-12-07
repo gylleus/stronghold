@@ -84,6 +84,8 @@ pub struct Maintenance<'a> {
 #[derive(Default)]
 pub struct LedgerModal {
     pub open_requested: bool,
+    pub usage: crate::ui::tool_usage::Panel,
+    usage_selected: bool,
     open: bool,
     focus_query: bool,
     previous_focus: Option<egui::Id>,
@@ -151,10 +153,20 @@ impl LedgerModal {
                     if ui.button("Close  Esc").clicked() {
                         ui.close();
                     }
-                    ui.weak("↑↓ move · Enter open");
+                    if !self.usage_selected && ui.available_width() > 200.0 {
+                        ui.weak("↑↓ move · Enter open");
+                    }
                 });
             });
-            self.show(ui, shelf, now_ms, &maintenance);
+            ui.horizontal(|ui| {
+                ui.selectable_value(&mut self.usage_selected, false, "Entries");
+                ui.selectable_value(&mut self.usage_selected, true, "Tool usage");
+            });
+            if self.usage_selected {
+                self.usage.show(ui, now_ms);
+            } else {
+                self.show(ui, shelf, now_ms, &maintenance);
+            }
         });
         if modal.should_close() {
             self.open = false;

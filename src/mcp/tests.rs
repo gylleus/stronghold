@@ -4048,3 +4048,77 @@ fn bare_shells_are_visible_without_synthesizing_agent_rows() {
         }
     }
 }
+
+#[test]
+fn tool_usage_records_dispatch_outcomes_without_payloads() {
+    let root = tempfile::tempdir().unwrap();
+    let mut server = McpServer::new(FakeControl::default())
+        .with_usage_dir(root.path())
+        .with_review_env(review::ReviewEnv {
+            origin: agent_origin(),
+            ..Default::default()
+        });
+    rpc(&mut server, "tools/list", json!({}));
+    call(&mut server, "tool_usage", json!({"days":1}));
+    call(
+        &mut server,
+        "tool_usage",
+        json!({"days":2,"secret":"never store me"}),
+    );
+    rpc(
+        &mut server,
+        "tools/call",
+        json!({"name":"clan_status","arguments":[]}),
+    );
+    rpc(
+        &mut server,
+        "tools/call",
+        json!({"name":"secret unknown name","arguments":{"result":"private"}}),
+    );
+    rpc(&mut server, "tools/call", json!({}));
+    let journal = crate::tool_usage::read(root.path(), crate::control::server::now_ms()).unwrap();
+    assert_eq!(journal.events.len(), 5);
+    assert_eq!(journal.events.iter().filter(|e| e.ok).count(), 1);
+    assert!(
+        journal
+            .events
+            .iter()
+            .all(|e| e.dwarf == crate::tool_usage::dwarf(&agent_origin()))
+    );
+    let stored = serde_json::to_string(&journal.events).unwrap();
+    assert!(!stored.contains("secret"));
+    assert!(!stored.contains("private"));
+    assert!(!stored.contains("never store me"));
+    let result = call(&mut server, "tool_usage", json!({"days":1}));
+    let tools = result["structuredContent"]["tools"].as_array().unwrap();
+    let usage = tools.iter().find(|t| t["name"] == "tool_usage").unwrap();
+    assert_eq!(
+        usage["counts"]["calls"], 2,
+        "query counts itself only after the snapshot"
+    );
+    assert_eq!(usage["counts"]["errors"], 1);
+}
+
+#[test]
+fn tool_usage_storage_failure_does_not_change_dispatch_result() {
+    let file = tempfile::NamedTempFile::new().unwrap();
+    let mut server = McpServer::new(FakeControl::default()).with_usage_dir(file.path());
+    let result = rpc(
+        &mut server,
+        "tools/call",
+        json!({"name":"clan_status","arguments":[]}),
+    );
+    assert_eq!(result["error"]["code"], INVALID_PARAMS);
+}
+
+#[test]
+fn tool_usage_captures_restricted_fact_finder_calls() {
+    let root = tempfile::tempdir().unwrap();
+    let mut server = McpServer::new(FakeControl::default())
+        .with_usage_dir(root.path())
+        .with_fact_run("missing-run");
+    call(&mut server, "clan_status", json!({}));
+    let journal = crate::tool_usage::read(root.path(), crate::control::server::now_ms()).unwrap();
+    assert_eq!(journal.events.len(), 1);
+    assert!(!journal.events[0].ok);
+}

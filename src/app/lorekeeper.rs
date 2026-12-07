@@ -207,6 +207,11 @@ impl StrongholdApp {
             .reports
             .error
             .as_deref());
+        if self.ledger_panel.is_open()
+            && let Some(snapshot) = &self.snapshot
+        {
+            self.ledger_panel.usage.set_clan(snapshot);
+        }
         self.ledger_panel.show_modal(
             ctx,
             self.ledger.poll(),

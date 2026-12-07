@@ -119,6 +119,7 @@ pub fn tool_definitions() -> Vec<Value> {
     all.extend(super::quick_commands::definitions());
     all.extend(super::automations::definitions());
     all.push(super::standup::definition());
+    all.push(crate::tool_usage::definition());
     all
 }
 
@@ -140,6 +141,8 @@ pub struct McpServer<C: Control> {
     last_spawn: Option<(Value, Value)>,
     /// The fact-finder job this process serves; it then offers only the helper's reads.
     fact_run: Option<String>,
+    usage_dir: Option<PathBuf>,
+    usage_repo: String,
 }
 
 impl<C: Control> McpServer<C> {
@@ -153,7 +156,19 @@ impl<C: Control> McpServer<C> {
             interrupted: crate::spawn::interrupted::default_path(),
             last_spawn: None,
             fact_run: std::env::var(crate::envoy::facts::RUN_ENV).ok(),
+            usage_dir: (!cfg!(test)).then(crate::tool_usage::default_dir),
+            usage_repo: if cfg!(test) {
+                String::new()
+            } else {
+                crate::tool_usage::repo()
+            },
         }
+    }
+
+    /// Override the journal for isolated integration tests.
+    pub fn with_usage_dir(mut self, dir: impl Into<PathBuf>) -> Self {
+        self.usage_dir = Some(dir.into());
+        self
     }
 
     /// Serves fact-finder job `run` only.
@@ -291,7 +306,23 @@ impl<C: Control> McpServer<C> {
             return None;
         };
         // Instructions, tool texts, results and the playbook say `{user}` for the user's name.
-        let mut reply = match self.request(method, &params) {
+        let at_ms = now_ms();
+        let result = self.request(method, &params);
+        if method == "tools/call"
+            && let Some(root) = &self.usage_dir
+        {
+            let event = crate::tool_usage::Event {
+                tool: crate::tool_usage::tool_name(params["name"].as_str()),
+                dwarf: crate::tool_usage::dwarf(&self.review.origin),
+                repo: self.usage_repo.clone(),
+                at_ms,
+                ok: result.as_ref().is_ok_and(|value| value["isError"] != true),
+            };
+            if let Err(error) = crate::tool_usage::append(root, &event) {
+                log::warn!("Tool usage recording failed: {error}");
+            }
+        }
+        let mut reply = match result {
             Ok(result) => json!({"jsonrpc": "2.0", "id": id, "result": result}),
             Err((code, message)) => error(id, code, &message),
         };
@@ -429,6 +460,13 @@ impl<C: Control> McpServer<C> {
         let args = params.get("arguments").cloned().unwrap_or(Value::Null);
         if !(args.is_null() || args.is_object()) {
             return Err((INVALID_PARAMS, "arguments must be an object".into()));
+        }
+        if name == "tool_usage" {
+            let output = match &self.usage_dir {
+                Some(root) => crate::tool_usage::query(root, &args, now_ms()),
+                None => tools::ToolOutput::error("Tool usage storage unavailable".into()),
+            };
+            return Ok(self.tool_result(output));
         }
         let log = self.fetch_log.clone();
         let output = playbook::call_tool(|| self.playbook(), name, &args, log.as_deref())
