@@ -46,6 +46,8 @@ prompt), stalled (the whip escalated it), done, failed. {user} can park an agent
 for later (park_agents): it sleeps in the resting area, out of the live clan, the whip and the \
 counts, its session and worktree kept; send_to_agent or park_agents wake=true wakes it.
 
+Before blocking on a human question, check karl_status (also included in clan_status and report_to_karl/notify receipts). Presence is context, never authorization.
+
 Start with clan_status. Agent ids (term:…, dispatch:…, sub:…) come from list_agents or \
 clan_status; a terminal handle or an exact label also works. send_to_agent, press_key, \
 close_agents, park_agents, bury, broadcast_to_coordinators, resolve_gate, set_whip, spawn_session, run_lorekeeper and run_quick_command act on real agents, so confirm \
@@ -112,6 +114,7 @@ pub fn tool_definitions() -> Vec<Value> {
     all.extend(notify::definitions());
     all.extend(crate::mcp::king_inbox::definitions());
     all.push(crate::status_summary::mcp::definition());
+    all.push(super::presence::definition());
     all.extend(lifecycle::definitions());
     all.extend(envoy::definitions());
     all.extend(worktrees::definitions());
@@ -127,6 +130,7 @@ pub fn tool_definitions() -> Vec<Value> {
 
 /// The MCP session state over one [`Control`].
 pub struct McpServer<C: Control> {
+    presence_path: Option<PathBuf>,
     control: C,
     /// Negotiated in `initialize`.
     protocol: Option<String>,
@@ -149,6 +153,7 @@ impl<C: Control> McpServer<C> {
     pub fn new(control: C) -> Self {
         Self {
             control,
+            presence_path: (!cfg!(test)).then(crate::presence::default_path),
             protocol: None,
             playbook_dir: None,
             fetch_log: crate::playbook::fetches::default_path(),
@@ -157,6 +162,11 @@ impl<C: Control> McpServer<C> {
             last_spawn: None,
             fact_run: std::env::var(crate::envoy::facts::RUN_ENV).ok(),
         }
+    }
+
+    pub fn with_presence_path(mut self, path: impl Into<PathBuf>) -> Self {
+        self.presence_path = Some(path.into());
+        self
     }
 
     /// Serves fact-finder job `run` only.
@@ -434,7 +444,9 @@ impl<C: Control> McpServer<C> {
             return Err((INVALID_PARAMS, "arguments must be an object".into()));
         }
         let log = self.fetch_log.clone();
-        let output = playbook::call_tool(|| self.playbook(), name, &args, log.as_deref())
+        let output = (name == "karl_status")
+            .then(|| super::presence::read(self.presence_path.as_deref()))
+            .or_else(|| playbook::call_tool(|| self.playbook(), name, &args, log.as_deref()))
             .or_else(|| {
                 let dir = self.playbook_dir.clone();
                 playbook::call_template_tool(
@@ -504,6 +516,12 @@ impl<C: Control> McpServer<C> {
                 }
             }
             _ => {}
+        }
+        if matches!(
+            name,
+            "clan_status" | "report_to_karl" | "tell_king" | "notify"
+        ) {
+            super::presence::append(self.presence_path.as_deref(), &mut output);
         }
         Ok(self.tool_result(output))
     }

@@ -5,7 +5,7 @@ use serde_json::{Value, json};
 
 pub fn definitions() -> Vec<Value> {
     vec![
-        json!({"name":"report_to_karl", "description":RULES,
+        json!({"name":"report_to_karl", "description":format!("{} {}", RULES, crate::presence::RULES),
             "inputSchema":{"type":"object", "properties":{
                 "summary":{"type":"string", "minLength":1, "maxLength":500},
                 "kind":{"type":"string", "enum":["done","question","blocked","todo"]},

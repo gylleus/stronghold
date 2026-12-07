@@ -475,6 +475,7 @@ fn tools_list_has_every_tool_with_schemas_and_annotations() {
         "tell_king",
         "king_inbox",
         "set_status",
+        "karl_status",
         "ask_user",
         "finish_session",
         "propose_task",
@@ -522,6 +523,7 @@ fn tools_list_has_every_tool_with_schemas_and_annotations() {
     ];
     assert_eq!(names, expected);
     let reads = [
+        "karl_status",
         "clan_status",
         "attention_queue",
         "list_agents",
@@ -2068,7 +2070,7 @@ fn notify_sends_the_notice_with_the_callers_identity() {
     );
     assert!(!is_error(&r), "{}", text(&r));
     assert_eq!(
-        text(&r),
+        text(&r).lines().next().unwrap(),
         "Sent to Karl (macOS pop-up, Stronghold pop-up, sound). Shown under api-255 \
          (`term:term_442fcb9f`)."
     );
@@ -2085,6 +2087,7 @@ fn notify_sends_the_notice_with_the_callers_identity() {
             })
         )]
     );
+    assert_eq!(r["structuredContent"]["karl_status"]["state"], "unknown");
     assert_eq!(r["structuredContent"]["id"], 4);
     assert!(r["structuredContent"].get("agent").is_none());
     assert_eq!(r["structuredContent"]["delivery"]["native"], true);
@@ -2252,9 +2255,10 @@ fn notify_reaches_the_dispatcher_over_the_socket() {
 
     let r = notify(&mut mcp, "Need a decision", "warn");
     assert_eq!(
-        text(&r),
+        text(&r).lines().next().unwrap(),
         "Sent to Karl (macOS pop-up, Stronghold pop-up, sound)."
     );
+    assert_eq!(r["structuredContent"]["karl_status"]["state"], "unknown");
     let r = notify(&mut mcp, "Need a decision", "warn");
     assert!(text(&r).contains("collapsed into it (×2)"), "{}", text(&r));
     for i in 1..AGENT_MAX {
@@ -4292,4 +4296,134 @@ fn propose_task_binds_origin_and_cannot_approve_through_mcp() {
         );
         assert_eq!(error_code(&response), INVALID_PARAMS);
     }
+}
+
+#[test]
+fn karl_presence_is_read_only_fresh_and_available_without_the_app() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join(crate::presence::FILE);
+    let mut server = McpServer::new(FakeControl::default()).with_presence_path(&path);
+    rpc(
+        &mut server,
+        "initialize",
+        json!({"protocolVersion":"2025-06-18"}),
+    );
+    let catalog = rpc(&mut server, "tools/list", json!({}));
+    let tool = catalog["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["name"] == "karl_status")
+        .unwrap();
+    assert_eq!(tool["annotations"]["readOnlyHint"], true);
+    assert_eq!(
+        call(&mut server, "karl_status", json!({}))["structuredContent"]["state"],
+        "unknown"
+    );
+    for state in [
+        crate::presence::State::Away,
+        crate::presence::State::AtDesk,
+        crate::presence::State::Focus,
+    ] {
+        let presence = crate::presence::Presence::default()
+            .change(
+                state,
+                "Back after lunch",
+                Some("2026-12-07T13:00:00Z".into()),
+                "2026-12-07T10:00:00Z",
+            )
+            .unwrap();
+        crate::presence::save(&path, &presence).unwrap();
+        let result = call(&mut server, "karl_status", json!({}));
+        assert!(!is_error(&result));
+        assert_eq!(result["structuredContent"], json!(presence));
+        assert!(text(&result).contains("never grants approval"));
+    }
+    assert!(
+        server.control().calls.is_empty(),
+        "presence does not depend on a live app"
+    );
+    std::fs::write(&path, "broken").unwrap();
+    let result = call(&mut server, "karl_status", json!({}));
+    assert!(is_error(&result));
+    assert_eq!(result["structuredContent"]["state"], "unknown");
+    assert!(result["structuredContent"]["read_error"].is_string());
+}
+
+#[test]
+fn karl_presence_reaches_clan_and_offline_report_and_notify_receipts() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join(crate::presence::FILE);
+    let away = crate::presence::Presence::default()
+        .change(
+            crate::presence::State::Away,
+            "Lunch",
+            None,
+            "2026-12-07T10:00:00Z",
+        )
+        .unwrap();
+    crate::presence::save(&path, &away).unwrap();
+    let mut clan = McpServer::new(app()).with_presence_path(&path);
+    rpc(
+        &mut clan,
+        "initialize",
+        json!({"protocolVersion":"2025-06-18"}),
+    );
+    assert_eq!(
+        call(&mut clan, "clan_status", json!({}))["structuredContent"]["karl_status"],
+        json!(away)
+    );
+    let mut offline =
+        McpServer::new(FakeControl::default().reply("notify", Err(CallError::NotRunning)))
+            .with_presence_path(&path)
+            .with_review_env(review::ReviewEnv {
+                origin: agent_origin(),
+                agent_reports: Some(dir.path().join(crate::agent_reports::FILE)),
+                notify_pending: Some(dir.path().join("notifications.jsonl")),
+                ..Default::default()
+            });
+    rpc(
+        &mut offline,
+        "initialize",
+        json!({"protocolVersion":"2025-06-18"}),
+    );
+    for (name, args) in [
+        (
+            "report_to_karl",
+            json!({"kind":"question", "summary":"Decision needed — Brynja Deskbell, Karl's AI agent"}),
+        ),
+        (
+            "notify",
+            json!({"title":"Urgent decision — Brynja Deskbell, Karl's AI agent", "severity":"urgent"}),
+        ),
+    ] {
+        let receipt = call(&mut offline, name, args);
+        assert!(!is_error(&receipt), "{receipt}");
+        assert_eq!(receipt["structuredContent"]["karl_status"], json!(away));
+        assert!(text(&receipt).contains("Lunch"));
+    }
+    std::fs::write(&path, "broken").unwrap();
+    let receipt = call(
+        &mut offline,
+        "report_to_karl",
+        json!({"kind":"done", "summary":"Done — Brynja Deskbell, Karl's AI agent"}),
+    );
+    assert!(
+        !is_error(&receipt),
+        "presence failure must not invalidate report delivery"
+    );
+    assert_eq!(
+        receipt["structuredContent"]["karl_status"]["state"],
+        "unknown"
+    );
+    assert!(receipt["structuredContent"]["karl_status"]["read_error"].is_string());
+    // Older clients still get the presence and policy in their text result.
+    rpc(
+        &mut clan,
+        "initialize",
+        json!({"protocolVersion":"2024-11-05"}),
+    );
+    let legacy = call(&mut clan, "karl_status", json!({}));
+    assert!(legacy.get("structuredContent").is_none());
+    assert!(text(&legacy).contains("unknown"));
 }

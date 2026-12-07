@@ -1136,3 +1136,21 @@ The synthetic native UI interaction check renders without a window or browser:
 `cargo run --example mcp_manage -- --shot artifacts/mcp-manage/desktop.png`
 (and `--narrow` for 440 points). It submits Add, confirms Remove, and asserts the
 password value is absent from painted text. Captures live in `artifacts/mcp-manage/`.
+
+
+### Karl's presence
+
+`karl_status {}` reads the manual presence saved by the app: `state`
+(`unknown`, `at_desk`, `away`, `focus`), nullable `note`, `since` and `back_at`.
+Times are RFC 3339 instants. It works offline and reads the file on every call;
+there is no MCP setter. `clan_status`, `report_to_karl` and `notify` include the
+same object as `karl_status`, in structured results and text. A read failure
+returns unknown with `read_error`; notification/report delivery semantics stay
+unchanged.
+
+Karl uses the presence strip below the top bar: one click selects a state;
+Details adds a note and an optional local date/time. Changing state clears the
+old note and estimate. Choices are saved immediately in `karl-presence.json`
+under Stronghold's data directory. No idle, screen-lock or automatic return
+detection is used. Focus gives agents the away guidance without changing
+notification quiet mode. See the playbook's presence rules before waiting.

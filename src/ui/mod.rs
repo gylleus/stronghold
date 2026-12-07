@@ -37,6 +37,7 @@ pub mod needs_panel;
 pub mod needs_pill;
 pub mod notifications;
 pub mod playbook;
+pub mod presence;
 pub mod quota;
 pub mod recovery;
 pub mod review;
