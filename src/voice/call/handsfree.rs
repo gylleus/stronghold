@@ -27,6 +27,7 @@ use super::phrases::normalize;
 use crate::voice::audio_in::TARGET_RATE;
 use crate::voice::dictation::Recognize;
 use crate::voice::listen::{Heard, MIN_SPEECH, PARTIAL_WINDOW, SEGMENT_SILENCE};
+use crate::voice::stt::SttError;
 
 /// Quiet after the detector closed the last stretch of speech before the utterance is final.
 pub const END_PAUSE: Duration = Duration::from_millis(600);
@@ -64,6 +65,8 @@ pub enum Act {
     Say(String),
     /// Heard and dropped (an acknowledgement or a stray sound), for the pill and the log.
     Ignored(String),
+    /// The speech model is not on disk, so nothing can be heard: offer its download.
+    NoModel,
 }
 
 /// What a transcript is.
@@ -549,6 +552,12 @@ impl<R: Recognize> HandsFree<R> {
             let current = generation == self.generation;
             let text = match result {
                 Ok(t) => t.text,
+                Err(SttError::ModelMissing) => {
+                    if !acts.contains(&Act::NoModel) {
+                        acts.push(Act::NoModel);
+                    }
+                    String::new()
+                }
                 Err(e) => {
                     log::warn!("hands-free: transcription failed: {e}");
                     String::new()
@@ -661,19 +670,22 @@ mod tests {
     use std::rc::Rc;
 
     use super::*;
-    use crate::voice::stt::{SttError, Transcript};
+    use crate::voice::stt::Transcript;
 
-    /// Answers each submission with the next text the test releases.
+    /// Answers each submission with the next text the test releases (`None`: no model).
     #[derive(Clone, Default)]
     struct Stt {
         /// Seconds of audio in each submission.
         submitted: Rc<RefCell<Vec<f32>>>,
-        ready: Rc<RefCell<VecDeque<String>>>,
+        ready: Rc<RefCell<VecDeque<Option<String>>>>,
     }
 
     impl Stt {
         fn answer(&self, text: &str) {
-            self.ready.borrow_mut().push_back(text.into());
+            self.ready.borrow_mut().push_back(Some(text.into()));
+        }
+        fn model_missing(&self) {
+            self.ready.borrow_mut().push_back(None);
         }
         fn submitted(&self) -> usize {
             self.submitted.borrow().len()
@@ -694,7 +706,9 @@ mod tests {
                 .push(samples.len() as f32 / 16_000.0);
         }
         fn poll(&mut self) -> Option<Result<Transcript, SttError>> {
-            let text = self.ready.borrow_mut().pop_front()?;
+            let Some(text) = self.ready.borrow_mut().pop_front()? else {
+                return Some(Err(SttError::ModelMissing));
+            };
             Some(Ok(Transcript {
                 text,
                 audio: Duration::from_secs(1),
@@ -744,6 +758,22 @@ mod tests {
 
     fn echo(text: &str) -> Vec<String> {
         words(text)
+    }
+
+    /// Without the speech model nothing can be heard: say so once, so the app offers it.
+    #[test]
+    fn a_missing_speech_model_is_reported_once() {
+        let (mut h, stt) = machine();
+        let t = Instant::now();
+        h.heard(Heard::Start, &READY, t);
+        h.heard(Heard::Segment(vec![0.1; 16_000]), &READY, t);
+        h.heard(Heard::Segment(vec![0.1; 16_000]), &READY, t);
+        h.heard(Heard::End, &READY, t);
+        assert_eq!(stt.submitted(), 2);
+        stt.model_missing();
+        stt.model_missing();
+        assert_eq!(h.tick(&READY, t + ms(3000)), vec![Act::NoModel]);
+        assert_eq!(h.tick(&READY, t + ms(4000)), vec![], "nothing is sent");
     }
 
     #[test]

@@ -45,6 +45,8 @@ pub struct VoiceStatus<'a> {
     /// Kokoro voices by id.
     pub voices: &'a [Voice],
     pub speech_model: ModelStatus,
+    /// Why the speech model is missing, when Stronghold knows.
+    pub speech_note: Option<&'a str>,
     pub voice_model: ModelStatus,
     /// Why the talk hotkey could not be registered.
     pub hotkey_error: Option<&'a str>,
@@ -152,6 +154,9 @@ pub fn voice_section(
             }
         });
     });
+    if let Some(note) = status.speech_note {
+        form::callout(ui, Tone::Warning, note);
+    }
     for (model, state) in [
         ("Speech recognition", &status.speech_model),
         ("King's voice", &status.voice_model),

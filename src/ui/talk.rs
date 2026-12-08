@@ -11,6 +11,7 @@ use eframe::egui::{self, Color32, RichText};
 use super::dictation::level_meter;
 use super::settings::voice::{speech_download_label, voice_download_label};
 use crate::voice::call::CallPhase;
+use crate::voice::models::ORCA_SWITCHED_NOTE;
 use crate::voice::talk::TalkPhase;
 
 /// Size of the overlay window, in points.
@@ -23,8 +24,11 @@ const OVERLAY_TOP: f32 = 38.0;
 pub enum TalkNotice<'a> {
     Info(&'a str),
     Error(&'a str),
-    /// Parakeet is not on disk: offer its download.
-    SpeechModelMissing,
+    /// Parakeet is not on disk: offer its download. `orca_switched`: Orca's copy was there before
+    /// Orca moved to a model Stronghold can't read.
+    SpeechModelMissing {
+        orca_switched: bool,
+    },
     /// Kokoro is not on disk: offer its download.
     VoiceMissing,
     Downloading {
@@ -149,9 +153,12 @@ pub fn status_text(view: &TalkView<'_>) -> String {
         TalkPhase::Speaking => "The King is speaking".into(),
         TalkPhase::Idle => match &view.notice {
             Some(TalkNotice::Info(t) | TalkNotice::Error(t)) => (*t).to_owned(),
-            Some(TalkNotice::SpeechModelMissing) => {
-                "Talking to the King needs the Parakeet speech model.".into()
-            }
+            Some(TalkNotice::SpeechModelMissing {
+                orca_switched: true,
+            }) => ORCA_SWITCHED_NOTE.into(),
+            Some(TalkNotice::SpeechModelMissing {
+                orca_switched: false,
+            }) => "Talking to the King needs the Parakeet speech model.".into(),
             Some(TalkNotice::VoiceMissing) => {
                 "The King's voice is not downloaded, so his reply is text only.".into()
             }
@@ -174,6 +181,9 @@ pub fn status_text(view: &TalkView<'_>) -> String {
 pub fn hint_text(view: &TalkView<'_>) -> Option<String> {
     let key = view.hotkey;
     if let Some(call) = view.call_shown() {
+        if let Some(hint) = call_model_hint(view.notice.as_ref()) {
+            return Some(hint);
+        }
         if let Some(dropped) = call.dropped {
             return Some(format!("“{}” not sent", dropped.trim_end_matches('.')));
         }
@@ -197,6 +207,30 @@ pub fn hint_text(view: &TalkView<'_>) -> Option<String> {
         TalkPhase::Speaking => Some(format!("{key} or Esc stops")),
         _ => None,
     }
+}
+
+/// On a call, why the dwarf can't hear the user: the speech model is missing or downloading.
+fn call_model_hint(notice: Option<&TalkNotice<'_>>) -> Option<String> {
+    Some(match notice? {
+        TalkNotice::SpeechModelMissing {
+            orca_switched: true,
+        } => "can't hear you: Orca's new speech model doesn't work in Stronghold".into(),
+        TalkNotice::SpeechModelMissing {
+            orca_switched: false,
+        } => "can't hear you: the speech model is missing".into(),
+        TalkNotice::Downloading {
+            voice: false,
+            progress,
+        } => match progress {
+            Some(p) => format!("downloading the speech model… {:.0}%", p * 100.0),
+            None => "downloading the speech model…".into(),
+        },
+        TalkNotice::DownloadFailed {
+            voice: false,
+            error,
+        } => format!("speech model download failed: {error}"),
+        _ => return None,
+    })
 }
 
 fn red() -> Color32 {
@@ -292,6 +326,17 @@ pub fn pill_contents(ui: &mut egui::Ui, view: &TalkView<'_>) -> Option<TalkActio
             Some(CallEars::Muted) => button(ui, "🎙 Unmute", TalkAction::ToggleMic),
             _ => {}
         }
+        match view.notice {
+            Some(TalkNotice::SpeechModelMissing { .. }) => button(
+                ui,
+                &speech_download_label(),
+                TalkAction::DownloadSpeechModel,
+            ),
+            Some(TalkNotice::DownloadFailed { voice: false, .. }) => {
+                button(ui, "Retry", TalkAction::DownloadSpeechModel);
+            }
+            _ => {}
+        }
         button(ui, "✕ Hang up", TalkAction::HangUp);
         return action;
     }
@@ -306,7 +351,7 @@ pub fn pill_contents(ui: &mut egui::Ui, view: &TalkView<'_>) -> Option<TalkActio
         }
         (TalkPhase::Thinking, _) => {}
         (TalkPhase::Speaking, _) => button(ui, "⏹ Stop", TalkAction::StopSpeaking),
-        (TalkPhase::Idle, Some(TalkNotice::SpeechModelMissing)) => {
+        (TalkPhase::Idle, Some(TalkNotice::SpeechModelMissing { .. })) => {
             button(
                 ui,
                 &speech_download_label(),
@@ -471,7 +516,12 @@ mod tests {
         let action = click_label(&label, |ui| pill(ui.ctx(), &v));
         assert_eq!(action, Some(TalkAction::DownloadVoice));
 
-        let v = view(TalkPhase::Idle, Some(TalkNotice::SpeechModelMissing));
+        let v = view(
+            TalkPhase::Idle,
+            Some(TalkNotice::SpeechModelMissing {
+                orca_switched: false,
+            }),
+        );
         let label = speech_download_label();
         let action = click_label(&label, |ui| pill(ui.ctx(), &v));
         assert_eq!(action, Some(TalkAction::DownloadSpeechModel));
@@ -573,6 +623,59 @@ mod tests {
         assert_eq!(action, Some(TalkAction::ToggleMic));
         let (_, out) = render(|ctx| overlay(ctx, &v));
         assert!(text_center(&out, "On the line with Sir Quill").is_some());
+    }
+
+    /// Without the speech model a call can't hear the user: the pill says so and offers it.
+    #[test]
+    fn calls_without_the_speech_model_offer_the_download() {
+        let mut v = view(
+            TalkPhase::Idle,
+            Some(TalkNotice::SpeechModelMissing {
+                orca_switched: true,
+            }),
+        );
+        v.call = Some(CallView {
+            name: "Sir Quill",
+            phase: CallPhase::Ready,
+            ears: CallEars::PushToTalk,
+            dropped: Some("Yeah."),
+        });
+        assert_eq!(status_text(&v), "On the line with Sir Quill");
+        assert_eq!(
+            hint_text(&v).as_deref(),
+            Some("can't hear you: Orca's new speech model doesn't work in Stronghold")
+        );
+        let action = click_label(&speech_download_label(), |ui| pill(ui.ctx(), &v));
+        assert_eq!(action, Some(TalkAction::DownloadSpeechModel));
+        assert_eq!(
+            status_text(&view(
+                TalkPhase::Idle,
+                Some(TalkNotice::SpeechModelMissing {
+                    orca_switched: true,
+                }),
+            )),
+            ORCA_SWITCHED_NOTE
+        );
+
+        v.notice = Some(TalkNotice::Downloading {
+            voice: false,
+            progress: Some(0.42),
+        });
+        assert_eq!(
+            hint_text(&v).as_deref(),
+            Some("downloading the speech model… 42%")
+        );
+        v.notice = Some(TalkNotice::DownloadFailed {
+            voice: false,
+            error: "offline",
+        });
+        let action = click_label("Retry", |ui| pill(ui.ctx(), &v));
+        assert_eq!(action, Some(TalkAction::DownloadSpeechModel));
+        v.notice = Some(TalkNotice::Downloading {
+            voice: true,
+            progress: None,
+        });
+        assert_eq!(hint_text(&v).as_deref(), Some("“Yeah” not sent"));
     }
 
     #[test]

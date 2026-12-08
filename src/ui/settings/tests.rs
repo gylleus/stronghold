@@ -512,6 +512,7 @@ fn missing_models_offer_downloads_without_starting_them() {
     c.voice = VoiceStatus {
         voices: &voices,
         speech_model: ModelStatus::Installed("Orca's copy".into()),
+        speech_note: None,
         voice_model: ModelStatus::Missing,
         hotkey_error: Some("⌘⇧E is taken by another app"),
     };
@@ -542,6 +543,12 @@ fn missing_models_offer_downloads_without_starting_them() {
     let speech_label = voice::speech_download_label();
     let out = click_label(&speech_label, |ui| pane.show(ui.ctx(), &c));
     assert_eq!(out.download, Some(VoiceModel::Speech));
+
+    // Orca's newer model is no copy to borrow: the pane says why the speech model is missing.
+    let note = crate::voice::models::ORCA_SWITCHED_NOTE;
+    assert!(drawn(&mut pane, &c, &[note]).is_empty());
+    c.voice.speech_note = Some(note);
+    assert_eq!(drawn(&mut pane, &c, &[note]), vec![note]);
 }
 
 #[test]

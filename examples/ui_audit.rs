@@ -1070,6 +1070,7 @@ fn settings(shooter: &Shooter, dark: bool) {
             voice: VoiceStatus {
                 voices: &voices,
                 speech_model: ModelStatus::Installed("Loaded".into()),
+                speech_note: None,
                 voice_model: ModelStatus::Missing,
                 hotkey_error: None,
             },

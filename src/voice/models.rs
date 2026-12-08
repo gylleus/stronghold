@@ -232,7 +232,8 @@ fn single_subdir(dir: &Path) -> Result<PathBuf, String> {
 }
 
 // ---------------------------------------------------------------------------------------------
-// Speech-to-text: NVIDIA Parakeet TDT 0.6B v3 (int8), as used by Orca
+// Speech-to-text: NVIDIA Parakeet TDT 0.6B v3 (int8) for sherpa-onnx, as Orca used it before
+// 1.4.295 moved Orca to a GGUF for transcribe.cpp
 // ---------------------------------------------------------------------------------------------
 
 /// Folder name of the Parakeet model, both in Orca's and in Stronghold's model folder.
@@ -240,7 +241,7 @@ pub const PARAKEET_DIR: &str = "parakeet-tdt-0.6b-v3-int8";
 /// Release asset of the same model on sherpa-onnx's GitHub.
 pub const PARAKEET_URL: &str = "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8.tar.bz2";
 /// Size of [`PARAKEET_URL`] in bytes.
-pub const PARAKEET_ARCHIVE_BYTES: u64 = 487_170_055;
+pub const PARAKEET_ARCHIVE_BYTES: u64 = 487_211_443;
 /// Size on disk once unpacked, for the download button.
 pub const PARAKEET_SIZE_LABEL: &str = "640 MB";
 
@@ -269,7 +270,9 @@ impl ParakeetFiles {
     }
 }
 
-/// Orca's copy of the model, used read-only when present.
+/// Orca's copy of the model, used read-only when present. Orca 1.4.295 and later keep a GGUF
+/// for transcribe.cpp in this folder instead, which sherpa-onnx can't read (see
+/// [`orca_switched_to_gguf`]).
 pub fn orca_parakeet_dir() -> Option<PathBuf> {
     directories::BaseDirs::new().map(|d| {
         d.data_dir()
@@ -291,6 +294,25 @@ pub fn find_parakeet() -> Option<ParakeetFiles> {
 
 fn find_parakeet_in(dirs: &[Option<PathBuf>]) -> Option<ParakeetFiles> {
     dirs.iter().flatten().find_map(|d| ParakeetFiles::in_dir(d))
+}
+
+/// Why the speech model is missing when [`orca_switched_to_gguf`].
+pub const ORCA_SWITCHED_NOTE: &str =
+    "Orca's new speech model doesn't work in Stronghold, so Stronghold needs its own copy.";
+
+/// Whether Orca's model folder holds only its newer GGUF model, so Stronghold has no copy to
+/// borrow and needs its own.
+pub fn orca_switched_to_gguf() -> bool {
+    orca_parakeet_dir().is_some_and(|dir| holds_only_gguf(&dir))
+}
+
+fn holds_only_gguf(dir: &Path) -> bool {
+    ParakeetFiles::in_dir(dir).is_none()
+        && std::fs::read_dir(dir).is_ok_and(|entries| {
+            entries
+                .flatten()
+                .any(|e| e.path().extension().is_some_and(|ext| ext == "gguf"))
+        })
 }
 
 /// Starts downloading the Parakeet model into [`parakeet_dir`].
@@ -336,6 +358,23 @@ mod tests {
 
         std::fs::remove_file(ours.join("joiner.int8.onnx")).unwrap();
         assert_eq!(ParakeetFiles::in_dir(&ours), None);
+    }
+
+    /// Orca 1.4.295 swapped the sherpa-onnx files for one transcribe.cpp GGUF in the same folder.
+    #[test]
+    fn orca_gguf_folder_is_no_model_for_stronghold() {
+        let tmp = tempfile::tempdir().unwrap();
+        let orca = tmp.path().join(PARAKEET_DIR);
+        assert!(!holds_only_gguf(&orca), "no folder");
+
+        touch_model(&orca);
+        assert!(!holds_only_gguf(&orca), "the sherpa-onnx files");
+
+        std::fs::remove_dir_all(&orca).unwrap();
+        std::fs::create_dir_all(&orca).unwrap();
+        std::fs::write(orca.join("parakeet-tdt-0.6b-v3-Q8_0.gguf"), b"GGUF").unwrap();
+        assert!(holds_only_gguf(&orca));
+        assert_eq!(find_parakeet_in(&[None, Some(orca)]), None);
     }
 
     #[test]

@@ -20,7 +20,7 @@ const METER_REPAINT: Duration = Duration::from_millis(50);
 enum Notice {
     Info(String),
     Error(String),
-    ModelMissing,
+    ModelMissing { orca_switched: bool },
     DownloadFailed(String),
 }
 
@@ -60,7 +60,9 @@ impl AppDictation {
     fn fail(&mut self, err: &DictationError) {
         log::warn!("dictation: {err}");
         if err.is_model_missing() {
-            self.notify(Notice::ModelMissing);
+            self.notify(Notice::ModelMissing {
+                orca_switched: models::orca_switched_to_gguf(),
+            });
         } else {
             self.notify(Notice::Error(err.to_string()));
         }
@@ -112,15 +114,18 @@ impl AppDictation {
         match &self.notice {
             Some((Notice::Info(text), _)) => Some(Pill::Notice { text, error: false }),
             Some((Notice::Error(text), _)) => Some(Pill::Notice { text, error: true }),
-            Some((Notice::ModelMissing, _)) => Some(Pill::ModelMissing),
+            Some((Notice::ModelMissing { orca_switched }, _)) => Some(Pill::ModelMissing {
+                orca_switched: *orca_switched,
+            }),
             Some((Notice::DownloadFailed(err), _)) => Some(Pill::DownloadFailed(err)),
             None => None,
         }
     }
 
-    fn poll_download(&mut self) {
+    /// Takes a finished download; true when the model just arrived.
+    fn poll_download(&mut self) -> bool {
         let Some(download) = &self.download else {
-            return;
+            return false;
         };
         match download.status() {
             DownloadStatus::Done => {
@@ -128,6 +133,7 @@ impl AppDictation {
                 self.notify(Notice::Info(
                     "Speech model ready: hold ⌘E to dictate".to_owned(),
                 ));
+                return true;
             }
             DownloadStatus::Failed(err) => {
                 self.download = None;
@@ -136,6 +142,7 @@ impl AppDictation {
             DownloadStatus::Cancelled => self.download = None,
             DownloadStatus::Downloading { .. } | DownloadStatus::Extracting => {}
         }
+        false
     }
 }
 
@@ -206,7 +213,10 @@ impl StrongholdApp {
                 }
             }
         }
-        self.dictation.poll_download();
+        if self.dictation.poll_download() {
+            // An open call starts hearing the user.
+            self.start_listening();
+        }
         if let Some((notice, at)) = &self.dictation.notice
             && matches!(notice, Notice::Info(_) | Notice::Error(_))
         {

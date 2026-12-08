@@ -154,8 +154,11 @@ pub enum Pill<'a> {
         text: &'a str,
         error: bool,
     },
-    /// The speech model is not on disk: offer the download.
-    ModelMissing,
+    /// The speech model is not on disk: offer the download. `orca_switched`: Orca's copy was
+    /// there before Orca moved to a model Stronghold can't read.
+    ModelMissing {
+        orca_switched: bool,
+    },
     Downloading {
         progress: Option<f32>,
         unpacking: bool,
@@ -236,8 +239,12 @@ fn pill_contents(ui: &mut egui::Ui, pill: &Pill<'_>, action: &mut Option<PillAct
             ui.add(egui::Label::new(*text).wrap());
             button(ui, "✕", PillAction::Dismiss);
         }
-        Pill::ModelMissing => {
-            ui.label("Dictation needs the Parakeet speech model.");
+        Pill::ModelMissing { orca_switched } => {
+            ui.label(if *orca_switched {
+                crate::voice::models::ORCA_SWITCHED_NOTE
+            } else {
+                "Dictation needs the Parakeet speech model."
+            });
             button(ui, &download_label(), PillAction::Download);
             button(ui, "✕", PillAction::Dismiss);
         }
@@ -481,8 +488,11 @@ mod tests {
     fn pill_buttons_report_actions() {
         use crate::ui::test_util::click_label;
         let label = download_label();
-        let action = click_label(&label, |ui| pill(ui.ctx(), &Pill::ModelMissing));
-        assert_eq!(action, Some(PillAction::Download));
+        for orca_switched in [false, true] {
+            let missing = Pill::ModelMissing { orca_switched };
+            let action = click_label(&label, |ui| pill(ui.ctx(), &missing));
+            assert_eq!(action, Some(PillAction::Download));
+        }
         let action = click_label("Stop", |ui| {
             pill(
                 ui.ctx(),
