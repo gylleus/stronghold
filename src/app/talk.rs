@@ -31,7 +31,7 @@ const BUSY_REPAINT: Duration = Duration::from_millis(100);
 enum Notice {
     Info(String),
     Error(String),
-    SpeechModelMissing,
+    SpeechModelMissing { orca_switched: bool },
     VoiceMissing,
     DownloadFailed { voice: bool, error: String },
 }
@@ -210,7 +210,9 @@ impl AppTalk {
         Some(match &self.notice.as_ref()?.0 {
             Notice::Info(t) => TalkNotice::Info(t),
             Notice::Error(t) => TalkNotice::Error(t),
-            Notice::SpeechModelMissing => TalkNotice::SpeechModelMissing,
+            Notice::SpeechModelMissing { orca_switched } => TalkNotice::SpeechModelMissing {
+                orca_switched: *orca_switched,
+            },
             Notice::VoiceMissing => TalkNotice::VoiceMissing,
             Notice::DownloadFailed { voice, error } => TalkNotice::DownloadFailed {
                 voice: *voice,
@@ -302,9 +304,12 @@ impl AppTalk {
                 _ => ModelStatus::Missing,
             },
         };
+        let speech_note = (speech_model == ModelStatus::Missing && models::orca_switched_to_gguf())
+            .then_some(models::ORCA_SWITCHED_NOTE);
         VoiceStatus {
             voices: self.talk.speaker().voices(),
             speech_model,
+            speech_note,
             voice_model,
             hotkey_error: self.hotkey_error.as_deref(),
         }
@@ -425,10 +430,30 @@ impl StrongholdApp {
         self.talk.talk.send_said(text.to_owned());
     }
 
+    /// Offers the speech model's download in the pill (unless it is already downloading).
+    pub(super) fn speech_model_missing(&mut self) {
+        if self
+            .talk
+            .speech_download
+            .as_ref()
+            .is_some_and(Download::is_running)
+        {
+            return;
+        }
+        let orca_switched = models::orca_switched_to_gguf();
+        if orca_switched {
+            log::warn!(
+                "speech model: Orca's copy is now a GGUF Stronghold can't read; offering ours"
+            );
+        }
+        self.talk
+            .notify(Notice::SpeechModelMissing { orca_switched });
+    }
+
     fn talk_failed(&mut self, err: &DictationError, focused: bool) {
         log::warn!("talk: {err}");
         if err.is_model_missing() {
-            self.talk.notify(Notice::SpeechModelMissing);
+            self.speech_model_missing();
             // The download needs a click: bring the window up if the user is elsewhere.
             if !focused {
                 self.bring_forward_to_king();
@@ -520,6 +545,7 @@ impl StrongholdApp {
         }
         if self.talk.poll_downloads() {
             self.dictation.machine_mut().prepare();
+            self.start_listening();
         }
         if let Some((notice, at)) = &self.talk.notice
             && matches!(notice, Notice::Info(_) | Notice::Error(_))

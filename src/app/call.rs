@@ -267,6 +267,8 @@ impl StrongholdApp {
             return;
         }
         if !self.dictation.machine().model_available() {
+            log::warn!("call: no speech model, so hands-free can't listen");
+            self.speech_model_missing();
             return;
         }
         self.dictation.machine_mut().prepare();
@@ -512,6 +514,11 @@ impl StrongholdApp {
                 Act::Ignored(text) => {
                     log::debug!("call: dropped {text:?}");
                     self.talk.call.dropped = Some((text, now));
+                }
+                Act::NoModel => {
+                    log::warn!("call: the speech model went missing; hands-free off");
+                    self.stop_listening();
+                    self.speech_model_missing();
                 }
             }
         }
