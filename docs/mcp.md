@@ -78,6 +78,8 @@ Every tool returns a compact, chat-ready text block. Most also return `structure
 | `propose_task` | `summary`, `repo`, `why`, `url?` | `propose_task` | queues manual approval |
 | `tell_king` (deprecated) | `message`, `kind` (`info` \| `question` \| `blocked`), `url` | – (compatibility report; `info` → `done`) | not destructive |
 | `king_inbox` (deprecated) | `limit` (default 20, max 100) | – (legacy inbox read) | read-only |
+| `send_mail` | `to` (id, terminal handle or exact label), `text` (≤4000 chars), `deliver` (`now` \| `later`) | `agent` to resolve `to` and the sender (offline: `to` must be a `term:` id) | not destructive |
+| `mailbox` | `limit` (default 10, max 50) | – (the caller's own box; waiting mail counts as delivered) | not destructive |
 | `ask_user` | `question`, `context`, `severity` (`info` \| `warn` \| `urgent`), `url`; Envoy only: `thread`, `key`, `replaces`, `deadline` | `ask` | not destructive |
 | `finish_session` | `summary`, `approval` (`user` \| `trivial`), `outcome` (`done` \| `handed_over` \| `abandoned`), `pr_url`, `force` | `finish` (a `dry_run` check, then the real one) | destructive |
 | `spawn_session` | `mode` (`worktree` \| `new_worktree` \| `worker`), `prompt`, plus `worktree`, `repo` + `name`, `base_branch`, `linear_issue`, `run_id`, `terminal`, `title`, `label`, `agent`, `coordinator`, `model`, `effort`, `allow_suffix` | `spawn` | destructive |

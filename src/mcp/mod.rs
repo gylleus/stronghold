@@ -14,6 +14,7 @@ mod gates;
 pub mod graveyard;
 pub mod king_inbox;
 pub mod lifecycle;
+pub mod mail;
 pub mod notify;
 pub mod open_in_orca;
 pub mod playbook;

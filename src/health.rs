@@ -333,7 +333,7 @@ fn hook_check(p: &HookProbe) -> Check {
             "hook",
             NAME,
             Level::Warn,
-            "session or prompt hook missing; pending text may be clipped",
+            "session, prompt or mail hook missing; pending text may be clipped and mail waits",
         )
         .fix(FIX),
     }
@@ -796,6 +796,17 @@ mod tests {
         crate::claude::hook::install_hook_entry(&mut entries, "stronghold-session-hook.sh")
             .unwrap();
         crate::claude::hook::install_prompt_hook_entries(&mut entries, "stronghold-prompt-hook.sh")
+            .unwrap();
+        std::fs::write(&settings, entries.to_string()).unwrap();
+        std::fs::write(dir.path().join("stronghold-session-hook.sh"), "").unwrap();
+        std::fs::write(dir.path().join("stronghold-prompt-hook.sh"), "").unwrap();
+        assert!(
+            !probe_hook(&settings, dir.path()).installed,
+            "mail hooks missing"
+        );
+        std::fs::remove_file(dir.path().join("stronghold-session-hook.sh")).unwrap();
+        std::fs::remove_file(dir.path().join("stronghold-prompt-hook.sh")).unwrap();
+        crate::mail::hook::install_entries(&mut entries, Path::new("/m"), Path::new("/bin/sh"))
             .unwrap();
         std::fs::write(&settings, entries.to_string()).unwrap();
         std::fs::write(dir.path().join("stronghold-session-hook.sh"), "").unwrap();

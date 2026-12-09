@@ -474,6 +474,8 @@ fn tools_list_has_every_tool_with_schemas_and_annotations() {
         "report_to_karl",
         "tell_king",
         "king_inbox",
+        "send_mail",
+        "mailbox",
         "set_status",
         "karl_status",
         "ask_user",

@@ -113,6 +113,7 @@ pub fn tool_definitions() -> Vec<Value> {
     all.push(super::open_in_orca::definition());
     all.extend(notify::definitions());
     all.extend(crate::mcp::king_inbox::definitions());
+    all.extend(super::mail::definitions());
     all.push(crate::status_summary::mcp::definition());
     all.push(super::presence::definition());
     all.extend(lifecycle::definitions());
@@ -504,6 +505,7 @@ impl<C: Control> McpServer<C> {
                 })
             })
             .or_else(|| crate::mcp::king_inbox::call(&mut self.control, &self.review, name, &args))
+            .or_else(|| super::mail::call(&mut self.control, &self.review.origin, name, &args))
             .or_else(|| super::shells::call(name, &args))
             .or_else(|| super::graveyard::call(&mut self.control, name, &args))
             .or_else(|| super::recovery::call(&mut self.control, name, &args))
