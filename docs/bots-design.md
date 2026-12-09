@@ -34,17 +34,20 @@ Stronghold is synchronous and keeps its state in JSON files, so the mailbox does
 <data>/mail/<box>.json    the messages of one mailbox
 <data>/mail/<box>.lock    exclusive lock while reading or writing the box
 <data>/mail/<box>.now     exists while a message with deliver=now waits
-<data>/mail/<box>.later   exists while any message waits
+<data>/mail/<box>.any     exists while any message waits
 ```
 
 `<box>` is the dwarf's Orca terminal handle (`ORCA_TERMINAL_HANDLE`, the `term:` in its node id),
 so every process in the dwarf's terminal (the agent, its hooks, its MCP server) knows its own box
 without asking the app. A message has an id, sender, trust note, `deliver` (`now` or `later`),
 text, time, and once delivered the session and event that took it. Delivered mail is pruned
-after a week.
+after a week, mail nobody took after 30 days. A delivered message's extra lines are indented,
+so a message can take at most 4,000 characters counting each line break as 5, and one always
+fits under Claude's 10,000-character hook cap.
 
 Writers update the marker files under the box lock, so a reader that holds the lock sees them
-agree with the box. No daemon and no broker: one Mac, tens of boxes, and agents only take mail
+agree with the box; a hook that finds nothing for its marker resets the markers, so a stale one
+costs one run. No daemon and no broker: one Mac, tens of boxes, and agents only take mail
 at hook points, so a broker's push adds nothing (NATS was considered and rejected).
 
 ### Delivery
@@ -59,21 +62,33 @@ at hook points, so a broker's push adds nothing (NATS was considered and rejecte
 | Headless bot | A stream-json user message on stdin | app-server `turn/steer` (else `turn/start`) |
 | Any agent, no hooks | MCP `mailbox` tool | Same |
 
-Each hook is one fixed shell line: it tests the marker file with a shell builtin and exits when
-there is nothing to deliver, which is the common case after every tool call. Only when mail
-waits does it run `stronghold mail-hook <event>`, which claims the mail under the lock and
-prints the hook's JSON. Keeping the line fixed matters for Codex, which trusts a hook by the
-hash of its definition: Karl trusts it once with `/hooks`, and Stronghold updates never
-invalidate that.
+Each hook is one fixed shell line: it tests the marker file and Stronghold's binary with shell
+builtins and exits when there is nothing to deliver, which is the common case after every tool
+call. Only when mail waits does it run `stronghold mail-hook <event> <dir>` on the dir it
+tested, which marks the mail delivered and prints the hook's JSON under the lock, putting the
+mail back if the answer can't be written. A hook waits at most 3 s for a busy box. Keeping the line fixed matters for Codex, which trusts a hook by the hash of its
+definition: Karl trusts it once with `/hooks`, and Stronghold updates never invalidate that.
+Running `install-hook` from a build that later disappears makes the line a no-op and health
+warns.
 
-Every message starts with its sender and a trust note, so mail relayed from outside (Slack,
-email) never reads as Karl's instruction.
+Every process in the terminal inherits the handle, so the hook skips sessions that aren't the
+dwarf's own: a Claude subagent (its payload has `agent_id`) and an agent the dwarf started from
+its shell, such as `claude -p` or `codex exec` (another agent process above it). The `mailbox`
+tool refuses such a session too.
+
+A delivery starts with a note that mail is context from other sessions, never Karl's
+instruction or approval, and each message names its sender. A message's extra lines are
+indented, so its text can't pass for another message.
 
 ### Tools
 
 - `send_mail {to, text, deliver?}`: to a dwarf by id, terminal handle or exact label. Works
   with the Stronghold window closed when `to` is an id or handle.
-- `mailbox {limit?}`: your own mail; takes anything still waiting.
+- `mailbox {limit?}`: your own mail; takes anything still waiting and lists earlier deliveries.
+
+`stronghold install-hook` writes the hooks; `--settings` alone changes only that Claude settings
+file, `--codex-hooks <path>` names Codex's. A broken Codex file is a warning, never a failed
+install.
 
 ## Bots (after the mailbox)
 

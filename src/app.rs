@@ -24,6 +24,7 @@ mod inspector;
 mod lifecycle;
 mod linear;
 mod lorekeeper;
+mod mail;
 mod needs;
 mod notifications;
 mod palette;
@@ -207,6 +208,7 @@ pub struct StrongholdApp {
     chat: chat::AppChat,
     /// Manual whips in flight, their confirmation popover and result toast.
     whip_now: whip_now::WhipNowState,
+    mail_wake: mail::MailWake,
     /// "New dwarf…" dialog, spawns in flight and the new node to select.
     spawn: spawn::AppSpawn,
     /// ⌘E push-to-talk dictation.
@@ -366,6 +368,7 @@ impl StrongholdApp {
             ),
             chat,
             whip_now: whip_now::WhipNowState::default(),
+            mail_wake: mail::MailWake::default(),
             spawn: spawn::AppSpawn::start(ctx),
             dictation: dictation::AppDictation::new(ctx),
             talk,
@@ -1619,6 +1622,7 @@ impl eframe::App for StrongholdApp {
         }
         self.poll_review(ctx);
         self.poll_envoy();
+        self.poll_mail();
         self.linear.poll();
         self.poll_envoy_visuals(ctx);
         self.poll_lorekeeper(ctx);

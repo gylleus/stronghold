@@ -374,30 +374,44 @@ fn save_settings(path: &Path, settings: &Value) -> Result<Option<PathBuf>> {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HookCliOptions {
     pub settings: PathBuf,
-    /// Codex's `hooks.json` for the mail hooks; `None` when Codex isn't set up here.
+    /// Codex's `hooks.json` for the mail hooks; `None` when Codex isn't set up here, or when
+    /// `--settings` names other Claude settings without `--codex-hooks`.
     pub codex_hooks: Option<PathBuf>,
     pub dry_run: bool,
 }
 
 fn parse_options(args: &[String]) -> Result<HookCliOptions> {
     let mut settings = None;
+    let mut codex_hooks = None;
     let mut dry_run = false;
     let mut it = args.iter();
     while let Some(arg) = it.next() {
-        match arg.as_str() {
-            "--dry-run" => dry_run = true,
-            "--settings" => {
-                settings = Some(PathBuf::from(it.next().context("--settings needs a path")?));
-            }
-            other => match other.strip_prefix("--settings=") {
-                Some(path) => settings = Some(PathBuf::from(path)),
-                None => bail!("unknown argument {other:?}"),
-            },
+        let (flag, inline) = match arg.split_once('=') {
+            Some((flag, value)) => (flag, Some(value.to_owned())),
+            None => (arg.as_str(), None),
+        };
+        let mut value = || {
+            inline
+                .clone()
+                .or_else(|| it.next().cloned())
+                .map(PathBuf::from)
+                .with_context(|| format!("{flag} needs a path"))
+        };
+        match flag {
+            "--dry-run" if inline.is_none() => dry_run = true,
+            "--settings" => settings = Some(value()?),
+            "--codex-hooks" => codex_hooks = Some(value()?),
+            _ => bail!("unknown argument {arg:?}"),
         }
     }
     Ok(HookCliOptions {
+        codex_hooks: codex_hooks.or_else(|| {
+            settings
+                .is_none()
+                .then(crate::mail::hook::codex_hooks_path)
+                .flatten()
+        }),
         settings: settings.unwrap_or_else(default_settings_path),
-        codex_hooks: crate::mail::hook::codex_hooks_path(),
         dry_run,
     })
 }
@@ -410,13 +424,16 @@ pub fn install(opts: &HookCliOptions, data_dir: &Path) -> Result<()> {
     let mut settings = read_settings(&opts.settings)?.unwrap_or(Value::Object(Map::new()));
     let prompt_script = data_dir.join(PROMPT_HOOK_SCRIPT_NAME);
     let mail_dir = data_dir.join(crate::mail::DIR);
+    // Without its own path Stronghold can't write the mail hooks; the others still go in.
     let exe = std::env::current_exe()
         .and_then(|e| e.canonicalize())
-        .context("locating the stronghold binary for the mail hooks")?;
-    let changed = install_hook_entry(&mut settings, &command)?
-        | install_prompt_hook_entries(&mut settings, &hook_command(&prompt_script))?
-        | crate::mail::hook::install_entries(&mut settings, &mail_dir, &exe)?;
-    install_codex_mail(opts, &mail_dir, &exe)?;
+        .inspect_err(|e| eprintln!("warning: mail hooks skipped, binary not found: {e}"))
+        .ok();
+    let mut changed = install_hook_entry(&mut settings, &command)?
+        | install_prompt_hook_entries(&mut settings, &hook_command(&prompt_script))?;
+    if let Some(exe) = &exe {
+        changed |= crate::mail::hook::install_entries(&mut settings, &mail_dir, exe)?;
+    }
 
     if opts.dry_run {
         println!(
@@ -429,6 +446,9 @@ pub fn install(opts: &HookCliOptions, data_dir: &Path) -> Result<()> {
             println!("{}", serde_json::to_string_pretty(&settings)?);
         } else {
             println!("[dry run] {} already has the hook", opts.settings.display());
+        }
+        if let Some(exe) = &exe {
+            codex_warning(install_codex_mail(opts, &mail_dir, exe));
         }
         return Ok(());
     }
@@ -460,7 +480,17 @@ pub fn install(opts: &HookCliOptions, data_dir: &Path) -> Result<()> {
     } else {
         println!("{} already has the hook", opts.settings.display());
     }
+    if let Some(exe) = &exe {
+        codex_warning(install_codex_mail(opts, &mail_dir, exe));
+    }
     Ok(())
+}
+
+/// A Codex problem never stops the Claude hooks; it is reported and left for Karl to fix.
+fn codex_warning(result: Result<()>) {
+    if let Err(e) = result {
+        eprintln!("warning: Codex mail hooks not changed: {e:#}");
+    }
 }
 
 /// Codex trusts each new hook only after Karl approves it with `/hooks`.
@@ -485,8 +515,7 @@ fn install_codex_mail(opts: &HookCliOptions, mail_dir: &Path, exe: &Path) -> Res
     Ok(())
 }
 
-/// Removes our event entries and mail hooks; the installed scripts are left in place.
-pub fn uninstall(opts: &HookCliOptions) -> Result<()> {
+fn uninstall_codex_mail(opts: &HookCliOptions) -> Result<()> {
     if let Some(path) = &opts.codex_hooks
         && let Some(mut hooks) = read_settings(path)?
         && crate::mail::hook::uninstall_entries(&mut hooks)
@@ -501,6 +530,12 @@ pub fn uninstall(opts: &HookCliOptions) -> Result<()> {
             println!("Removed mail hooks from {}", path.display());
         }
     }
+    Ok(())
+}
+
+/// Removes our event entries and mail hooks; the installed scripts are left in place.
+pub fn uninstall(opts: &HookCliOptions) -> Result<()> {
+    codex_warning(uninstall_codex_mail(opts));
     let Some(mut settings) = read_settings(&opts.settings)? else {
         println!("{} does not exist; nothing to do", opts.settings.display());
         return Ok(());
@@ -916,6 +951,25 @@ mod tests {
     }
 
     #[test]
+    fn a_broken_codex_file_leaves_the_claude_hooks_installed() {
+        let dir = tempfile::tempdir().unwrap();
+        let codex = dir.path().join("hooks.json");
+        fs::write(&codex, "{not json").unwrap();
+        let settings = dir.path().join("settings.json");
+        let opts = HookCliOptions {
+            codex_hooks: Some(codex.clone()),
+            ..opts(&settings, false)
+        };
+        install(&opts, &dir.path().join("d")).unwrap();
+        let claude: Value = serde_json::from_str(&fs::read_to_string(&settings).unwrap()).unwrap();
+        assert!(hook_installed(&claude));
+        assert_eq!(fs::read_to_string(&codex).unwrap(), "{not json");
+        uninstall(&opts).unwrap();
+        let claude: Value = serde_json::from_str(&fs::read_to_string(&settings).unwrap()).unwrap();
+        assert!(!crate::mail::hook::installed(&claude));
+    }
+
+    #[test]
     fn parses_cli_options() {
         let args = |s: &[&str]| s.iter().map(|a| a.to_string()).collect::<Vec<_>>();
         let o = parse_options(&args(&["--settings", "/x.json", "--dry-run"])).unwrap();
@@ -924,6 +978,9 @@ mod tests {
         assert_eq!(o, opts(Path::new("/y.json"), false));
         assert!(parse_options(&args(&["--settings"])).is_err());
         assert!(parse_options(&args(&["--bogus"])).is_err());
+        assert!(parse_options(&args(&["--dry-run=x"])).is_err());
+        let o = parse_options(&args(&["--settings=/y.json", "--codex-hooks", "/c.json"])).unwrap();
+        assert_eq!(o.codex_hooks.as_deref(), Some(Path::new("/c.json")));
         assert!(run_cli(&args(&["something-else"])).is_none());
         assert!(run_cli(&[]).is_none());
     }

@@ -120,6 +120,35 @@ fn presence(root: u32, processes: &[Process]) -> AgentProcess {
         })
 }
 
+/// How many agent processes (Claude or Codex) are `pid` or above it: two or more means the
+/// agent at `pid` runs inside another agent's session.
+pub fn agents_above(pid: u32) -> std::io::Result<usize> {
+    let output = Command::new("ps")
+        .args(["-axo", "pid=,ppid=,pgid=,tpgid=,comm="])
+        .output()?;
+    if !output.status.success() {
+        return Err(std::io::Error::other("process scan failed"));
+    }
+    Ok(count_agents_above(
+        pid,
+        &parse_processes(&String::from_utf8_lossy(&output.stdout)),
+    ))
+}
+
+fn count_agents_above(pid: u32, processes: &[Process]) -> usize {
+    let mut agents = 0;
+    let mut seen = BTreeSet::new();
+    let mut at = pid;
+    while seen.insert(at) {
+        let Some(process) = processes.iter().find(|p| p.pid == at) else {
+            break;
+        };
+        agents += usize::from(identity(&process.command).is_some());
+        at = process.parent;
+    }
+    agents
+}
+
 impl OrcaClient {
     /// One host sweep, used on the slow poll cadence. Remote PIDs are never compared to local PIDs.
     pub fn agent_processes(
@@ -176,6 +205,19 @@ mod tests {
         }
         assert_eq!(identity("/tmp/2.1.300"), None);
         assert_eq!(identity("claude-helper"), None);
+    }
+
+    #[test]
+    fn agents_above_count_the_session_an_agent_was_started_in() {
+        let ps = parse_processes(
+            "1 0 1 1 /sbin/launchd\n2 1 2 2 /bin/zsh\n3 2 3 3 claude\n\
+             4 3 4 4 /bin/zsh\n5 4 5 5 codex\n6 5 6 6 /bin/sh",
+        );
+        assert_eq!(count_agents_above(3, &ps), 1);
+        assert_eq!(count_agents_above(5, &ps), 2);
+        assert_eq!(count_agents_above(6, &ps), 2);
+        assert_eq!(count_agents_above(2, &ps), 0);
+        assert_eq!(count_agents_above(99, &ps), 0);
     }
 
     #[test]

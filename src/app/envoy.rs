@@ -2506,7 +2506,7 @@ impl AppEnvoy {
     }
 }
 
-fn input_pending(
+pub(super) fn input_pending(
     input: &crate::ui::terminal::InputPanelState,
     control_pending: bool,
     handle: &str,
@@ -2516,7 +2516,7 @@ fn input_pending(
 }
 
 /// Why a terminal cannot accept a queued event batch.
-fn target_blocked(
+pub(super) fn target_blocked(
     data: Option<&crate::clan::ClanData>,
     snapshot: Option<&crate::model::ClanSnapshot>,
     handle: &str,

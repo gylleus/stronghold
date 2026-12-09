@@ -806,7 +806,8 @@ mod tests {
         );
         std::fs::remove_file(dir.path().join("stronghold-session-hook.sh")).unwrap();
         std::fs::remove_file(dir.path().join("stronghold-prompt-hook.sh")).unwrap();
-        crate::mail::hook::install_entries(&mut entries, Path::new("/m"), Path::new("/s")).unwrap();
+        crate::mail::hook::install_entries(&mut entries, Path::new("/m"), Path::new("/bin/sh"))
+            .unwrap();
         std::fs::write(&settings, entries.to_string()).unwrap();
         std::fs::write(dir.path().join("stronghold-session-hook.sh"), "").unwrap();
         assert!(!probe_hook(&settings, dir.path()).script);
