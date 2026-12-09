@@ -1025,14 +1025,11 @@ fn review_summary_text(queue: &Value) -> String {
                 .map(|ci| ci.describe())
                 .unwrap_or_else(|_| "CI unknown".into());
             out.push(format!(
-                "- {} · {} · {ci} · Ankra on head: {} · marker on head: {}{}",
+                "- {} · {} · {ci} · marker on head: {}{}",
                 entry["url"].as_str().unwrap_or("?"),
                 entry["state"]
                     .as_str()
                     .unwrap_or("unknown; not pending evidence"),
-                entry["ankra_on_head"]
-                    .as_bool()
-                    .map_or("unknown", |b| if b { "yes" } else { "no" }),
                 entry["marker_on_head"]
                     .as_bool()
                     .map_or("unknown", |b| if b { "yes" } else { "no" }),

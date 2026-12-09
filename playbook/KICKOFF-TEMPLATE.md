@@ -65,7 +65,7 @@ code, not to accept them. If one is wrong, say so before implementing anything.>
 ## Definition of done
 
 The protocol's lifecycle (plan APPROVED, repo gate <`just check`, or this repo's actual gate>
-green, PR with `## Why`, every Ankra thread answered on the current head, `/simplify`, old
+green, PR with `## Why`, CI green and your own review on the current head, `/simplify`, old
 paths deleted, `merge_ready`), plus:
 
 - Verification evidence in the PR body: <what a working end-to-end path looks like here —

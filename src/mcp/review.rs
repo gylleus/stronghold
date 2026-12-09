@@ -76,8 +76,8 @@ pub fn definitions() -> Vec<Value> {
             "title": "Review queue",
             "description": "PRs discovered from dwarf worktrees and reports, or explicitly marked, that {user} hasn't reviewed \
                 yet, oldest first: repo, number, title, the agent that marked it (with its node \
-                id), CI, the Ankra verdict (stale when it reviewed an older commit than the \
-                head), the ready marker, age and section (ready, needs_look or not_ready). Uses the \
+                id), CI, the ready marker (stale when it names an older commit than the \
+                head), age and section (ready, needs_look or not_ready). Uses the \
                 same GitHub poller as the Reviews pane; drafts and explicit not-ready markers \
                 stay in not_ready and do not count in the badge. When the app is down, the saved queue is labeled historical.",
             "inputSchema": { "type": "object", "properties": {} },
@@ -244,11 +244,6 @@ fn entry_line(entry: &Value, now: i64) -> String {
         parts.push(ci.describe());
     }
     if r.state.is_some() {
-        parts.push(match &r.ankra_verdict {
-            None => "no Ankra review".into(),
-            Some(v) if r.ankra_on_head == Some(false) => format!("Ankra: {v} (stale, not on head)"),
-            Some(v) => format!("Ankra: {v}"),
-        });
         parts.push(match r.marker.as_deref() {
             None => "no ready marker".into(),
             Some(kind) => {
@@ -310,8 +305,6 @@ struct ReviewRowText {
     marked_ms: i64,
     state: Option<PrState>,
     ci: Option<Ci>,
-    ankra_verdict: Option<String>,
-    ankra_on_head: Option<bool>,
     marker: Option<String>,
     marker_on_head: Option<bool>,
     review_decision: Option<String>,
@@ -523,12 +516,11 @@ mod tests {
         assert_eq!(r["isError"], true);
     }
 
-    fn row(ci: Ci, ankra_on_head: Option<bool>) -> ReviewRow {
+    fn row(ci: Ci) -> ReviewRow {
         ReviewRow {
             section: crate::review::view::ReviewSection::Ready,
             reason: None,
             fetched_at_ms: Some(0),
-            ankra_sha: None,
             marker_sha: None,
             url: URL.into(),
             repo: "acme/api".into(),
@@ -547,8 +539,6 @@ mod tests {
             state: Some(PrState::Open),
             ci: Some(ci),
             head_sha: Some("92b1c94".into()),
-            ankra_verdict: Some("comments".into()),
-            ankra_on_head,
             marker: Some("ready"),
             marker_on_head: Some(false),
             review_decision: Some("REVIEW_REQUIRED".into()),
@@ -559,15 +549,12 @@ mod tests {
 
     #[test]
     fn review_queue_lists_rows_as_text() {
-        let reply = queue_json(
-            &[row(Ci::Passing { total: 9 }, Some(false))],
-            Some("gh auth login"),
-        );
+        let reply = queue_json(&[row(Ci::Passing { total: 9 })], Some("gh auth login"));
         let mut server = McpServer::new(Fake::new(true, reply));
         let r = call_tool(&mut server, "review_queue", json!({}));
         assert_eq!(server.control().calls[0].0, "review_queue");
         let t = text(&r);
-        assert!(t.starts_with("Review queue (1):\n- acme/api#255 recs: gate legacy config retirement — api-255 `term:term_a` · CI green (9 checks) · Ankra: comments (stale, not on head) · ✅ ready marker (stale) · review: review required · section: ready · marked 2h"), "{t}");
+        assert!(t.starts_with("Review queue (1):\n- acme/api#255 recs: gate legacy config retirement — api-255 `term:term_a` · CI green (9 checks) · ✅ ready marker (stale) · review: review required · section: ready · marked 2h"), "{t}");
         assert!(t.contains(&format!("\n  {URL}")), "{t}");
         assert!(
             t.ends_with("GitHub status unavailable: gh auth login"),
@@ -610,7 +597,6 @@ mod tests {
                     failed: 1,
                     total: 4,
                 },
-                ankra: None,
                 marker: None,
                 review_decision: None,
                 merged_at: None,
@@ -623,7 +609,7 @@ mod tests {
         let r = call_tool(&mut server, "review_queue", json!({}));
         let t = text(&r);
         assert!(t.starts_with("Note: Stronghold isn't running"), "{t}");
-        assert!(t.contains("#255 recs: gate legacy config retirement — terminal term_442fcb9f (not in the hold) · CI failing (1 of 4 checks) · no Ankra review · no ready marker"), "{t}");
+        assert!(t.contains("#255 recs: gate legacy config retirement — terminal term_442fcb9f (not in the hold) · CI failing (1 of 4 checks) · no ready marker"), "{t}");
         assert_eq!(r["structuredContent"]["saved"], true);
     }
 

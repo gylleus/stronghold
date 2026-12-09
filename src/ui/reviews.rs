@@ -1,6 +1,6 @@
 //! The dedicated Review Bench: only PRs waiting for review.
 use crate::review::github::Ci;
-use crate::review::view::{ReviewRow, ReviewSection, changes_requested};
+use crate::review::view::{ReviewRow, ReviewSection};
 use crate::ui::kit::{self, Kind};
 use crate::ui::review::ReviewAction;
 use crate::ui::tokens::{self, Tone, Weight, space, ty};
@@ -123,33 +123,6 @@ fn review_row(ui: &mut Ui, row: &ReviewRow, now_ms: i64) -> Option<ReviewAction>
                     None => ("Reading GitHub…".into(), Tone::Neutral),
                 };
                 kit::pill(ui, tone, false, &ci);
-                let verdict = row.ankra_verdict.as_deref().unwrap_or("no review");
-                let stale = row.ankra_on_head == Some(false);
-                let tone = if stale {
-                    Tone::Warning
-                } else if changes_requested(verdict) {
-                    Tone::Danger
-                } else if matches!(verdict, "looks good" | "approved") {
-                    Tone::Success
-                } else {
-                    Tone::Neutral
-                };
-                let verdict = if matches!(verdict, "looks good") {
-                    "approved"
-                } else {
-                    verdict
-                };
-                kit::pill(
-                    ui,
-                    tone,
-                    false,
-                    &format!("Ankra {}", if stale { "↻ old head" } else { verdict }),
-                )
-                .on_hover_text(format!(
-                    "Ankra: {verdict}\nReviewed SHA: {}\nPR head SHA: {}",
-                    row.ankra_sha.as_deref().unwrap_or("unknown"),
-                    row.head_sha.as_deref().unwrap_or("unknown")
-                ));
                 let (marker, tone) = if row.marker_on_head == Some(false) {
                     ("↻ stale", Tone::Warning)
                 } else {

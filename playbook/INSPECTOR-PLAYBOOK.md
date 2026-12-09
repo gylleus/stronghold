@@ -19,7 +19,7 @@ dwarf you are inspecting; the optional agent field reports progress, not complet
 After finishing that dwarf, call inspector_report with agent:null and a brief summary to
 clear the visit before moving on. Omit agent only when finishing the entire pass.
 Read its dossier with Read. Review state/room, reports and asks, screen tail, transcript,
-branch, PR head, Ankra verdict SHA and the ready marker SHA together. A plain shell/agent
+branch, PR head and the ready marker SHA together. A plain shell/agent
 composer is not a submitted message; suggestions at the prompt are not user instructions.
 
 If a dossier is missing, denied or otherwise unreadable, record its agent id, path and error,

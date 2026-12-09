@@ -120,17 +120,6 @@ pub fn section(entry: &Entry) -> (ReviewSection, Option<&'static str>) {
     if matches!(status.ci, Ci::Failing { .. }) {
         return (NeedsLook, Some("CI failing"));
     }
-    if status.ankra_on_head() == Some(false) {
-        return (NeedsLook, Some("Ankra reviewed an old head"));
-    }
-    if status
-        .ankra
-        .as_ref()
-        .and_then(|a| a.verdict.as_deref())
-        .is_some_and(changes_requested)
-    {
-        return (NeedsLook, Some("Ankra: changes requested"));
-    }
     if status.marker_on_head() == Some(false) {
         return (NeedsLook, Some("Stale ready marker"));
     }
@@ -144,20 +133,12 @@ pub fn section(entry: &Entry) -> (ReviewSection, Option<&'static str>) {
     }
 }
 
-pub fn changes_requested(verdict: &str) -> bool {
-    matches!(
-        verdict.to_ascii_lowercase().replace('_', " ").as_str(),
-        "changes requested" | "request changes" | "blocking"
-    )
-}
-
 /// One listed PR.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct ReviewRow {
     pub section: ReviewSection,
     pub reason: Option<&'static str>,
     pub fetched_at_ms: Option<i64>,
-    pub ankra_sha: Option<String>,
     pub marker_sha: Option<String>,
     pub url: String,
     /// `owner/repo`.
@@ -176,9 +157,6 @@ pub struct ReviewRow {
     pub state: Option<PrState>,
     pub ci: Option<Ci>,
     pub head_sha: Option<String>,
-    pub ankra_verdict: Option<String>,
-    /// `Some(false)`: Ankra reviewed an older commit.
-    pub ankra_on_head: Option<bool>,
     /// `ready`, `not_ready`.
     pub marker: Option<&'static str>,
     pub marker_on_head: Option<bool>,
@@ -201,7 +179,6 @@ impl ReviewRow {
             section,
             reason,
             fetched_at_ms: status.map(|s| s.fetched_at_ms),
-            ankra_sha: status.and_then(|s| s.ankra.as_ref()?.reviewed_sha.clone()),
             marker_sha: status.and_then(|s| s.marker.as_ref()?.sha.clone()),
             url: entry.url(),
             repo: format!("{}/{}", entry.pr.owner, entry.pr.repo),
@@ -216,10 +193,6 @@ impl ReviewRow {
             state: status.map(|s| s.state),
             ci: status.map(|s| s.ci),
             head_sha: status.map(|s| s.head_sha.clone()).filter(|h| !h.is_empty()),
-            ankra_verdict: status
-                .and_then(|s| s.ankra.as_ref())
-                .map(|a| a.verdict.clone().unwrap_or_else(|| "no verdict".into())),
-            ankra_on_head: status.and_then(|s| s.ankra_on_head()),
             marker: status
                 .and_then(|s| s.marker.as_ref())
                 .map(|m| match m.kind {
@@ -231,23 +204,6 @@ impl ReviewRow {
             error: entry.error.clone(),
             updated_since_review: entry.updated_since_review(),
         }
-    }
-
-    /// `Ankra comments`, `Ankra looks good (stale)`, `no Ankra review`; `None` before GitHub
-    /// was read.
-    pub fn ankra_text(&self) -> Option<String> {
-        self.state?;
-        Some(match &self.ankra_verdict {
-            None => "no Ankra review".into(),
-            Some(v) => {
-                let stale = if self.ankra_on_head == Some(false) {
-                    " (stale)"
-                } else {
-                    ""
-                };
-                format!("Ankra {v}{stale}")
-            }
-        })
     }
 
     /// `✅ ready`, `⏸ not ready (stale)`, `no marker`; `None` before GitHub was read.
@@ -339,7 +295,6 @@ mod tests {
             state: PrState::Open,
             head_sha: "aaaaaaa111".into(),
             ci: Ci::Passing { total: 18 },
-            ankra: None,
             marker: None,
             review_decision: None,
             merged_at: None,
@@ -350,7 +305,7 @@ mod tests {
 
     #[test]
     fn sections_cover_ready_warnings_and_not_ready_precedence() {
-        use crate::review::github::{Ankra, Marker, MarkerKind};
+        use crate::review::github::{Marker, MarkerKind};
         use ReviewSection::*;
         let base = entry();
         assert_eq!(section(&base), (Ready, None));
@@ -387,20 +342,6 @@ mod tests {
             let mut e = base.clone();
             e.status.as_mut().unwrap().ci = ci;
             check(e, NeedsLook);
-        }
-        for (verdict, sha, expected) in [
-            ("comments", "aaaaaaa", Ready),
-            ("approved", "aaaaaaa", Ready),
-            ("changes requested", "aaaaaaa", NeedsLook),
-            ("blocking", "aaaaaaa", NeedsLook),
-            ("approved", "bbbbbbb", NeedsLook),
-        ] {
-            let mut e = base.clone();
-            e.status.as_mut().unwrap().ankra = Some(Ankra {
-                verdict: Some(verdict.into()),
-                reviewed_sha: Some(sha.into()),
-            });
-            check(e, expected);
         }
         for (kind, sha, expected) in [
             (MarkerKind::Ready, "aaaaaaa", Ready),

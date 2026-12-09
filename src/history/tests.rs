@@ -115,7 +115,6 @@ fn merge_survives_pruning_and_uses_githubs_completion_time() {
         state: crate::review::github::PrState::Merged,
         head_sha: "abc".into(),
         ci: crate::review::github::Ci::None,
-        ankra: None,
         marker: None,
         review_decision: None,
         merged_at: None,

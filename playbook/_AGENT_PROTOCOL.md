@@ -50,23 +50,17 @@ Stronghold is down; never add `notify` for the same event. The King does not rel
    gate exists.
 5. **PR.** Open it with the track's ticket in the title (e.g. `ABC-123: <title>`; the team
    key is in `ORG.md`). Link it with `orca linear attach --current --url <pr> --title "PR"`
-   → wait for Ankra's verdict → answer EVERY thread with a fix or reasoned pushback →
-   `/simplify` pass over your own diff → verification evidence in the PR body. Holding the
-   PR until a local review lane finishes (so Ankra's first pass sees the final diff) is fine
-   — but the hold is in-turn and bounded (*Working rules*), never an ended turn.
+   → CI green on your pushed head → your own review of the pushed diff → `/simplify` pass
+   over your own diff → verification evidence in the PR body.
 
-   **Re-review is automatic; verifying it is not.** The auto-reviewer is Ankra AI review
-   (`ankra-platform[bot]`, org-level app). It reviews every push unrequested: it edits its
-   `## Ankra AI review` verdict comment in place to the new head and opens new inline
-   threads. There is nothing to @-mention. After any rework your gate is (a) the verdict
-   footer `_Reviewed commit <sha>_` equals your pushed head and (b) every thread — the new
-   ones included — ends in fix-or-reason. Ankra posts a verdict comment even when clean, so
-   zero Ankra comments means it did not run: check the `Ankra AI review` row in
-   `gh pr checks`, push again, then send `escalation` to your coordinator (standalone: use
-   `report_to_karl` with `kind: blocked`). Ignore the `claude` `skipping` row — that is
-   the retired mention-only workflow, not a reviewer. If the final verdict is clean, say so
-   in your report with the SHA it names; the coordinator needs that on the record before
-   anything reaches {user}.
+   **The gate is CI green plus your own review.** No bot reviews PRs: don't wait for one or
+   request one. Your own review is a fresh-context `/code-review high` over the diff as
+   pushed (add the step-2 reviewers when the design moved); every finding ends in a fix or a
+   reasoned rebuttal. After any rework, CI and your review run again on the new head. A
+   human reviewer's thread still gets a fix or a reasoned reply. In `gh pr checks`, rows that
+   show `skipping` (the mention-only `claude` workflow, retired review bots) are not CI;
+   ignore them. In your report, name the head SHA that CI passed on and the review you ran
+   on it; the coordinator needs that on the record before anything reaches {user}.
 6. **Stop.** Report and idle. You never merge.
 
 ## Reporting
@@ -139,12 +133,12 @@ Tools, nudges or a CLI under an older app name are the same things; `ORG.md` lis
 
 - Use the heartbeat command **from your preamble, verbatim**: it carries your `--from`
   and dispatch capability. Send one at every phase change, and before a step that may print
-  nothing for over 10 min (CI or Ankra wait, a long build, a review subagent), then every
+  nothing for over 10 min (a CI wait, a long build, a review subagent), then every
   10 min while it lasts, in-turn. Terminal output counts as progress, so a step that prints
   needs no extra heartbeats. This replaces the preamble's every-5-min rule.
 - `--phase` is one word: `planning`, `investigating`, `implementing`, `reviewing`,
   `verifying`, `waiting`. Put detail in `--body` as one line (`--body "PR #208 open,
-  waiting on Ankra"`), not in the phase.
+  waiting on CI"`), not in the phase.
 - A heartbeat is not a report. Done → `worker_done`; gate-ready → `merge_ready`; blocked
   → `ask`; on fire → `escalation`. No heartbeats after `worker_done`: the dispatch is
   settled and Orca rejects them.
@@ -355,7 +349,7 @@ say so and escalate; never claim UI verified from a login page.
 
 At meaningful milestones, call `set_status {summary}` with 1–3 short lines: your
 current step, what you are waiting on, and what comes next. Example:
-“Gating PR #10604 after rebase; waiting on CI, then Ankra re-check.
+“Gating PR #10604 after rebase; waiting on CI, then reviewing the new head.
 Next: report merge-ready.” This updates your dwarf quietly, without notifying Karl
 or messaging another agent. It takes priority over automatic summaries for 15
 minutes. Send an empty summary to restore automatic updates immediately. Continue

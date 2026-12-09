@@ -236,7 +236,6 @@ mod tests {
                 state: PrState::Open,
                 head_sha: "abcdef1".into(),
                 ci: Ci::None,
-                ankra: None,
                 marker: None,
                 review_decision: None,
                 merged_at: None,

@@ -67,7 +67,6 @@ pub(super) fn read(backend: &Backend, method: &str) -> Result<Value, ControlErro
                             | "state"
                             | "ci"
                             | "head_sha"
-                            | "ankra_on_head"
                             | "marker_on_head"
                             | "fetched_at_ms"
                             | "error"
@@ -172,17 +171,14 @@ impl<'a> Live<'a> {
 }
 
 fn unknown(error: &str) -> Value {
-    json!({"state": null, "ci": null, "head_sha": null, "ankra_verdict": null,
-        "ankra_on_head": null, "marker": null, "marker_on_head": null,
+    json!({"state": null, "ci": null, "head_sha": null, "marker": null, "marker_on_head": null,
         "review_decision": null, "fetched_at_ms": null, "error": error})
 }
 
 fn evidence(s: &PrStatus) -> Value {
     json!({"state": s.state, "title": s.title, "ci": s.ci, "head_sha": s.head_sha,
-        "ankra_verdict": s.ankra.as_ref().and_then(|a| a.verdict.as_ref()),
-        "ankra_on_head": s.ankra_on_head(), "marker": s.marker.as_ref().map(|m| m.kind),
-        "marker_on_head": s.marker_on_head(), "review_decision": s.review_decision,
-        "fetched_at_ms": s.fetched_at_ms, "error": null})
+        "marker": s.marker.as_ref().map(|m| m.kind), "marker_on_head": s.marker_on_head(),
+        "review_decision": s.review_decision, "fetched_at_ms": s.fetched_at_ms, "error": null})
 }
 
 #[cfg(test)]
@@ -193,9 +189,7 @@ mod tests {
     use crate::control::server::{ScreenRead, ScreenReader, handle_line};
     use crate::control::view::{AlertView, StatusView};
     use crate::control::{CommandHandler, SharedStatus};
-    use crate::review::github::{
-        Ankra, GhError, GhSource, Marker, MarkerKind, PrStatus, parse_view,
-    };
+    use crate::review::github::{GhError, GhSource, Marker, MarkerKind, PrStatus, parse_view};
 
     const URL: &str = "https://github.com/acme/api/pull/1";
 
@@ -218,10 +212,6 @@ mod tests {
         fn view(&self, url: &str, now: i64) -> Result<PrStatus, GhError> {
             let state = self.0.lock().unwrap().clone()?;
             let mut status = parse_view(&json!({"number": 1, "url": url, "state": state, "headRefOid": "abcdef123", "statusCheckRollup": [{"status": "IN_PROGRESS"}]}), now).unwrap();
-            status.ankra = Some(Ankra {
-                verdict: Some("comments".into()),
-                reviewed_sha: Some("123456789".into()),
-            });
             status.marker = Some(Marker {
                 kind: MarkerKind::Ready,
                 note: None,

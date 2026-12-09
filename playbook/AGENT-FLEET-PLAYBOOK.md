@@ -44,11 +44,9 @@ Check live rather than trusting a table: `orca status --json` (runtime must be r
 
 - Worktrees live at `~/orca/workspaces/<repo>/<name>`; clan repos have base ref `origin/main`.
 - GitHub: `gylleus` is {user} _and_ every clan agent. Colleagues' logins: `ORG.md`.
-- **Ankra** (`ankra-platform[bot]`) auto-reviews every PR on open and on every push. It posts
-  one `## Ankra AI review` comment with a `**Verdict: …**` line, edited in place to the latest
-  head (`_Reviewed commit <sha>_` footer), plus inline `[high]/[medium]/[low]` threads per
-  push. Advisory: its `gh pr checks` row shows a neutral `skipping`. The `claude` row next to
-  it is a retired workflow; ignore it.
+- **No bot reviews PRs.** The worker's own review is the review (core principles 3 and 5). In
+  `gh pr checks`, `skipping` rows from retired review bots and the mention-only `claude`
+  workflow are not CI; ignore them.
 - Tickets: Linear (team key in `ORG.md`). Orca's Linear integration is connected.
   Coordinators pass `linear_issue` to `spawn_session` to link the worktree to its ticket.
 - **The Ledger** is the clan's shared knowledge store (the `ledger` MCP server). Search it
@@ -68,27 +66,28 @@ Check live rather than trusting a table: `orca status --json` (runtime must be r
    (`--no-parent` for independent tracks; child lineage only for genuinely stacked work).
 3. **Fresh context is the review.** Reviewers are subagents inside the worker
    (`claudemd-style-reviewer`, `comment-style-auditor`, `/code-review high`, all on Opus 5.5,
-   never Fable) plus Ankra. A reviewer must independently verify the plan's load-bearing
-   facts against the code; wrong facts are the top killer.
+   never Fable). A reviewer must independently verify the plan's load-bearing facts against
+   the code; wrong facts are the top killer.
    - On expensive-if-wrong tracks, add a `codex` review lane: `codex exec --sandbox read-only
 < /dev/null` (never `--full-auto`; without `< /dev/null` it blocks forever on stdin). It
-     reviews the uncommitted working tree, which the PR bot cannot see. Claim complementary
-     coverage, name which lane saw which artifact, and read the transcript before crediting
-     a catch.
+     reviews the uncommitted working tree. Claim complementary coverage, name which lane saw
+     which artifact, and read the transcript before crediting a catch.
    - Write review transcripts outside the worktree, or `git add -A` commits them.
    - No review lane can run the test suite (sandboxes block the toolchain), so every
      green-test claim is the author's. Say so in the PR body.
 4. **{user} merges. The coordinator never proposes a merge.** Workers drive a PR to green, send
-   `merge_ready` and stop. The coordinator runs the gate (fetch threads, read them, decide) as
-   separate steps, never chained with a merge, and reports the result as a fact.
+   `merge_ready` and stop. The coordinator runs the gate (CI on the head, the worker's review
+   evidence, any human reviewer's threads, then decide) as separate steps, never chained with
+   a merge, and reports the result as a fact.
    - Never ask {user} whether to merge: no question, no picker, no "ready to land?".
    - Merge only when {user} raises it themselves, unprompted, in their own words. A passing gate, a
      worker asking or a GO scoped to "build X" is not that.
    - Ambiguous wording takes the conservative reading.
-5. **An Ankra verdict is not "CI green", and silence is not a clean review.** After any push,
-   the gate is: verdict footer SHA == PR head, and every thread (new ones included) ends in a
-   fix or a reason. Zero Ankra comments means it didn't run; check its row in
-   `gh pr checks` (a push re-triggers it). Never surface a PR to {user} before this holds.
+5. **The PR gate is CI green plus the worker's own review, both on the current head.** After
+   any push: CI green on the PR head, and a fresh-context review of that head (`/code-review
+   high` at least) with every finding ended in a fix or a reason, as are any human reviewer's
+   threads. No bot reviews PRs; never wait for one or request one. Never surface a PR to
+   {user} before this holds.
 6. **Check what exists before building.** Search the Ledger and run `orca orchestration
    task-list --brief --json` before spawning a decision track, and `gh pr list --repo
    <org>/<r> --state open --search "<symptom>"` before writing a fix: colleagues are a
@@ -206,9 +205,10 @@ sits unsubmitted at the `❯` prompt or behind the Bypass Permissions modal. `te
 4. **Implement** in the worktree: own venv/node_modules inside it, a track-derived port range
    (track 423 owns 42300–42399), shared dev DBs read-only. Gate per repo's CLAUDE.md/CI (known gates
    are in `ORG.md`). Heartbeat throughout (`_AGENT_PROTOCOL.md` _Heartbeats_).
-5. **PR gates.** Title `<TICKET>-<n>: <title>` → Ankra verdict → answer every thread → after
-   rework, Ankra's pass on the new head → `/simplify` deletion pass → verification evidence in
-   the PR body. **No nit rounds:** when your gate review says APPROVE with only low or medium
+5. **PR gates.** Title `<TICKET>-<n>: <title>` → CI green on the head → the worker's own
+   review of the pushed diff, every finding fixed or rebutted → after rework, CI and that
+   review again on the new head → `/simplify` deletion pass → verification evidence in the PR
+   body. **No nit rounds:** when your gate review says APPROVE with only low or medium
    items, the worker fixes them in place before `merge_ready`; a REWORK file is for blocking
    findings. E2E means at least one working path returning real data. UI changes need a
    real browser pass; if auth blocks it, say so and escalate.
@@ -308,9 +308,9 @@ comment) so it describes the design as it now stands, then marks it.
 - It is a status, not a request: it never asks {user} to merge.
 - A push after the marker invalidates it: update it or say the PR left the gate.
 - Shape: the marker; `## Why` (goal and each design decision with what forced it); what the PR
-  does as it stands; what was verified (CI with head SHA, threads closed, verdict with its
-  SHA); the evidence headline; surviving risks and declined items; what merging triggers
-  (deploy, cron window, dependencies).
+  does as it stands; what was verified (CI with head SHA, the review run on that SHA, human
+  threads closed); the evidence headline; surviving risks and declined items; what merging
+  triggers (deploy, cron window, dependencies).
 - Read the current body first and edit with `gh pr edit <n> --body-file -`. Sign with your
   name and the disclosure: `— Bram Namewright, {user}'s AI agent`. `fleet-sweep.sh` reads each PR's first line.
 - After verifying the gate and setting a `✅` marker, the coordinator hands over:
@@ -463,7 +463,7 @@ evidence is dropping. Never double-execute writes: dry-run diff the intended mut
 | Worker idle, brief parked at `❯` though the receipt says `ready`       | Read the tail after every start; accept the permissions modal, submit the brief                        |
 | Worker has no tooling                                                  | `direnv allow <worktree>` right after start                                                            |
 | Huge PR diff in one file nobody wrote                                  | A tool transcript was committed. Transcripts go outside the worktree; `git status` before `git add -A` |
-| Verdict quoted against the wrong head                                  | Compare the verdict's `_Reviewed commit <sha>_` footer to the PR head                                  |
+| Review or CI quoted against an older head                              | State the head SHA the review and CI ran on; compare it to the PR head                                 |
 | PRs merged without {user}                                                | Never ask about merging; merge only when {user} raises it unprompted                                     |
 | Two workers built the same thing                                       | `task-list --brief` and `gh pr list --search` before spawning                                          |
 | Author idle after posting a plan / reviewer idle after an edited reply | Post replies, not edits; the coordinator shuttles                                                      |

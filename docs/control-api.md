@@ -316,13 +316,13 @@ templates (`stronghold playbook attendant-brief`, MCP `attendant_brief`/`kickoff
 
 Returns the same rows as the Reviews dock tab, oldest mark first. Each entry includes
 `repo`, `number`, `title`, `summary`, the marking agent, `marked_ms`, GitHub `state`, `ci`,
-`head_sha`, `ankra_verdict`, `ankra_sha`, `ankra_on_head`, `marker`, `marker_sha`,
-`marker_on_head`, `review_decision`, `updated_since_review`, and `fetched_at_ms`.
+`head_sha`, `marker`, `marker_sha`, `marker_on_head`, `review_decision`,
+`updated_since_review`, and `fetched_at_ms`.
 
 `section` is `ready`, `needs_look`, or `not_ready`; `reason` explains warnings. Drafts and
 explicit not-ready markers stay in the collapsed Not ready section. Automatically discovered
 PRs are Ready when the PR-body ready marker names the current head; otherwise they need a look.
-Explicit tool/CLI marks retain their existing CI, Ankra and stale-marker checks. `count` includes all listed rows; `ready_count` and
+Explicit tool/CLI marks retain their existing CI and stale-marker checks. `count` includes all listed rows; `ready_count` and
 `needs_look_count` are the two badge numbers. Resolved entries are hidden; merged/closed
 entries leave after the existing grace period.
 
@@ -337,9 +337,8 @@ including section and reason. Review alerts still receive live PR evidence when 
      "number":255,"title":"api: gate legacy config retirement","summary":null,
      "agent":{"id":"term:term_…","label":"…","live":true},"agent_handle":null,
      "source":"cli","marked_ms":…,"state":"open","ci":{"state":"passing","total":9},
-     "head_sha":"92b1c94…","ankra_verdict":"comments","ankra_on_head":false,
-     "marker":"ready","marker_on_head":false,"review_decision":null,"error":null,
-     "updated_since_review":false}]}}
+     "head_sha":"92b1c94…","marker":"ready","marker_on_head":false,
+     "review_decision":null,"error":null,"updated_since_review":false}]}}
 ```
 
 ## Action methods

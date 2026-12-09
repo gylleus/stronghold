@@ -418,7 +418,6 @@ mod tests {
             state,
             head_sha: "abc".into(),
             ci: Ci::None,
-            ankra: None,
             marker: None,
             review_decision: None,
             merged_at: None,

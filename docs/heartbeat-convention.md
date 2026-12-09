@@ -38,13 +38,13 @@ this page, because the capability flag is per dispatch.
 
 - **At every phase change.** Send a heartbeat when you move into a new phase.
 - **Before a quiet wait.** Before a step that may print nothing for over
-  10 min (a CI or Ankra wait, a long build, a review subagent), send one, and
+  10 min (a CI wait, a long build, a review subagent), send one, and
   another every 10 min while it lasts, from inside the turn. Terminal output
   counts as progress, so a step that prints needs no extra heartbeats.
   Orca's preamble still says every 5 min; the whip needs less.
 - **`--phase` is one word** from this list: `planning`, `investigating`,
   `implementing`, `reviewing`, `verifying`, `waiting`. Put detail in
-  `--body` (one line, for example `--body "PR #208 open, waiting on Ankra"`),
+  `--body` (one line, for example `--body "PR #208 open, waiting on CI"`),
   not in the phase. Stronghold shows the phase on the node and the body in the
   detail pane.
 - **Heartbeats are not reports.** A finished task gets `worker_done`, a PR

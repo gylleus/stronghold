@@ -1,27 +1,5 @@
 {
   "body": "## Why\n\n(body trimmed for the fixture)\n",
-  "comments": [
-    {
-      "author": {
-        "login": "linear-code"
-      },
-      "authorAssociation": "NONE",
-      "body": "<!-- linear-linkback --> (trimmed)",
-      "createdAt": "2026-09-28T11:50:53Z",
-      "id": "IC_kwDOSJihI88AAAABXdXgeA",
-      "url": "https://github.com/acme/web/pull/130#issuecomment-5869265016"
-    },
-    {
-      "author": {
-        "login": "ankra-platform"
-      },
-      "authorAssociation": "NONE",
-      "body": "<!-- ankra-ai:section:review -->\n\n## Ankra AI review\n\n**Verdict: comments.**\n\n(review text trimmed for the fixture)\n\n_Reviewed commit d15af08348b1. This review is read-only and advisory._",
-      "createdAt": "2026-09-28T11:51:18Z",
-      "id": "IC_kwDOSJihI88AAAABXdX2aQ",
-      "url": "https://github.com/acme/web/pull/130#issuecomment-5869270633"
-    }
-  ],
   "headRefOid": "d15af08348b18238b4a025512ee5d62b93758d4b",
   "isDraft": false,
   "mergedAt": null,

@@ -2348,7 +2348,7 @@ fn alerts_lists_the_inbox_with_read_state() {
 fn clan_status_includes_live_review_evidence_in_text_and_json() {
     let queue = json!({"entries": [{"url": "https://github.com/o/r/pull/1", "state": "open",
         "ci": {"state": "pending", "pending": 1, "total": 1},
-        "ankra_on_head": false, "marker_on_head": true}], "github": {"available": true}});
+        "marker_on_head": true}], "github": {"available": true}});
     let status = json!({"ready": false, "clan": status_view().clan, "review_queue": queue});
     let mut server = McpServer::new(
         FakeControl::default()
@@ -2359,7 +2359,7 @@ fn clan_status_includes_live_review_evidence_in_text_and_json() {
     assert!(!is_error(&result), "{}", text(&result));
     assert_eq!(result["structuredContent"]["review_queue"], queue);
     assert!(text(&result).contains("https://github.com/o/r/pull/1 · open · CI running"));
-    assert!(text(&result).contains("Ankra on head: no · marker on head: yes"));
+    assert!(text(&result).contains("CI running (1 of 1 checks pending) · marker on head: yes"));
 }
 
 #[test]
@@ -3753,7 +3753,7 @@ fn set_status_is_attributed_persistent_clearable_and_does_not_notify() {
     let reply = call(
         &mut server,
         "set_status",
-        json!({"summary":"Gating PR #10604 after rebase; waiting on CI. Next: Ankra re-check."}),
+        json!({"summary":"Gating PR #10604 after rebase; waiting on CI. Next: report merge-ready."}),
     );
     assert!(!is_error(&reply), "{}", text(&reply));
     let root = dir.path().join("status-summaries");
@@ -3795,7 +3795,7 @@ fn set_status_is_attributed_persistent_clearable_and_does_not_notify() {
 fn progress_summary_is_exposed_in_get_and_list_agents() {
     let mut view = status_view();
     let summary = crate::status_summary::Summary {
-        text: "Waiting on CI. Next: Ankra re-check.".into(),
+        text: "Waiting on CI. Next: report merge-ready.".into(),
         updated_at_ms: NOW - 60_000,
         source: "auto".into(),
     };
