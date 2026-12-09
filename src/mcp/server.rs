@@ -66,7 +66,7 @@ flag, content hash).
 
 Review queue: Stronghold automatically discovers open PRs on dwarf worktree branches and PR URLs \
 in reports to Karl. mark_pr_ready {pr_url, summary?} is optional and adds a handover summary. \
-review_queue lists what is waiting, with CI, Ankra and ready-marker state.\n\
+review_queue lists what is waiting, with CI and ready-marker state.\n\
 For daily standup notes, call standup (also a prompt): it gathers read-only evidence and \
 writing rules for a short Yesterday / Today / Blockers report in {user}’s voice.
 

@@ -1,6 +1,5 @@
 //! A PR's state on GitHub, read with `gh pr view --json` (read-only): open/draft/merged/closed,
-//! CI, the Ankra review verdict and the SHA it reviewed, the coordinator's ready marker (first
-//! body line) and the review decision.
+//! CI, the coordinator's ready marker (first body line) and the review decision.
 
 use std::io::Read;
 use std::path::Path;
@@ -14,13 +13,10 @@ use crate::orca::client::resolve_binary;
 
 /// Fields `gh pr view --json` is asked for.
 pub const GH_FIELDS: &str = "number,title,state,isDraft,headRefOid,mergedAt,url,body,\
-reviewDecision,statusCheckRollup,comments";
+reviewDecision,statusCheckRollup";
 /// How long one `gh` call may take before it is killed.
 pub const GH_TIMEOUT: Duration = Duration::from_secs(45);
-/// Author login of Ankra's review comment (the REST name carries `[bot]`).
-const ANKRA_LOGIN: &str = "ankra-platform";
-const ANKRA_HEADING: &str = "## Ankra AI review";
-/// Check runs that never gate a PR: Ankra's advisory row and the retired `claude` workflow.
+/// Check runs of retired review bots that never gate a PR; their rows still show as skipping.
 const IGNORED_CHECKS: &[&str] = &["Ankra AI review", "claude"];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -48,7 +44,7 @@ impl PrState {
     }
 }
 
-/// CI across the PR's checks (Ankra's and the retired `claude` row are ignored).
+/// CI across the PR's checks (retired review bots' rows are ignored).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "state", rename_all = "snake_case")]
 pub enum Ci {
@@ -91,15 +87,6 @@ impl Ci {
     }
 }
 
-/// Ankra's `## Ankra AI review` comment.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Ankra {
-    /// The `**Verdict: …**` text without trailing punctuation, e.g. `comments`, `looks good`.
-    pub verdict: Option<String>,
-    /// From the `_Reviewed commit <sha>` footer.
-    pub reviewed_sha: Option<String>,
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum MarkerKind {
@@ -128,7 +115,6 @@ pub struct PrStatus {
     pub state: PrState,
     pub head_sha: String,
     pub ci: Ci,
-    pub ankra: Option<Ankra>,
     pub marker: Option<Marker>,
     /// `APPROVED`, `CHANGES_REQUESTED` or `REVIEW_REQUIRED`; `None` when GitHub gives none.
     pub review_decision: Option<String>,
@@ -137,32 +123,10 @@ pub struct PrStatus {
 }
 
 impl PrStatus {
-    /// Whether Ankra's review is of the current head. `None` without a review or footer.
-    pub fn ankra_on_head(&self) -> Option<bool> {
-        let sha = self.ankra.as_ref()?.reviewed_sha.as_deref()?;
-        Some(same_sha(sha, &self.head_sha))
-    }
-
     /// Whether the ready marker names the current head. `None` without a marker or SHA.
     pub fn marker_on_head(&self) -> Option<bool> {
         let sha = self.marker.as_ref()?.sha.as_deref()?;
         Some(same_sha(sha, &self.head_sha))
-    }
-
-    /// `Ankra: comments`, `Ankra: looks good (stale)`, `Ankra: no review`.
-    pub fn ankra_text(&self) -> String {
-        match &self.ankra {
-            None => "Ankra: no review".into(),
-            Some(a) => {
-                let verdict = a.verdict.as_deref().unwrap_or("no verdict");
-                let stale = if self.ankra_on_head() == Some(false) {
-                    " (stale)"
-                } else {
-                    ""
-                };
-                format!("Ankra: {verdict}{stale}")
-            }
-        }
     }
 
     /// `✅ ready`, `⏸ not ready (stale)`, `no marker`.
@@ -215,11 +179,6 @@ pub fn parse_view(json: &Value, fetched_at_ms: i64) -> Result<PrStatus, String> 
         .and_then(Value::as_array)
         .map(Vec::as_slice)
         .unwrap_or(&[]);
-    let comments = json
-        .get("comments")
-        .and_then(Value::as_array)
-        .map(Vec::as_slice)
-        .unwrap_or(&[]);
     Ok(PrStatus {
         number,
         title: str_field("title").unwrap_or_default().to_owned(),
@@ -227,7 +186,6 @@ pub fn parse_view(json: &Value, fetched_at_ms: i64) -> Result<PrStatus, String> 
         state,
         head_sha: str_field("headRefOid").unwrap_or_default().to_owned(),
         ci: ci_of(checks),
-        ankra: ankra_of(comments),
         marker: str_field("body").and_then(parse_marker),
         review_decision: str_field("reviewDecision")
             .filter(|d| !d.is_empty())
@@ -279,45 +237,6 @@ pub fn ci_of(checks: &[Value]) -> Ci {
         (_, f, _) if f > 0 => Ci::Failing { failed: f, total },
         (_, _, p) if p > 0 => Ci::Pending { pending: p, total },
         _ => Ci::Passing { total },
-    }
-}
-
-/// Ankra's review comment: the newest comment by Ankra that has its heading.
-pub fn ankra_of(comments: &[Value]) -> Option<Ankra> {
-    let body = comments.iter().rev().find_map(|c| {
-        let login = c.pointer("/author/login").and_then(Value::as_str)?;
-        let body = c.get("body").and_then(Value::as_str)?;
-        (login.trim_end_matches("[bot]") == ANKRA_LOGIN && body.contains(ANKRA_HEADING))
-            .then_some(body)
-    })?;
-    Some(parse_ankra(body))
-}
-
-/// The verdict and reviewed SHA of an Ankra review body.
-pub fn parse_ankra(body: &str) -> Ankra {
-    let verdict = body.lines().find_map(|l| {
-        let rest = l.trim().trim_start_matches('*').trim_start();
-        let rest = rest.strip_prefix("Verdict:")?;
-        let v = rest
-            .trim()
-            .trim_end_matches('*')
-            .trim_end_matches(['.', ':'])
-            .trim();
-        (!v.is_empty()).then(|| v.to_owned())
-    });
-    let reviewed_sha = body.lines().find_map(|l| {
-        let at = l.find("Reviewed commit")?;
-        let rest = l[at + "Reviewed commit".len()..].trim_start();
-        let sha: String = rest
-            .trim_start_matches('`')
-            .chars()
-            .take_while(char::is_ascii_hexdigit)
-            .collect();
-        (sha.len() >= 7).then_some(sha)
-    });
-    Ankra {
-        verdict,
-        reviewed_sha,
     }
 }
 
@@ -647,7 +566,7 @@ mod tests {
     }
 
     #[test]
-    fn stale_ankra_and_stale_ready_marker() {
+    fn stale_ready_marker() {
         let s = parse_view(&fixture("pr_ready_marker_stale.json"), 7).unwrap();
         assert_eq!(s.number, 255);
         assert_eq!(s.title, "recs: gate legacy config retirement");
@@ -657,13 +576,8 @@ mod tests {
         assert_eq!(
             s.ci,
             Ci::Passing { total: 9 },
-            "Ankra's neutral row is ignored"
+            "a retired review bot's row is ignored"
         );
-        let ankra = s.ankra.clone().unwrap();
-        assert_eq!(ankra.verdict.as_deref(), Some("comments"));
-        assert_eq!(ankra.reviewed_sha.as_deref(), Some("42ee4463fb6c"));
-        assert_eq!(s.ankra_on_head(), Some(false));
-        assert_eq!(s.ankra_text(), "Ankra: comments (stale)");
         let marker = s.marker.clone().unwrap();
         assert_eq!(marker.kind, MarkerKind::Ready);
         assert_eq!(marker.sha.as_deref(), Some("72179e7"));
@@ -675,11 +589,9 @@ mod tests {
     }
 
     #[test]
-    fn ankra_on_head_without_marker() {
-        let s = parse_view(&fixture("pr_ankra_on_head.json"), 0).unwrap();
+    fn open_without_marker() {
+        let s = parse_view(&fixture("pr_no_marker.json"), 0).unwrap();
         assert_eq!(s.state, PrState::Open);
-        assert_eq!(s.ankra_on_head(), Some(true));
-        assert_eq!(s.ankra_text(), "Ankra: comments");
         assert_eq!(s.marker, None);
         assert_eq!(s.marker_text(), "no marker");
         assert!(matches!(s.ci, Ci::Passing { .. }));
@@ -702,7 +614,6 @@ mod tests {
         );
         assert!(marker.note.unwrap().starts_with("stashed liquid schemas"));
         assert_eq!(merged.marker_on_head(), Some(true));
-        assert_eq!(merged.ankra.unwrap().verdict.as_deref(), Some("looks good"));
     }
 
     #[test]
@@ -764,14 +675,11 @@ mod tests {
         assert_eq!(m.kind, MarkerKind::Ready);
         assert_eq!(m.note.as_deref(), Some("CI green, threads closed"));
         assert_eq!(m.sha.as_deref(), Some("72179e7"));
-        let m = parse_marker("⏸ **Not ready** — Ankra has not reviewed the new head (ABCDEF1234)")
-            .unwrap();
+        let m =
+            parse_marker("⏸ **Not ready** — CI has not run on the new head (ABCDEF1234)").unwrap();
         assert_eq!(m.kind, MarkerKind::NotReady);
         assert_eq!(m.sha.as_deref(), Some("abcdef1234"));
-        assert_eq!(
-            m.note.as_deref(),
-            Some("Ankra has not reviewed the new head")
-        );
+        assert_eq!(m.note.as_deref(), Some("CI has not run on the new head"));
         let m = parse_marker("⏸️ **Not ready** — waiting on a deploy").unwrap();
         assert_eq!(m.kind, MarkerKind::NotReady);
         assert_eq!(m.sha, None);
@@ -789,29 +697,7 @@ mod tests {
     }
 
     #[test]
-    fn ankra_bodies_and_shas() {
-        let a = parse_ankra(
-            "## Ankra AI review\n\n**Verdict: looks good.**\n\n_Reviewed commit `d15af08348b1`._",
-        );
-        assert_eq!(a.verdict.as_deref(), Some("looks good"));
-        assert_eq!(a.reviewed_sha.as_deref(), Some("d15af08348b1"));
-        let a = parse_ankra("## Ankra AI review\nno verdict yet");
-        assert_eq!(
-            a,
-            Ankra {
-                verdict: None,
-                reviewed_sha: None
-            }
-        );
-        let comments = [
-            json!({"author": {"login": "ankra-platform[bot]"}, "body": "## Ankra AI review\n**Verdict: blocking.**\n_Reviewed commit 1234567._"}),
-            json!({"author": {"login": "gylleus"}, "body": "## Ankra AI review (quoted)"}),
-        ];
-        assert_eq!(
-            ankra_of(&comments).unwrap().verdict.as_deref(),
-            Some("blocking")
-        );
-        assert_eq!(ankra_of(&comments[1..]), None);
+    fn shas_match_by_prefix() {
         assert!(same_sha("92b1c94", "92B1C9463BF2"));
         assert!(!same_sha("92b1c9", "92b1c9463bf2"), "too short to trust");
         assert!(!same_sha("72179e7", "92b1c9463bf2"));

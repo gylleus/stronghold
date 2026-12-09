@@ -227,7 +227,7 @@ pub const ACTIONS: &[Action] = &[
         ActionId::ReviewQueue,
         "review_queue",
         "Reviews",
-        "pr pull request ready review github merge ankra queue",
+        "pr pull request ready review github merge queue",
         Some("⌘R"),
     ),
     action(

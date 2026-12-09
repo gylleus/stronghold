@@ -186,7 +186,6 @@ mod tests {
             state,
             head_sha: "abcdef123456".into(),
             ci: Ci::None,
-            ankra: None,
             marker,
             review_decision: None,
             merged_at: None,

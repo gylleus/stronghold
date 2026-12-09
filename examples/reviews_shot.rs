@@ -104,7 +104,7 @@ impl egui_dock::TabViewer for Viewer<'_> {
 
 fn main() -> eframe::Result {
     env_logger::init();
-    use stronghold::review::github::{Ankra, Ci, Marker, MarkerKind, PrState, PrStatus};
+    use stronghold::review::github::{Ci, Marker, MarkerKind, PrState, PrStatus};
     let now = 20 * 86_400_000;
     let mut queue = ReviewQueue::default();
     for (number, days, title) in [
@@ -127,17 +127,12 @@ fn main() -> eframe::Result {
             state: PrState::Open,
             head_sha: "abcdef123456789".into(),
             ci: Ci::Passing { total: 18 },
-            ankra: Some(Ankra {
-                verdict: Some("comments".into()),
-                reviewed_sha: Some("abcdef123456789".into()),
-            }),
             marker: None,
             review_decision: Some("REVIEW_REQUIRED".into()),
             merged_at: None,
             fetched_at_ms: now,
         };
         if number == 8952 {
-            status.ankra.as_mut().unwrap().reviewed_sha = Some("0123456789abcde".into());
             status.marker = Some(Marker {
                 kind: MarkerKind::Ready,
                 sha: Some("0123456789abcde".into()),
@@ -145,7 +140,10 @@ fn main() -> eframe::Result {
             });
         }
         if number == 10547 {
-            status.ankra.as_mut().unwrap().verdict = Some("changes requested".into());
+            status.ci = Ci::Failing {
+                failed: 1,
+                total: 18,
+            };
         }
         if number == 869 {
             status.state = PrState::Draft;

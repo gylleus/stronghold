@@ -29,7 +29,7 @@ agent sits watching for events.
 
 | Question | Decision |
 |---|---|
-| Shape | Option C, a hybrid. Stronghold owns cards, lanes, rules and claims. A card can link to a Linear issue. Some lanes are fed by facts Stronghold already tracks (PR state, CI, Ankra, merges). |
+| Shape | Option C, a hybrid. Stronghold owns cards, lanes, rules and claims. A card can link to a Linear issue. Some lanes are fed by facts Stronghold already tracks (PR state, CI, merges). |
 | Where it lives in the UI | A view of its own, next to the hold's 2D and 3D views and the file viewer: `2D \| 3D preview \| Board`. It can pop out into a window like Files. |
 | Scope | One global board. Repo and project **tags** filter it. |
 | One card, one task | A card is one task, like a coordinator's campaign today. It may need several **tracks**, and the coordinator adds them as the work shows it needs them (Karl, 2026-12-07). Work that is really a different task becomes a new card in Backlog. |
@@ -109,7 +109,7 @@ A track:   building ──coordinator: ready──▶ in review ──pass──
   - **Pass:** Stronghold wakes the coordinator. It runs today's merge gate for that track
     (rewrites the PR description, sets the ready marker). The track then waits to be merged.
     It counts as ready only with a passing verdict on its head commit and, for GitHub repos, a
-    review queue that says Ready: CI green and an Ankra verdict on the head commit.
+    review queue that says Ready: CI green on the head commit.
 
   Either way, the reviewer then finishes.
 - **Merging a track** follows the merge policy:

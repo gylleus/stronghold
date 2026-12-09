@@ -245,7 +245,7 @@ mod tests {
             "https://github.com/o/r/pull/1",
             Ok(serde_json::from_value(json!({
                 "number":1,"title":"done","url":"https://github.com/o/r/pull/1", "state":"merged",
-                "head_sha":"abc", "ci":{"state":"none"}, "ankra":null,"marker":null,
+                "head_sha":"abc", "ci":{"state":"none"}, "marker":null,
                 "review_decision":null,"merged_at":null,"fetched_at_ms":2
             }))
             .unwrap()),

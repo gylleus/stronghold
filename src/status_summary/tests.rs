@@ -131,7 +131,7 @@ fn model_command_has_no_tools_hooks_or_persistence() {
 fn unchanged_screen_never_calls_model_and_failed_generation_keeps_previous_summary() {
     use serde_json::json;
     let dir = tempfile::tempdir().unwrap();
-    let evidence = "Gating PR #10604; waiting on CI. Next: Ankra re-check.";
+    let evidence = "Gating PR #10604; waiting on CI. Next: report merge-ready.";
     worker::generate(dir.path(), "a", &Cached::default(), evidence, |_| {
         Ok(json!({"result":evidence}))
     })
@@ -156,7 +156,7 @@ fn unchanged_screen_never_calls_model_and_failed_generation_keeps_previous_summa
         dir.path(),
         "a",
         &cached,
-        "CI passed; requesting Ankra",
+        "CI passed; running the self-review",
         |_| {
             update(dir.path(), "a", |c| {
                 c.explicit = Some(summary(
@@ -166,7 +166,7 @@ fn unchanged_screen_never_calls_model_and_failed_generation_keeps_previous_summa
                 ))
             })
             .unwrap();
-            Ok(json!({"result":"Requesting Ankra"}))
+            Ok(json!({"result":"Running the self-review"}))
         },
     )
     .unwrap();
