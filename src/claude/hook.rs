@@ -148,9 +148,11 @@ pub fn session_hook_installed(settings: &Value) -> bool {
         .any(is_our_hook)
 }
 
-/// Both mapping and pending-text hooks must be present after an upgrade.
+/// Mapping, pending-text and mail hooks must all be present after an upgrade.
 pub fn hook_installed(settings: &Value) -> bool {
-    session_hook_installed(settings) && prompt_hook_installed(settings)
+    session_hook_installed(settings)
+        && prompt_hook_installed(settings)
+        && crate::mail::hook::installed(settings)
 }
 
 pub fn prompt_hook_installed(settings: &Value) -> bool {
@@ -372,6 +374,8 @@ fn save_settings(path: &Path, settings: &Value) -> Result<Option<PathBuf>> {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HookCliOptions {
     pub settings: PathBuf,
+    /// Codex's `hooks.json` for the mail hooks; `None` when Codex isn't set up here.
+    pub codex_hooks: Option<PathBuf>,
     pub dry_run: bool,
 }
 
@@ -393,18 +397,26 @@ fn parse_options(args: &[String]) -> Result<HookCliOptions> {
     }
     Ok(HookCliOptions {
         settings: settings.unwrap_or_else(default_settings_path),
+        codex_hooks: crate::mail::hook::codex_hooks_path(),
         dry_run,
     })
 }
 
-/// Installs both scripts into `data_dir` and their three event entries.
+/// Installs both scripts into `data_dir`, their three event entries and the mail hooks, in
+/// Claude's settings and Codex's `hooks.json`.
 pub fn install(opts: &HookCliOptions, data_dir: &Path) -> Result<()> {
     let script = data_dir.join(HOOK_SCRIPT_NAME);
     let command = hook_command(&script);
     let mut settings = read_settings(&opts.settings)?.unwrap_or(Value::Object(Map::new()));
     let prompt_script = data_dir.join(PROMPT_HOOK_SCRIPT_NAME);
+    let mail_dir = data_dir.join(crate::mail::DIR);
+    let exe = std::env::current_exe()
+        .and_then(|e| e.canonicalize())
+        .context("locating the stronghold binary for the mail hooks")?;
     let changed = install_hook_entry(&mut settings, &command)?
-        | install_prompt_hook_entries(&mut settings, &hook_command(&prompt_script))?;
+        | install_prompt_hook_entries(&mut settings, &hook_command(&prompt_script))?
+        | crate::mail::hook::install_entries(&mut settings, &mail_dir, &exe)?;
+    install_codex_mail(opts, &mail_dir, &exe)?;
 
     if opts.dry_run {
         println!(
@@ -442,7 +454,7 @@ pub fn install(opts: &HookCliOptions, data_dir: &Path) -> Result<()> {
             println!("Backed up settings to {}", backup.display());
         }
         println!(
-            "Added session and prompt hooks to {}",
+            "Added session, prompt and mail hooks to {}",
             opts.settings.display()
         );
     } else {
@@ -451,13 +463,50 @@ pub fn install(opts: &HookCliOptions, data_dir: &Path) -> Result<()> {
     Ok(())
 }
 
-/// Removes our three event entries; the installed scripts are left in place.
+/// Codex trusts each new hook only after Karl approves it with `/hooks`.
+fn install_codex_mail(opts: &HookCliOptions, mail_dir: &Path, exe: &Path) -> Result<()> {
+    let Some(path) = &opts.codex_hooks else {
+        return Ok(());
+    };
+    let mut hooks = read_settings(path)?.unwrap_or(Value::Object(Map::new()));
+    if !crate::mail::hook::install_entries(&mut hooks, mail_dir, exe)? {
+        println!("{} already has the mail hooks", path.display());
+    } else if opts.dry_run {
+        println!("[dry run] would add the mail hooks to {}", path.display());
+    } else {
+        if let Some(backup) = save_settings(path, &hooks)? {
+            println!("Backed up Codex hooks to {}", backup.display());
+        }
+        println!(
+            "Added mail hooks to {}; approve them once in Codex with /hooks",
+            path.display()
+        );
+    }
+    Ok(())
+}
+
+/// Removes our event entries and mail hooks; the installed scripts are left in place.
 pub fn uninstall(opts: &HookCliOptions) -> Result<()> {
+    if let Some(path) = &opts.codex_hooks
+        && let Some(mut hooks) = read_settings(path)?
+        && crate::mail::hook::uninstall_entries(&mut hooks)
+    {
+        if opts.dry_run {
+            println!(
+                "[dry run] would remove the mail hooks from {}",
+                path.display()
+            );
+        } else {
+            save_settings(path, &hooks)?;
+            println!("Removed mail hooks from {}", path.display());
+        }
+    }
     let Some(mut settings) = read_settings(&opts.settings)? else {
         println!("{} does not exist; nothing to do", opts.settings.display());
         return Ok(());
     };
-    if !uninstall_hook_entry(&mut settings)? {
+    let mail = crate::mail::hook::uninstall_entries(&mut settings);
+    if !(uninstall_hook_entry(&mut settings)? | mail) {
         println!("{} has no Stronghold hook", opts.settings.display());
         return Ok(());
     }
@@ -470,7 +519,7 @@ pub fn uninstall(opts: &HookCliOptions) -> Result<()> {
         println!("Backed up settings to {}", backup.display());
     }
     println!(
-        "Removed session and prompt hooks from {}",
+        "Removed session, prompt and mail hooks from {}",
         opts.settings.display()
     );
     Ok(())
@@ -506,9 +555,9 @@ mod tests {
         let mut settings =
             json!({"hooks":{"PreToolUse":[orca.clone()],"PermissionRequest":[orca.clone()]}});
         install_hook_entry(&mut settings, CMD).unwrap();
-        assert!(!hook_installed(&settings));
+        assert!(!prompt_hook_installed(&settings));
         assert!(install_prompt_hook_entries(&mut settings, "stronghold-prompt-hook.sh").unwrap());
-        assert!(hook_installed(&settings));
+        assert!(prompt_hook_installed(&settings) && !hook_installed(&settings));
         assert!(!install_prompt_hook_entries(&mut settings, "stronghold-prompt-hook.sh").unwrap());
         for event in ["PreToolUse", "PermissionRequest"] {
             assert_eq!(settings["hooks"][event][0], orca);
@@ -763,6 +812,7 @@ mod tests {
 
     fn opts(settings: &Path, dry_run: bool) -> HookCliOptions {
         HookCliOptions {
+            codex_hooks: None,
             settings: settings.to_path_buf(),
             dry_run,
         }
@@ -840,6 +890,29 @@ mod tests {
         fs::write(&bad, "{not json").unwrap();
         assert!(install(&opts(&bad, false), &dir.path().join("d")).is_err());
         assert_eq!(fs::read_to_string(&bad).unwrap(), "{not json");
+    }
+
+    #[test]
+    fn install_adds_mail_hooks_after_codex_hooks_and_uninstall_restores_them() {
+        let dir = tempfile::tempdir().unwrap();
+        let codex = dir.path().join("hooks.json");
+        let original = json!({"hooks":{"Stop":[{"hooks":[{"type":"command","command":"orca"}]}]}});
+        fs::write(&codex, original.to_string()).unwrap();
+        let settings = dir.path().join("settings.json");
+        let opts = HookCliOptions {
+            codex_hooks: Some(codex.clone()),
+            ..opts(&settings, false)
+        };
+        install(&opts, &dir.path().join("d")).unwrap();
+        let v: Value = serde_json::from_str(&fs::read_to_string(&codex).unwrap()).unwrap();
+        assert!(crate::mail::hook::installed(&v));
+        assert_eq!(v["hooks"]["Stop"][0], original["hooks"]["Stop"][0]);
+        let claude: Value = serde_json::from_str(&fs::read_to_string(&settings).unwrap()).unwrap();
+        assert!(hook_installed(&claude));
+
+        uninstall(&opts).unwrap();
+        let v: Value = serde_json::from_str(&fs::read_to_string(&codex).unwrap()).unwrap();
+        assert_eq!(v, original);
     }
 
     #[test]

@@ -18,6 +18,7 @@ fn main() -> eframe::Result {
     }
     stronghold::legacy::carry_over_data_dir();
     let cli = stronghold::claude::hook::run_cli(&args)
+        .or_else(|| stronghold::mail::hook::run_cli(&args))
         .or_else(|| stronghold::control::client::run_cli(&args))
         .or_else(|| stronghold::mcp::run_cli(&args))
         .or_else(|| stronghold::mcp::standup::run_cli(&args))

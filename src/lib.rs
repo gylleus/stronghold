@@ -33,6 +33,7 @@ pub mod linear;
 pub mod links;
 pub mod logfile;
 pub mod login_path;
+pub mod mail;
 pub mod mcp;
 pub mod mcp_auth;
 pub mod mcp_servers;
