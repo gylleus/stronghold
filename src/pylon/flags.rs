@@ -10,10 +10,10 @@ use serde::{Deserialize, Serialize};
 pub enum Flag {
     /// The customer's message from `since_ms` has no answer from us.
     NeedsReply { since_ms: i64 },
-    /// We answered, but the issue still waits on us: we owe work.
+    /// We answered, but the issue still waits on us: we owe work, or it can close.
     FollowUp { since_ms: i64 },
-    /// No movement for `days` working days; `on_us` when it waits on us, else on the
-    /// customer (a candidate to nudge or close).
+    /// No movement for `days` working days; `on_us` when it waits on us, else it waits on
+    /// the customer or is on hold (a candidate to nudge or close).
     Stalled { days: u32, on_us: bool },
     /// The issue is on us and no dwarf, PR or Linear ticket covers it.
     Uncovered,
@@ -120,6 +120,8 @@ mod tests {
                 .collect(),
             links: vec![],
             url: None,
+            mine: true,
+            team: None,
         }
     }
 

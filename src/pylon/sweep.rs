@@ -74,7 +74,10 @@ pub fn run(
 ) -> Outcome {
     let mut errors = Vec::new();
     let mut findings = Vec::new();
-    for issue in issues.iter().filter(|i| i.state != "closed") {
+    let open = issues
+        .iter()
+        .filter(|i| i.state != "closed" && i.in_scope(settings));
+    for issue in open {
         let mut found = flags(issue, settings, now_ms, tz);
         let mut covered_by = Vec::new();
         let mut silent = Vec::new();
@@ -233,11 +236,14 @@ fn need(flag: &Flag, silent: &[String], now_ms: i64, tz: &TimeZone) -> String {
     match flag {
         Flag::NeedsReply { since_ms } => format!("reply to their message from {}", day(*since_ms)),
         Flag::FollowUp { since_ms } => {
-            format!("we answered {}, but it still waits on us", day(*since_ms))
+            format!(
+                "we answered {}, still on us: follow up or close",
+                day(*since_ms)
+            )
         }
         Flag::Stalled { days, on_us: true } => format!("no movement for {days} working days"),
         Flag::Stalled { days, on_us: false } => {
-            format!("waiting on the customer {days} working days: nudge or close")
+            format!("not on us, quiet {days} working days: nudge or close")
         }
         Flag::Uncovered if silent.is_empty() => "no dwarf, PR or Linear ticket on it".into(),
         Flag::Uncovered => format!("no live owner: {} went silent", silent.join(", ")),
@@ -332,6 +338,8 @@ mod tests {
             messages: vec![Message { at_ms, side: last }],
             links: vec![],
             url: None,
+            mine: true,
+            team: None,
         }
     }
 
@@ -390,6 +398,29 @@ mod tests {
             text.contains("\n#1 – Customer 1 – reply to their message from today; no live owner: dwarf Hedda went silent"),
             "{text}"
         );
+    }
+
+    #[test]
+    fn only_karls_issues_and_the_unassigned_issues_of_his_teams_count() {
+        let mut theirs = issue(1, "new", Side::Customer, MONDAY);
+        theirs.mine = false;
+        theirs.team = Some("Support rotation".into());
+        let mut lookup = Fake::default();
+        let alone = sweep(
+            &[theirs.clone()],
+            &mut lookup,
+            &mut State::default(),
+            MONDAY + 3_600_000,
+        );
+        assert!(alone.findings.is_empty());
+        assert_eq!(alone.verdict, Verdict::Quiet);
+        let settings = Settings {
+            teams: vec![" support rotation".into()],
+            ..Settings::default()
+        };
+        assert!(theirs.in_scope(&settings));
+        theirs.team = None;
+        assert!(!theirs.in_scope(&settings));
     }
 
     #[test]

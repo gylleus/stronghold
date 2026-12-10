@@ -1,7 +1,8 @@
 //! Reads the open Pylon issues through {user}'s logged-in Ego Lite browser: a fixed script run
-//! by `ego-browser nodejs` opens its own space, makes GET requests from a Pylon page (so the
-//! browser's session applies and no cookie or token is ever read), prints one result line and
-//! closes the space. Nothing in Pylon is clicked, typed or changed.
+//! by `ego-browser nodejs` opens its own space, loads Pylon's "My issues" view and reads the
+//! issue lists the app itself fetches there (so no request of its own is sent and no cookie or
+//! token is ever read), prints one result line and closes the space. Nothing in Pylon is
+//! clicked, typed or changed.
 
 use super::Issue;
 use serde::Deserialize;
@@ -53,10 +54,10 @@ pub fn fetch() -> std::result::Result<Vec<Issue>, FetchError> {
 }
 
 fn parse(stdout: &str, stderr: &str) -> std::result::Result<Vec<Issue>, FetchError> {
-    let Some(line) = stdout.lines().rev().find_map(|l| l.strip_prefix(MARK)) else {
-        let why = stderr
-            .lines()
-            .chain(stdout.lines())
+    // `ego-browser` prints the script's console output on stderr.
+    let lines = || stdout.lines().chain(stderr.lines());
+    let Some(line) = lines().rev().find_map(|l| l.strip_prefix(MARK)) else {
+        let why = lines()
             .rev()
             .find(|l| !l.trim().is_empty())
             .unwrap_or("no output");
@@ -85,6 +86,7 @@ mod tests {
                   \"messages\":[{\"at_ms\":1,\"side\":\"customer\"}]}]}\n";
         let issues = parse(ok, "").unwrap();
         assert_eq!((issues[0].number, issues[0].messages.len()), (4005, 1));
+        assert_eq!(parse("", ok), Ok(issues), "ego-browser logs on stderr");
         assert_eq!(
             parse("PYLON_WATCH_RESULT {\"signed_in\":false}", ""),
             Err(FetchError::SignedOut)
@@ -115,6 +117,10 @@ mod tests {
             ".press(",
             "document.cookie",
             "cookies(",
+            ".headers",
+            "fetch(",
+            "keyboard.",
+            "mouse.",
         ] {
             assert!(
                 !SCRIPT.contains(write),

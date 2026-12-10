@@ -50,6 +50,12 @@ pub struct Issue {
     pub links: Vec<String>,
     #[serde(default)]
     pub url: Option<String>,
+    /// Assigned to {user} in Pylon.
+    #[serde(default)]
+    pub mine: bool,
+    /// The Pylon team the issue is on.
+    #[serde(default)]
+    pub team: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -71,6 +77,18 @@ impl Issue {
     /// The ball is with us: the customer waits on a reply or on work.
     pub fn on_us(&self) -> bool {
         matches!(self.state.as_str(), "new" | "waiting_on_you")
+    }
+
+    /// Pylon watch looks at {user}'s issues and the unassigned issues of the teams in
+    /// [`Settings::teams`].
+    pub fn in_scope(&self, settings: &Settings) -> bool {
+        self.mine
+            || self.team.as_deref().is_some_and(|team| {
+                settings
+                    .teams
+                    .iter()
+                    .any(|t| t.trim().eq_ignore_ascii_case(team))
+            })
     }
 
     /// The latest message that isn't an internal note.
@@ -97,6 +115,8 @@ pub struct Settings {
     pub remind_hours: u32,
     /// The GitHub owner whose open PRs count as covering an issue.
     pub github_owner: String,
+    /// Pylon teams whose unassigned issues count too, besides the ones assigned to {user}.
+    pub teams: Vec<String>,
 }
 
 impl Default for Settings {
@@ -108,6 +128,7 @@ impl Default for Settings {
             waiting_days: 2,
             remind_hours: 24,
             github_owner: "depict-org".into(),
+            teams: Vec::new(),
         }
     }
 }
@@ -229,6 +250,8 @@ mod tests {
             }],
             links: vec![],
             url: None,
+            mine: true,
+            team: None,
         };
         let swept = sweep_once(dir.path(), &[], now, || Ok(vec![issue]), &mut NoLookup);
         let Swept::Done {
