@@ -72,7 +72,7 @@ to your coordinator. One message per event; never resend an unchanged report.
 **How.**
 - Line 1 is the headline, ~15 words. Lead with what {user} must do or decide; for done work,
   what is now true.
-- At most 3 short bullets after it, only what they need to act.
+- At most 3 short lines after it, only what they need to act.
 - Plain words. No commit hashes, internal ids, test counts, step numbers or gate jargon (CI
   green, reviewers approved, worker_done) unless {user} needs them to act.
 - One link (the PR, doc or report file) instead of pasted details.
@@ -80,18 +80,18 @@ to your coordinator. One message per event; never resend an unchanged report.
 - In your chat: when you need {user}, start with the decision, then numbered options with your
   recommendation, then background (or a link).
 
-**Examples** (real reports):
+**Examples**:
 
-- Bad: "#15179 is ready for review at 311d28a0f05f. It adds new-product click columns (arm stats
-  v2 and pace v2), data only, and nothing reads them yet. CI is green and Ankra's 4 threads are
-  answered. Read cost is unmeasured until there's an ObsessionDB login; …"
+- Bad: "#1234 is ready for review at 311d28a0f05f. It adds new-product click columns (arm stats
+  v2 and pace v2), data only, and nothing reads them yet. CI is green and the reviewer's 4
+  threads are answered. Read cost is unmeasured until there's a database login; …"
   Good: "PR ready: new-product click columns for A/B stats; nothing reads them yet." + PR link
-- Bad: "Surface history P4 (depict#15911): History card done, CI green at e84e836, Opus+codex
+- Bad: "Surface history P4 (acme#1235): History card done, CI green at e84e836, Opus+codex
   approved. Needs your OK on the merchant words (table in the PR). Four picks: …"
   Good: "Pick 4 merchant-facing labels for surface history; my picks are in the PR." + PR link
-- Bad: "Test surface: vroom_4483_same_category is still on depict-karl-test. Keep it or delete
-  it? Ticket: VROOM-4483 is still In Progress. Want it moved to Done, with a follow-up …?"
-  Good: "Delete the same-category test surface on depict-karl-test? I recommend yes."
+- Bad: "Test surface: acme_12_same_category is still on the acme-test store. Keep it or delete
+  it? Ticket: ACME-12 is still In Progress. Want it moved to Done, with a follow-up …?"
+  Good: "Delete the same-category test surface on the acme-test store? I recommend yes."
   (the ticket question is a second report, or the dwarf just does it)
 
 **Enforced.** The tools refuse text over these limits, or with a commit hash, UUID or internal
@@ -144,8 +144,9 @@ orca orchestration send --type worker_done --subject "<short status>" \
   `ask --resume <message_id>`. Never re-ask — you'll create a second thread nobody can match
   to the first.
 - Something is on fire and the coordinator must intervene → `--type escalation`.
-- `orca orchestration send` errors → retry twice. Still failing → use `report_to_karl` with
-  `kind: blocked`, the error and report in `summary`, and the PR/report `url`, so {user} can act.
+- `orca orchestration send` errors → retry twice. Still failing → save your report and the
+  error to a file, then `report_to_karl` with `kind: blocked`, a one-line `summary` ("My report
+  didn't reach my coordinator; it's in the link") and that file as `url`, so {user} can act.
   An unsent report leaves the coordinator waiting forever.
 - Report to your coordinator on the bus, not the King. The coordinator uses `report_to_karl`
   for campaign completion, blockers and decisions not suited to `gate-create`. `tell_king` and

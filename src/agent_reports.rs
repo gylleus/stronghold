@@ -11,7 +11,7 @@ use std::{
 };
 
 pub const FILE: &str = "agent-reports.json";
-/// How long an acknowledged report still blocks an unchanged repeat.
+/// Report age under which an acknowledged report still blocks an unchanged repeat.
 const REPEAT_WINDOW_MS: i64 = 2 * 60 * 60 * 1000;
 pub const ENVOY_FILE: &str = "envoy-items.json";
 pub mod envoy;
@@ -47,8 +47,12 @@ impl Report {
     pub fn new(args: &Value, origin: Origin, now: i64) -> Result<Self, String> {
         let p = Params::new(args);
         let summary = p.required_str("summary").map_err(|e| e.message)?.trim();
-        if summary.is_empty() || summary.chars().count() > 500 {
-            return Err("summary must contain 1–500 characters".into());
+        if summary.is_empty() {
+            return Err("summary is empty".into());
+        }
+        // App-built reports' cap; agent summaries are held to plain_words::REPORT first.
+        if summary.chars().count() > 500 {
+            return Err("summary must contain at most 500 characters".into());
         }
         let kind = p.required_str("kind").map_err(|e| e.message)?;
         if !matches!(kind, "done" | "question" | "blocked" | "todo") {
@@ -162,7 +166,7 @@ impl Report {
     pub fn needs_input(&self) -> bool {
         self.kind != "done"
     }
-    /// Whether accepting `self` replaces `other`: the same sender's earlier report.
+    /// Same sender or node; Envoy items are never replaced.
     fn replaces(&self, other: &Report) -> bool {
         other.envoy.is_none() && (other.sender() == self.sender() || other.node_id == self.node_id)
     }
@@ -298,8 +302,9 @@ impl Store {
         self.reports.push(report);
         self.save()
     }
-    /// The sender's latest report when `report` repeats it unchanged (kind, summary, link and
-    /// todo action) while {user} may still be on it: unacknowledged, or acknowledged under 2 h ago.
+    /// The sender's latest report if `report` repeats it unchanged, unless that one is
+    /// acknowledged and older than [`REPEAT_WINDOW_MS`] or a todo marked Done (a step that
+    /// needs redoing, such as an expired login).
     pub fn repeated(&self, report: &Report) -> Option<&Report> {
         self.reports
             .iter()
@@ -311,7 +316,8 @@ impl Store {
                     && last.action == report.action
                     && crate::plain_words::normalized(&last.summary)
                         == crate::plain_words::normalized(&report.summary)
-                    && (!last.acknowledged || report.at_ms - last.at_ms < REPEAT_WINDOW_MS)
+                    && (!last.acknowledged
+                        || (!last.is_todo() && report.at_ms - last.at_ms < REPEAT_WINDOW_MS))
             })
     }
     pub fn acknowledge_agent(&mut self, node_id: &str, origin: &Origin) -> io::Result<()> {
@@ -563,6 +569,15 @@ mod tests {
                 .repeated(&at("PR ready: new click columns", 2 * hour))
                 .is_none()
         );
+        let mut todo = at("Authenticate gcloud", 0);
+        todo.kind = "todo".into();
+        todo.action = Some("gcloud auth login".into());
+        store.accept(todo.clone()).unwrap();
+        todo.at_ms = 1;
+        assert!(store.repeated(&todo).is_some());
+        let id = store.reports[0].id.clone();
+        store.acknowledge(&id).unwrap();
+        assert!(store.repeated(&todo).is_none());
     }
     #[test]
     fn internal_reports_keep_500_character_summaries() {

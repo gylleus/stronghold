@@ -1,15 +1,15 @@
 //! Limits on text agents send {user} through MCP tools: short lines, and no commit hashes or
-//! internal ids. Reports, notices and asks the app builds itself never pass through here.
+//! internal ids.
 
 /// Size limits for one agent-written field.
 pub struct Limit {
     pub field: &'static str,
     pub tool: &'static str,
-    /// Non-blank lines; blank lines are ignored.
+    /// Max non-blank lines.
     pub lines: usize,
-    /// Characters per line; a line over it gets the headline error when it is line 1.
+    /// Characters per line.
     pub line: usize,
-    /// Characters in the trimmed text, newlines included, as a schema `maxLength` counts.
+    /// Characters, newlines included, as a schema `maxLength` counts.
     pub total: usize,
     /// How to fix an over-long text.
     pub fix: &'static str,
@@ -66,8 +66,8 @@ pub const STATUS: Limit = Limit {
 
 impl Limit {
     /// The error says what broke, by how much, and how to fix it.
-    pub fn check(&self, text: &str) -> Result<(), String> {
-        let text = text.trim();
+    pub fn check(&self, raw: &str) -> Result<(), String> {
+        let text = raw.trim();
         let lines: Vec<usize> = text
             .lines()
             .map(|l| l.trim().chars().count())
@@ -82,7 +82,7 @@ impl Limit {
         if lines.len() > self.lines {
             return Err(over(lines.len(), self.lines, "lines"));
         }
-        let total = text.chars().count();
+        let total = raw.chars().count();
         if total > self.total {
             return Err(over(total, self.total, "characters"));
         }
@@ -124,7 +124,7 @@ impl Limit {
     }
 }
 
-/// A summary as the duplicate-report rule compares it.
+/// Lowercase, single-spaced, without trailing punctuation.
 pub fn normalized(text: &str) -> String {
     text.split_whitespace()
         .collect::<Vec<_>>()
@@ -147,10 +147,14 @@ const ID_PREFIXES: [&str; 9] = [
 ];
 const URL_SCHEMES: [&str; 3] = ["http://", "https://", "file://"];
 
-/// Hash-, UUID- and id-like tokens outside URLs, with why each is flagged.
+/// Hash-, UUID- and id-like tokens outside URLs and file paths, with why each is flagged.
 fn jargon(text: &str) -> Vec<(&str, &'static str)> {
     let mut hits = Vec::new();
     for chunk in text.split_whitespace() {
+        let bare = chunk.trim_start_matches(['(', '<', '[', '`', '"', '\'']);
+        if ["/", "~/", "./", "../"].iter().any(|p| bare.starts_with(p)) {
+            continue;
+        }
         let url = URL_SCHEMES.iter().filter_map(|s| chunk.find(s)).min();
         let s = &chunk[..url.unwrap_or(chunk.len())];
         let b = s.as_bytes();
@@ -264,7 +268,6 @@ mod tests {
                 err.contains(&format!("is {} lines", limit.lines + 1)),
                 "{name}: {err}"
             );
-            // Blank lines don't count.
             assert!(limit.check(&at.replace('\n', "\n\n  \n")).is_ok(), "{name}");
         }
     }
@@ -274,6 +277,8 @@ mod tests {
         let summary = |last: usize| [line(100), line(99), line(last)].join("\n");
         assert_eq!(summary(98).chars().count(), 299);
         assert!(REPORT.check(&summary(99)).is_ok());
+        // Counted as the schema's maxLength counts: surrounding whitespace too.
+        assert!(REPORT.check(&format!("{} ", summary(99))).is_err());
         let err = REPORT.check(&summary(100)).unwrap_err();
         assert!(
             err.starts_with("The summary is 301 characters; keep it to 300."),
@@ -365,12 +370,13 @@ mod tests {
         for text in [
             "Shipped v0.1.52 on 2026-12-10",
             "PR #15911 is ready",
-            "VROOM-4483 still In Progress; bead myr-uiq4.1 and myr-96y9",
+            "ACME-4483 still In Progress; bead myr-uiq4.1 and myr-96y9",
             "deadbeef cafe facade 1234567 Dec2026 E84E836",
             "Merge https://github.com/o/r/commit/311d28a0f05f now?",
             "See (https://example.com/runs/run_4aacfeb73635) and file:///tmp/e84e836.md",
+            "Review in ~/reports/pr-e84e836.md and (/tmp/run_4aacfeb73635/log)",
             "Ran run_lorekeeper and task_update; terminal_count is 12",
-            "Slack <@U0177NR3GG4> in C0BHZLG3X63 at 1791300000.000001",
+            "Slack <@U0ACME0001> in C0ACME0001 at 1791300000.000001",
         ] {
             assert_eq!(REPORT.check(text), Ok(()), "{text}");
         }

@@ -16,8 +16,8 @@ use crate::notify::pending;
 use crate::plain_words::{NOTIFY_MESSAGE, NOTIFY_TITLE};
 use crate::review::mark::Origin;
 
-/// When to call `notify`, as the clan playbook's _Human in the loop_ says it. A macro so the
-/// server instructions can `concat!` the same text.
+/// When to call `notify` and how to write it. A macro so the server instructions can
+/// `concat!` the same text.
 macro_rules! rules_text {
     () => {
         "When to call notify: rarely. A done handover, a blocker or a credential or setup step \
@@ -26,7 +26,8 @@ question you wait on through ask_user, and a worker's matters through its coordi
 one line of at most 80 characters saying what {user} must do; message: at most 3 short lines \
 and 200 characters; plain words, no hashes or internal ids. One notification per event, never \
 for progress; a terminal waiting at a prompt is already notified. If Stronghold isn't running, \
-the notification waits in {user}'s inbox until it starts."
+the notification waits in {user}'s inbox until it starts; a blocker that can't wait also gets the \
+osascript summon dialog."
     };
 }
 pub(crate) use rules_text;
