@@ -314,19 +314,11 @@ fn mission_eligibility_includes_parked_but_excludes_special_roles() {
 #[test]
 #[ignore = "explicit read-only local model probe; at most eight calls, $0.16 budget"]
 fn live_model_probe() {
-    let orca = crate::orca::OrcaClient::new();
-    let terminals = orca.terminal_list().unwrap().terminals;
-    let hooks =
-        crate::claude::hook::load_hook_mappings(&crate::claude::hook::default_session_map_path());
-    let mapped = crate::claude::SessionLocator::default().map_terminals(&terminals, Some(&hooks));
     let cache = crate::claude::hook::data_dir().join("status-summaries");
     let mut count = 0;
     let scratch = tempfile::tempdir().unwrap();
-    for terminal in &terminals {
-        let Some(session) = mapped.get(&terminal.handle).and_then(|m| m.session()) else {
-            continue;
-        };
-        let mut i = input(Some(session.transcript_path.clone()));
+    for (terminal, transcript) in super::super::tests::live_sessions() {
+        let mut i = input(Some(transcript));
         i.label = terminal.title.clone().unwrap_or_default();
         let evidence = i.mission.as_mut().unwrap();
         evidence.kind = NodeKind::Terminal;

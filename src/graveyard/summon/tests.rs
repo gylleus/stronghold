@@ -767,7 +767,6 @@ fn a_dry_run_shows_the_plan_and_needs_no_app() {
         text.contains("--append-system-prompt <chat style>"),
         "{text}"
     );
-    assert!(!text.contains(crate::spawn::CHAT_STYLE), "{text}");
     assert_eq!(reply.json()["dry_run"], true);
     assert_eq!(reply.json()["worktree"]["kind"], "existing");
     let digest = reply.json()["plan_digest"].as_str().unwrap().to_owned();

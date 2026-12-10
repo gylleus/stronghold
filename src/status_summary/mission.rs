@@ -16,7 +16,7 @@ const SCOPE_CHARS: u64 = 400;
 const SCOPE_MS: i64 = 60 * 60_000;
 const RETRY_MS: i64 = 30 * 60_000;
 /// Hard cap on a mission; the prompt asks for well under it.
-pub const MAX_CHARS: usize = 140;
+const MAX_CHARS: usize = 140;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Mission {

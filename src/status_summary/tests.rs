@@ -248,27 +248,37 @@ fn idle_bootstrap_reads_public_message_without_orca_or_model() {
     assert_eq!(saved.source, "last message");
 }
 
+/// Live local terminals with a mapped Claude transcript, for the ignored model probes.
+pub(super) fn live_sessions() -> Vec<(crate::orca::Terminal, PathBuf)> {
+    let terminals = crate::orca::OrcaClient::new()
+        .terminal_list()
+        .unwrap()
+        .terminals;
+    let hooks =
+        crate::claude::hook::load_hook_mappings(&crate::claude::hook::default_session_map_path());
+    let mapped = crate::claude::SessionLocator::default().map_terminals(&terminals, Some(&hooks));
+    terminals
+        .iter()
+        .filter_map(|t| {
+            let session = mapped.get(&t.handle)?.session()?;
+            Some((t.clone(), session.transcript_path.clone()))
+        })
+        .collect()
+}
+
 #[test]
 #[ignore = "explicit read-only local model probe; at most eight calls, $0.16 budget"]
 fn live_status_probe() {
     let orca = crate::orca::OrcaClient::new();
-    let terminals = orca.terminal_list().unwrap().terminals;
-    let hooks =
-        crate::claude::hook::load_hook_mappings(&crate::claude::hook::default_session_map_path());
-    let mapped = crate::claude::SessionLocator::default().map_terminals(&terminals, Some(&hooks));
     let data = crate::claude::hook::data_dir();
     let scratch = tempfile::tempdir().unwrap();
     let now = crate::control::server::now_ms();
     let mut count = 0;
-    for terminal in &terminals {
-        let Some(session) = mapped.get(&terminal.handle).and_then(|m| m.session()) else {
-            continue;
-        };
+    for (terminal, transcript) in live_sessions() {
         let Ok(screen) = orca.terminal_read_screen(&terminal.handle) else {
             continue;
         };
-        let turns = crate::inspector::dossier::transcript_tail(&session.transcript_path)
-            .unwrap_or_default();
+        let turns = crate::inspector::dossier::transcript_tail(&transcript).unwrap_or_default();
         let report = worker::latest_report(&data, &terminal.handle);
         let evidence = worker::evidence(&screen.tail.join("\n"), &turns, report.as_ref(), now);
         // Raw, as cached before this budget: `load` would already bound it.

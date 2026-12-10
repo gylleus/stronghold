@@ -74,7 +74,7 @@ pub(super) fn refresh(root: &Path, input: &Input, now: i64) -> Result<()> {
         let fallback = report
             .as_ref()
             .map(|r| Summary {
-                text: report_line(r),
+                text: bounded(&r.summary),
                 updated_at_ms: r.at_ms,
                 source: "report".into(),
             })

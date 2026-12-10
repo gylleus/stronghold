@@ -257,12 +257,7 @@ impl Step {
                     Some(id) => Ok(id.clone()),
                     None => pick(&ctx.worktree_id, NEW_WORKTREE, "worktree"),
                 };
-                let command = if placeholders {
-                    shown_command(command)
-                } else {
-                    command.clone()
-                };
-                worktree.map(|w| terminal_create_args(&w, &command, None))
+                worktree.map(|w| terminal_create_args(&w, command, None))
             }
             Step::CreateTask {
                 run_id,
@@ -346,7 +341,10 @@ impl Step {
                     .map_or_else(|| NEW_WORKTREE.to_string(), shell_quote)
             ),
             _ => match self.args_with(ctx, true) {
-                Some(Ok(args)) => format!("orca {}", display_args(&args)),
+                Some(Ok(args)) => {
+                    let args: Vec<String> = args.iter().map(|a| shown_command(a)).collect();
+                    format!("orca {}", display_args(&args))
+                }
                 Some(Err(e)) => e,
                 None => String::new(),
             },
@@ -701,15 +699,28 @@ pub const CODEX_NEVER_ASK: &str = "--dangerously-bypass-approvals-and-sandbox";
 /// instructions. A resumed Claude session keeps the prompt it recorded until it compacts.
 pub const CHAT_STYLE: &str = "Talking to Karl: he runs ~40 dwarves and reads your chat to decide fast. When you need him, start your reply with the decision or action in one line, then numbered options with your recommendation marked, then at most a few lines of background or a link. No recaps, logs, hedging, hashes or internal ids he does not need. When you do not need him, end your turn with one short line on where things stand.";
 
-/// What people see in place of the quoted [`CHAT_STYLE`].
-const CHAT_STYLE_SHOWN: &str = "<chat style>";
+const _: () = assert!(
+    CHAT_STYLE.len() <= 600,
+    "the spec caps the chat style at 600"
+);
 
 /// A launch command as shown to people: [`CHAT_STYLE`] named, so the prompt after it stays in
 /// view.
 pub fn shown_command(command: &str) -> String {
     Agent::ALL.iter().fold(command.to_owned(), |c, a| {
-        c.replace(&chat_style_quoted(*a), CHAT_STYLE_SHOWN)
+        c.replace(&chat_style_quoted(*a), "<chat style>")
     })
+}
+
+/// The launch arguments that carry [`CHAT_STYLE`] to `agent`.
+fn chat_style_args(agent: Agent) -> [String; 2] {
+    match agent {
+        Agent::Claude => ["--append-system-prompt".into(), chat_style_quoted(agent)],
+        Agent::Codex => [
+            "-c".into(),
+            format!("developer_instructions={}", chat_style_quoted(agent)),
+        ],
+    }
 }
 
 /// [`CHAT_STYLE`] shell-quoted as `agent`'s launch passes it. Codex's `-c` reads TOML, and a
@@ -751,7 +762,6 @@ pub fn launch_command_resuming(
                 parts.push("--fork-session".into());
             }
         }
-        parts.extend(["--append-system-prompt".into(), chat_style_quoted(agent)]);
     }
     if agent == Agent::Codex {
         if let Some(resume) = resume {
@@ -766,11 +776,8 @@ pub fn launch_command_resuming(
                 .iter()
                 .map(|arg| shell_quote(arg)),
         );
-        parts.extend([
-            "-c".into(),
-            format!("developer_instructions={}", chat_style_quoted(agent)),
-        ]);
     }
+    parts.extend(chat_style_args(agent));
     if let Some(model) = model.filter(|_| agent == Agent::Claude) {
         parts.push("--model".into());
         parts.push(shell_quote(model));

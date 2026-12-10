@@ -23,12 +23,8 @@ use crate::orca::{OrcaError, Run, TaskStatus, Terminal, TerminalInput};
 // ---------------------------------------------------------------------------
 // Fixtures
 
-/// The chat-style arguments every launch of `agent` carries.
 fn style(agent: Agent) -> String {
-    match agent {
-        Agent::Claude => format!("--append-system-prompt {}", chat_style_quoted(agent)),
-        Agent::Codex => format!("-c developer_instructions={}", chat_style_quoted(agent)),
-    }
+    chat_style_args(agent).join(" ")
 }
 
 macro_rules! orca_fixture {
@@ -2672,7 +2668,6 @@ fn failed_launch_closes_its_verified_shell_and_keeps_unverified_terminals() {
 
 #[test]
 fn chat_style_reaches_both_clis_intact_through_the_shell() {
-    assert!(CHAT_STYLE.chars().count() <= 600);
     for agent in Agent::ALL {
         let command = launch_command(agent, None, None, "go");
         let rest = command.strip_prefix(agent.as_str()).unwrap();

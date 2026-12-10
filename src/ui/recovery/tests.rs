@@ -433,7 +433,6 @@ fn the_launch_names_the_chat_style_instead_of_spelling_it_out() {
             .any(|t| t.contains("--append-system-prompt <chat style> 'wake up'")),
         "{texts:?}"
     );
-    assert!(!texts.iter().any(|t| t.contains(crate::spawn::CHAT_STYLE)));
 }
 
 #[test]

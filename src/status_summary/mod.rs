@@ -53,11 +53,11 @@ pub fn bounded(text: &str) -> String {
     clip_words(&text, STATUS_CHARS)
 }
 
-pub const STATUS_CHARS: usize = 160;
+const STATUS_CHARS: usize = 160;
 
 /// A report as a status line. One still waiting on Karl shows its headline as the ask.
 pub fn report_line(report: &crate::agent_reports::Report) -> String {
-    if report.acknowledged || !matches!(report.kind.as_str(), "question" | "blocked" | "todo") {
+    if report.acknowledged || !report.needs_input() {
         return bounded(&report.summary);
     }
     let headline = report
