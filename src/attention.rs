@@ -34,10 +34,29 @@ pub struct Entry {
     pub report: Option<crate::agent_reports::Report>,
 }
 
+/// Node ids of Stronghold's bots, which report without a terminal.
+pub const BOT_PREFIX: &str = "bot:";
+
+/// How a bot changes the one report it keeps.
+#[derive(Debug, Clone, PartialEq)]
+pub enum BotChange {
+    /// Put this report up in place of the last one.
+    Replace(Box<crate::agent_reports::Report>),
+    /// Update the last report's text without putting it up again.
+    Refresh(String),
+    /// Take the last report down.
+    Clear,
+}
+
 impl Entry {
     /// Synthetic run reports have no agent session to close or wrap up.
     pub fn failure_run(&self) -> Option<&str> {
         self.node_id.strip_prefix(failures::NODE_PREFIX)
+    }
+
+    /// A run failure or a bot's report: no agent session behind it.
+    pub fn synthetic(&self) -> bool {
+        self.failure_run().is_some() || self.node_id.starts_with(BOT_PREFIX)
     }
 
     /// Only a saved keybind slot grants a place in the Audience room.
@@ -489,6 +508,54 @@ impl AttentionQueue {
         change(&mut store)?;
         self.set_store(store);
         Ok(())
+    }
+
+    /// Changes the one report bot `node_id` keeps. Returns whether a new report went up (an
+    /// unchanged one isn't put up again).
+    pub fn change_bot_report(&mut self, node_id: &str, change: BotChange) -> io::Result<bool> {
+        let mut posted = false;
+        self.change_store(|store| {
+            let current = || {
+                store
+                    .reports
+                    .iter()
+                    .filter(|r| r.node_id == node_id && !r.acknowledged)
+            };
+            match change {
+                BotChange::Replace(report) => {
+                    if current().any(|r| r.kind == report.kind && r.summary == report.summary) {
+                        return Ok(());
+                    }
+                    // By node id: bot and run-failure reports share an empty origin, so
+                    // `Store::accept` would take them for one sender.
+                    store.reports.retain(|r| r.node_id != node_id);
+                    store.reports.push(*report);
+                    posted = true;
+                }
+                BotChange::Refresh(summary) => {
+                    if !current().any(|r| r.summary != summary) {
+                        return Ok(());
+                    }
+                    for r in store
+                        .reports
+                        .iter_mut()
+                        .filter(|r| r.node_id == node_id && !r.acknowledged)
+                    {
+                        r.summary.clone_from(&summary);
+                    }
+                }
+                BotChange::Clear => {
+                    if current().next().is_none() {
+                        return Ok(());
+                    }
+                    for r in store.reports.iter_mut().filter(|r| r.node_id == node_id) {
+                        r.acknowledged = true;
+                    }
+                }
+            }
+            store.save()
+        })?;
+        Ok(posted)
     }
 
     pub fn reload_reports(&mut self) -> io::Result<()> {

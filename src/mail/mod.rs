@@ -500,6 +500,7 @@ mod tests {
             .unwrap();
         assert_eq!(err.kind(), io::ErrorKind::WouldBlock);
         drop(mailbox);
-        assert!(Mailbox::open_within(dir.path(), "term_a", Duration::ZERO).is_ok());
+        // Not zero: a process forked by a parallel test may hold the lock's fd until it execs.
+        assert!(Mailbox::open_within(dir.path(), "term_a", Duration::from_secs(2)).is_ok());
     }
 }

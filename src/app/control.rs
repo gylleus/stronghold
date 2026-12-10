@@ -447,6 +447,7 @@ impl StrongholdApp {
             ControlCommand::Review(command) => self.control_review(command),
             ControlCommand::InspectorFix(request) => self.control_inspector_fix(request),
             ControlCommand::RunInspector => self.control_run_inspector(ctx),
+            ControlCommand::RunPylonWatch => self.control_run_pylon_watch(),
             ControlCommand::McpStatus => Ok(self.whip_window.mcp_servers.status()),
             ControlCommand::McpNeedsLogin { name, url } => {
                 let identity = crate::mcp_auth::Identity::new(&name, &url)

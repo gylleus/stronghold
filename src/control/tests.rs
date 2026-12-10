@@ -1277,4 +1277,9 @@ fn inspector_one_pass_command_is_an_action() {
         Ok(ControlCommand::RunInspector)
     ));
     assert!(super::server::ACTION_METHODS.contains(&"run_inspector"));
+    assert!(matches!(
+        ControlCommand::parse("run_pylon_watch", &serde_json::json!({})).unwrap(),
+        Ok(ControlCommand::RunPylonWatch)
+    ));
+    assert!(super::server::ACTION_METHODS.contains(&"run_pylon_watch"));
 }

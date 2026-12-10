@@ -36,6 +36,8 @@ pub enum Source {
     /// A Lorekeeper run filed its report.
     Lorekeeper,
     Inspector,
+    /// A Stronghold bot such as Pylon watch put up a report.
+    Bot,
     /// An Envoy draft or channel-health transition.
     Envoy,
     /// An agent's `notify` tool call (or the control API's `notify`).
@@ -59,6 +61,7 @@ impl Source {
             Source::Envoy => "envoy",
             Source::Lorekeeper => "lorekeeper",
             Source::Inspector => "inspector",
+            Source::Bot => "bot",
             Source::NeedsInput => "needs_input",
             Source::Escalation => "escalation",
             Source::Review => "review",

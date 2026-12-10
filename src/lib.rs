@@ -48,6 +48,7 @@ pub mod playbook;
 pub mod poller;
 pub mod presence;
 pub mod prompt;
+pub mod pylon;
 pub mod quota;
 pub mod review;
 pub mod risen;

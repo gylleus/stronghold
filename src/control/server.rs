@@ -90,6 +90,7 @@ pub const ACTION_METHODS: &[&str] = &[
     "inspector_undo",
     "run_lorekeeper",
     "run_inspector",
+    "run_pylon_watch",
     "notify",
     "board_create_card",
     "board_move_card",
