@@ -9,7 +9,6 @@ pub fn definition() -> Value {
 pub fn call(control: &mut dyn Control, env: &ReviewEnv, args: &Value) -> ToolOutput {
     let result = (|| -> Result<Value, String> {
         let text = args["summary"].as_str().ok_or("summary must be a string")?;
-        crate::plain_words::STATUS.check(text)?;
         let mut report = crate::agent_reports::Report::new(
             &json!({"kind":"done","summary":"status identity"}),
             env.origin.clone(),

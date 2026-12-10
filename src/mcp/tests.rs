@@ -2054,9 +2054,6 @@ fn notify_is_listed_with_when_to_call_it() {
     // The tool and the server instructions give the same rules.
     assert!(description.contains(&crate::user::fill(notify::RULES)));
     assert!(instructions.contains(&crate::user::fill(notify::RULES)));
-    let properties = &tool["inputSchema"]["properties"];
-    assert_eq!(properties["title"]["maxLength"], 80);
-    assert_eq!(properties["message"]["maxLength"], 200);
 }
 
 #[test]
@@ -3265,19 +3262,9 @@ fn karl_facing_tools_refuse_long_or_jargon_text_before_calling_the_app() {
             "Headline is 101 characters",
         ),
         (
-            "report_to_karl",
-            json!({"kind":"done","summary":"x".repeat(501)}),
-            "The summary is 501 characters; keep it to 300.",
-        ),
-        (
-            "report_to_karl",
-            json!({"kind":"done","summary":"Merged at e84e836"}),
-            "Remove \"e84e836\" (looks like a commit hash)",
-        ),
-        (
             "tell_king",
-            json!({"message":"x".repeat(301)}),
-            "The summary is 301 characters",
+            json!({"message":"Merged at e84e836"}),
+            "Remove \"e84e836\" (looks like a commit hash)",
         ),
         (
             "notify",
@@ -3304,11 +3291,6 @@ fn karl_facing_tools_refuse_long_or_jargon_text_before_calling_the_app() {
             json!({"summary":"Waiting on term_d3326e27"}),
             "Remove \"term_d3326e27\"",
         ),
-        (
-            "set_status",
-            json!({"summary":"a\nb\nc"}),
-            "The summary is 3 lines",
-        ),
     ] {
         let r = call(&mut server, tool, args);
         assert!(is_error(&r), "{tool}");
@@ -3318,18 +3300,51 @@ fn karl_facing_tools_refuse_long_or_jargon_text_before_calling_the_app() {
     assert!(!path.exists());
     let catalog = rpc(&mut server, "tools/list", json!({}));
     let tools = catalog["result"]["tools"].as_array().unwrap();
-    for (tool, field, max) in [
-        ("report_to_karl", "summary", 300),
-        ("tell_king", "message", 300),
-        ("ask_user", "question", 150),
-        ("ask_user", "context", 300),
-        ("set_status", "summary", 160),
-    ] {
-        let schema = &tools.iter().find(|t| t["name"] == tool).unwrap()["inputSchema"];
+    for (tool, field, limit) in crate::plain_words::FIELDS {
+        let schema = &tools.iter().find(|t| t["name"] == *tool).unwrap()["inputSchema"];
         assert_eq!(
-            schema["properties"][field]["maxLength"], max,
+            schema["properties"][*field]["maxLength"], limit.total,
             "{tool} {field}"
         );
+    }
+}
+
+#[test]
+fn tool_texts_state_the_enforced_limits() {
+    use crate::plain_words::{
+        ASK_CONTEXT, ASK_QUESTION, NOTIFY_MESSAGE, NOTIFY_TITLE, REPORT, STATUS,
+    };
+    let status = crate::status_summary::mcp::definition()["description"].to_string();
+    for (text, phrase) in [
+        (
+            crate::agent_reports::RULES.to_owned(),
+            format!("Line 1 (at most {} characters", REPORT.line.unwrap()),
+        ),
+        (
+            notify::RULES.to_owned(),
+            format!("one line of at most {} characters", NOTIFY_TITLE.total),
+        ),
+        (
+            notify::RULES.to_owned(),
+            format!(
+                "at most {} short lines and {} characters",
+                NOTIFY_MESSAGE.lines, NOTIFY_MESSAGE.total
+            ),
+        ),
+        (
+            lifecycle::RULES.to_owned(),
+            format!("one line of at most {} characters", ASK_QUESTION.total),
+        ),
+        (
+            lifecycle::RULES.to_owned(),
+            format!(
+                "at most {} short lines and {} characters",
+                ASK_CONTEXT.lines, ASK_CONTEXT.total
+            ),
+        ),
+        (status, format!("at most {} lines", STATUS.lines)),
+    ] {
+        assert!(text.contains(&phrase), "{phrase:?} missing from {text}");
     }
 }
 

@@ -141,12 +141,8 @@ in five seconds, one message per event.
 - Plain words. No hashes, internal ids, test counts or step numbers unless {user} needs them
   to act. One link (the thread or doc, in `url`) instead of pasted details.
 
-Bad and good examples: _Talking to {user}_ in `_AGENT_PROTOCOL.md` (`get_playbook`).
-
-Enforced: the tools refuse text over these limits, or with a commit hash, UUID or internal id
-outside a link, and say how to fix it. `ask_user`: question 1 line ≤ 150 chars, context ≤ 4
-lines ≤ 300. `report_to_karl`: line 1 ≤ 100, ≤ 3 more lines ≤ 100, ≤ 300 total, and no
-unchanged repeat while the last is unacknowledged or < 2 h old.
+The tools refuse text that breaks these rules and say how to fix it. Examples and the exact
+limits: _Talking to {user}_ in `_AGENT_PROTOCOL.md` (`get_playbook`).
 
 ## Answers and instructions from {user}
 

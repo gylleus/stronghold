@@ -475,6 +475,9 @@ impl<C: Control> McpServer<C> {
         if !(args.is_null() || args.is_object()) {
             return Err((INVALID_PARAMS, "arguments must be an object".into()));
         }
+        if let Err(e) = crate::plain_words::check_args(name, &args) {
+            return Ok(self.tool_result(tools::ToolOutput::error(e)));
+        }
         if name == "tool_usage" {
             let output = match &self.usage_dir {
                 Some(root) => crate::tool_usage::query(root, &args, now_ms()),

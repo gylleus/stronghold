@@ -69,17 +69,14 @@ pub fn call(
                 "url": args.get("url"),
             });
         }
-        if let Some(summary) = args["summary"].as_str() {
-            crate::plain_words::REPORT.check(summary)?;
-        }
         let mut report = Report::new(&args, env.origin.clone(), crate::control::server::now_ms())?;
         resolve_label(control, &mut report);
         let mut store = Store::open(path).map_err(|e| e.to_string())?;
         if let Some(last) = store.repeated(&report) {
             return Err(format!(
-                "this repeats your last report unchanged ({} min old, {}). Report again only \
+                "this repeats your last report unchanged (sent {} ago, {}). Report again only \
                  when something changed, and say in line 1 what.",
-                (report.at_ms - last.at_ms) / 60_000,
+                crate::quota::format_duration(report.at_ms - last.at_ms),
                 if last.acknowledged {
                     "seen by {user}"
                 } else {

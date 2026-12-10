@@ -184,12 +184,6 @@ fn error(text: String) -> ToolOutput {
 }
 
 fn ask_user(control: &mut dyn Control, origin: &Origin, args: &Value) -> ToolOutput {
-    // Before from_params, which clips silently.
-    for (limit, key) in [(&ASK_QUESTION, "question"), (&ASK_CONTEXT, "context")] {
-        if let Some(Err(e)) = args[key].as_str().map(|text| limit.check(text)) {
-            return error(e);
-        }
-    }
     let mut params = args.clone();
     if !params.is_object() {
         params = json!({});

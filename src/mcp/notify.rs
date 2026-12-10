@@ -123,8 +123,6 @@ fn notify(
         fields
             .map_err(|e| e.message)
             .and_then(|(title, message, severity, url, agent)| {
-                NOTIFY_TITLE.check(title)?;
-                message.map_or(Ok(()), |m| NOTIFY_MESSAGE.check(m))?;
                 AgentNotice::new(title, message, severity, url, agent, origin.clone())
             });
     let notice = match notice {

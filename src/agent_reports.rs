@@ -193,6 +193,14 @@ impl Report {
     }
 }
 
+/// Lowercase, single-spaced, without trailing punctuation.
+fn normalized(text: &str) -> String {
+    crate::prompt::prose(text)
+        .to_lowercase()
+        .trim_end_matches(|c: char| c.is_ascii_punctuation() || c.is_whitespace())
+        .to_owned()
+}
+
 fn valid_url(url: &str) -> bool {
     url.chars().count() <= 2000
         && !url.chars().any(char::is_control)
@@ -314,8 +322,7 @@ impl Store {
                 last.kind == report.kind
                     && last.url == report.url
                     && last.action == report.action
-                    && crate::plain_words::normalized(&last.summary)
-                        == crate::plain_words::normalized(&report.summary)
+                    && normalized(&last.summary) == normalized(&report.summary)
                     && (!last.acknowledged
                         || (!last.is_todo() && report.at_ms - last.at_ms < REPEAT_WINDOW_MS))
             })
@@ -526,6 +533,7 @@ mod tests {
     }
     #[test]
     fn unchanged_repeats_are_refused_until_acknowledged_and_two_hours_old() {
+        const SUMMARY: &str = "PR ready: new click columns";
         let dir = tempfile::tempdir().unwrap();
         let mut store = Store::open(&dir.path().join(FILE)).unwrap();
         let at = |summary: &str, at_ms: i64| Report {
@@ -533,51 +541,49 @@ mod tests {
             ..report(summary)
         };
         let hour = 3_600_000;
-        store.accept(at("PR ready: new click columns.", 0)).unwrap();
-        assert!(
-            store
-                .repeated(&at("pr ready:  new click columns", 5 * hour))
-                .is_some()
-        );
-        assert!(
-            store
-                .repeated(&at("PR ready: new click columns, merged", hour))
-                .is_none()
-        );
-        let mut changed = at("PR ready: new click columns", hour);
-        changed.kind = "question".into();
-        assert!(store.repeated(&changed).is_none());
-        changed = at("PR ready: new click columns", hour);
-        changed.url = None;
-        assert!(store.repeated(&changed).is_none());
-        changed = at("PR ready: new click columns", hour);
-        changed.action = Some("gcloud auth login".into());
-        assert!(store.repeated(&changed).is_none());
-        changed = at("PR ready: new click columns", hour);
-        changed.origin.terminal_handle = Some("b".into());
-        changed.node_id = "term:b".into();
-        assert!(store.repeated(&changed).is_none());
+        store.accept(at(&format!("{SUMMARY}."), 0)).unwrap();
+        let spaced = at("pr ready:  new click columns", 5 * hour);
+        assert!(store.repeated(&spaced).is_some());
+        let changes: [fn(&mut Report); 5] = [
+            |r| r.summary.push_str(", merged"),
+            |r| r.kind = "question".into(),
+            |r| r.url = None,
+            |r| r.action = Some("gcloud auth login".into()),
+            |r| {
+                r.origin.terminal_handle = Some("b".into());
+                r.node_id = "term:b".into();
+            },
+        ];
+        for change in changes {
+            let mut changed = at(SUMMARY, hour);
+            change(&mut changed);
+            assert!(store.repeated(&changed).is_none(), "{changed:?}");
+        }
         let id = store.reports[0].id.clone();
         store.acknowledge(&id).unwrap();
-        assert!(
-            store
-                .repeated(&at("PR ready: new click columns", 2 * hour - 1))
-                .is_some()
-        );
-        assert!(
-            store
-                .repeated(&at("PR ready: new click columns", 2 * hour))
-                .is_none()
-        );
-        let mut todo = at("Authenticate gcloud", 0);
+        assert!(store.repeated(&at(SUMMARY, 2 * hour - 1)).is_some());
+        assert!(store.repeated(&at(SUMMARY, 2 * hour)).is_none());
+    }
+    #[test]
+    fn a_todo_marked_done_may_be_sent_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = Store::open(&dir.path().join(FILE)).unwrap();
+        let mut todo = report("Authenticate gcloud");
         todo.kind = "todo".into();
         todo.action = Some("gcloud auth login".into());
         store.accept(todo.clone()).unwrap();
-        todo.at_ms = 1;
         assert!(store.repeated(&todo).is_some());
-        let id = store.reports[0].id.clone();
-        store.acknowledge(&id).unwrap();
+        store.acknowledge(&todo.id).unwrap();
         assert!(store.repeated(&todo).is_none());
+    }
+    #[test]
+    fn normalized_ignores_case_spacing_and_trailing_punctuation() {
+        assert_eq!(
+            normalized("  PR   ready:\n new columns.  "),
+            "pr ready: new columns"
+        );
+        assert_eq!(normalized("Done!!"), normalized("done"));
+        assert_ne!(normalized("Done, merged"), normalized("Done"));
     }
     #[test]
     fn internal_reports_keep_500_character_summaries() {

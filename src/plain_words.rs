@@ -1,14 +1,16 @@
 //! Limits on text agents send {user} through MCP tools: short lines, and no commit hashes or
 //! internal ids.
 
+use serde_json::Value;
+
 /// Size limits for one agent-written field.
 pub struct Limit {
     pub field: &'static str,
     pub tool: &'static str,
     /// Max non-blank lines.
     pub lines: usize,
-    /// Characters per line.
-    pub line: usize,
+    /// Characters per line, where that is tighter than `total`.
+    pub line: Option<usize>,
     /// Characters, newlines included, as a schema `maxLength` counts.
     pub total: usize,
     /// How to fix an over-long text.
@@ -19,7 +21,7 @@ pub const REPORT: Limit = Limit {
     field: "summary",
     tool: "report_to_karl",
     lines: 4,
-    line: 100,
+    line: Some(100),
     total: 300,
     fix: "Use a headline and at most 3 short lines, and link the rest",
 };
@@ -27,7 +29,7 @@ pub const NOTIFY_TITLE: Limit = Limit {
     field: "title",
     tool: "notify",
     lines: 1,
-    line: 80,
+    line: None,
     total: 80,
     fix: "Say what {user} must do and put the rest in message",
 };
@@ -35,7 +37,7 @@ pub const NOTIFY_MESSAGE: Limit = Limit {
     field: "message",
     tool: "notify",
     lines: 3,
-    line: 200,
+    line: None,
     total: 200,
     fix: "Keep what {user} needs to act and link the rest",
 };
@@ -43,7 +45,7 @@ pub const ASK_QUESTION: Limit = Limit {
     field: "question",
     tool: "ask_user",
     lines: 1,
-    line: 150,
+    line: None,
     total: 150,
     fix: "Ask one question and put the options in context",
 };
@@ -51,7 +53,7 @@ pub const ASK_CONTEXT: Limit = Limit {
     field: "context",
     tool: "ask_user",
     lines: 4,
-    line: 300,
+    line: None,
     total: 300,
     fix: "Give numbered options with your recommendation and link the rest",
 };
@@ -59,10 +61,31 @@ pub const STATUS: Limit = Limit {
     field: "summary",
     tool: "set_status",
     lines: 2,
-    line: 160,
+    line: None,
     total: 160,
     fix: "Say what you are doing now and what you wait on",
 };
+
+/// Each MCP tool's agent-written arguments and their limits. `tell_king` is the deprecated
+/// alias of `report_to_karl`.
+pub const FIELDS: &[(&str, &str, &Limit)] = &[
+    ("report_to_karl", "summary", &REPORT),
+    ("tell_king", "message", &REPORT),
+    ("notify", "title", &NOTIFY_TITLE),
+    ("notify", "message", &NOTIFY_MESSAGE),
+    ("ask_user", "question", &ASK_QUESTION),
+    ("ask_user", "context", &ASK_CONTEXT),
+    ("set_status", "summary", &STATUS),
+];
+
+/// Checks the string arguments of `tool` listed in [`FIELDS`]; other tools pass.
+pub fn check_args(tool: &str, args: &Value) -> Result<(), String> {
+    FIELDS
+        .iter()
+        .filter(|(t, ..)| *t == tool)
+        .filter_map(|(_, key, limit)| args[*key].as_str().map(|text| limit.check(text)))
+        .collect()
+}
 
 impl Limit {
     /// The error says what broke, by how much, and how to fix it.
@@ -86,20 +109,22 @@ impl Limit {
         if total > self.total {
             return Err(over(total, self.total, "characters"));
         }
-        if let Some((i, &n)) = lines.iter().enumerate().find(|(_, n)| **n > self.line) {
+        if let Some(max) = self.line
+            && let Some((i, &n)) = lines.iter().enumerate().find(|(_, n)| **n > max)
+        {
             return Err(if i == 0 {
                 format!(
-                    "Headline is {n} characters; keep line 1 to {} (about 15 words) and lead with \
-                     what {{user}} must do. Move details into ≤3 short lines or the linked doc, \
-                     then call {} again.",
-                    self.line, self.tool
+                    "Headline is {n} characters; keep line 1 to {max} (about 15 words) and lead \
+                     with what {{user}} must do. Move details into ≤{} short lines or the linked \
+                     doc, then call {} again.",
+                    self.lines - 1,
+                    self.tool
                 )
             } else {
                 format!(
-                    "Line {} is {n} characters; keep each line to {}. Move details into the \
+                    "Line {} is {n} characters; keep each line to {max}. Move details into the \
                      linked doc, then call {} again.",
                     i + 1,
-                    self.line,
                     self.tool
                 )
             });
@@ -112,29 +137,15 @@ impl Limit {
             .iter()
             .map(|(token, why)| format!("\"{token}\" ({why})"))
             .collect();
-        let (it, carries) = if hits.len() == 1 {
-            ("it", "carries it")
-        } else {
-            ("them", "carries them")
-        };
+        let it = if hits.len() == 1 { "it" } else { "them" };
         Err(format!(
-            "Remove {}: {{user}} doesn't need {it} to act; the link {carries}.",
+            "Remove {}: {{user}} doesn't need {it} to act; the link carries {it}.",
             list.join(" and ")
         ))
     }
 }
 
-/// Lowercase, single-spaced, without trailing punctuation.
-pub fn normalized(text: &str) -> String {
-    text.split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ")
-        .to_lowercase()
-        .trim_end_matches(|c: char| c.is_ascii_punctuation() || c.is_whitespace())
-        .to_owned()
-}
-
-const ID_PREFIXES: [&str; 9] = [
+const ID_PREFIXES: &[&str] = &[
     "term_",
     "term:",
     "dispatch:",
@@ -145,18 +156,12 @@ const ID_PREFIXES: [&str; 9] = [
     "task_",
     "sub:",
 ];
-const URL_SCHEMES: [&str; 3] = ["http://", "https://", "file://"];
 
-/// Hash-, UUID- and id-like tokens outside URLs and file paths, with why each is flagged.
+/// Hash-, UUID- and id-like tokens, with why each is flagged. A word with a `/` is a link or
+/// path, which may carry them.
 fn jargon(text: &str) -> Vec<(&str, &'static str)> {
     let mut hits = Vec::new();
-    for chunk in text.split_whitespace() {
-        let bare = chunk.trim_start_matches(['(', '<', '[', '`', '"', '\'']);
-        if ["/", "~/", "./", "../"].iter().any(|p| bare.starts_with(p)) {
-            continue;
-        }
-        let url = URL_SCHEMES.iter().filter_map(|s| chunk.find(s)).min();
-        let s = &chunk[..url.unwrap_or(chunk.len())];
+    for s in text.split_whitespace().filter(|w| !w.contains('/')) {
         let b = s.as_bytes();
         let mut i = 0;
         // `i` only ever stops at the start of an ASCII-alphanumeric word.
@@ -168,7 +173,9 @@ fn jargon(text: &str) -> Vec<(&str, &'static str)> {
             let word = i + run(&b[i..], u8::is_ascii_alphanumeric);
             let hit = if let Some(end) = id_len(&b[i..]) {
                 Some((i + end, "looks like an internal id"))
-            } else if is_uuid(&b[i..]) {
+            } else if s.get(i..i + 36).is_some_and(crate::chat::session::is_uuid)
+                && !b.get(i + 36).is_some_and(u8::is_ascii_alphanumeric)
+            {
                 Some((i + 36, "looks like a UUID"))
             } else {
                 is_hash(&b[i..word]).then_some((word, "looks like a commit hash"))
@@ -205,26 +212,6 @@ fn id_len(b: &[u8]) -> Option<usize> {
     })
 }
 
-fn is_uuid(b: &[u8]) -> bool {
-    let mut i = 0;
-    for (k, len) in [8, 4, 4, 4, 12].into_iter().enumerate() {
-        if k > 0 {
-            if b.get(i) != Some(&b'-') {
-                return false;
-            }
-            i += 1;
-        }
-        if !b
-            .get(i..i + len)
-            .is_some_and(|g| g.iter().all(u8::is_ascii_hexdigit))
-        {
-            return false;
-        }
-        i += len;
-    }
-    !b.get(i).is_some_and(u8::is_ascii_alphanumeric)
-}
-
 /// 7–40 lowercase hex digits with at least one digit and one letter, as git prints a SHA.
 fn is_hash(word: &[u8]) -> bool {
     (7..=40).contains(&word.len())
@@ -236,6 +223,7 @@ fn is_hash(word: &[u8]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
 
     fn line(n: usize) -> String {
         "x".repeat(n)
@@ -243,22 +231,18 @@ mod tests {
 
     #[test]
     fn every_limit_holds_at_its_boundary_and_breaks_one_over() {
-        for limit in [
-            &REPORT,
-            &NOTIFY_TITLE,
-            &NOTIFY_MESSAGE,
-            &ASK_QUESTION,
-            &ASK_CONTEXT,
-            &STATUS,
-        ] {
-            let name = format!("{} {}", limit.tool, limit.field);
-            assert!(limit.check(&line(limit.line)).is_ok(), "{name}");
-            let err = limit.check(&line(limit.line + 1)).unwrap_err();
+        for (tool, key, limit) in FIELDS {
+            let name = format!("{tool} {key}");
+            let max = limit.line.unwrap_or(limit.total);
+            assert!(limit.check(&line(max)).is_ok(), "{name}");
+            let long = limit.check(&line(max + 1)).unwrap_err();
             assert!(
-                err.contains(&format!("{} characters", limit.line + 1)),
-                "{name}: {err}"
+                long.contains(&format!("{} characters", max + 1)),
+                "{name}: {long}"
             );
-            assert!(err.contains(limit.tool), "{name}: {err}");
+            assert!(long.contains(limit.tool), "{name}: {long}");
+            let args = json!({ *key: line(max + 1) });
+            assert_eq!(check_args(tool, &args), Err(long), "{name}");
 
             let at = vec!["x"; limit.lines].join("\n");
             assert!(limit.check(&at).is_ok(), "{name}");
@@ -270,6 +254,10 @@ mod tests {
             );
             assert!(limit.check(&at.replace('\n', "\n\n  \n")).is_ok(), "{name}");
         }
+        assert_eq!(
+            check_args("clan_status", &json!({"summary": line(999)})),
+            Ok(())
+        );
     }
 
     #[test]
@@ -366,14 +354,14 @@ mod tests {
     }
 
     #[test]
-    fn versions_dates_numbers_tickets_words_and_urls_pass() {
+    fn versions_dates_numbers_tickets_words_links_and_paths_pass() {
         for text in [
             "Shipped v0.1.52 on 2026-12-10",
             "PR #15911 is ready",
             "ACME-4483 still In Progress; bead myr-uiq4.1 and myr-96y9",
             "deadbeef cafe facade 1234567 Dec2026 E84E836",
             "Merge https://github.com/o/r/commit/311d28a0f05f now?",
-            "See (https://example.com/runs/run_4aacfeb73635) and file:///tmp/e84e836.md",
+            "See (HTTPS://example.com/runs/run_4aacfeb73635) and file:///tmp/e84e836.md",
             "Review in ~/reports/pr-e84e836.md and (/tmp/run_4aacfeb73635/log)",
             "Ran run_lorekeeper and task_update; terminal_count is 12",
             "Slack <@U0ACME0001> in C0ACME0001 at 1791300000.000001",
@@ -382,15 +370,5 @@ mod tests {
         }
         // 41 hex characters is past a SHA-1.
         assert!(REPORT.check(&format!("{}1", "a".repeat(40))).is_ok());
-    }
-
-    #[test]
-    fn normalized_ignores_case_spacing_and_trailing_punctuation() {
-        assert_eq!(
-            normalized("  PR   ready:\n new columns.  "),
-            "pr ready: new columns"
-        );
-        assert_eq!(normalized("Done!!"), normalized("done"));
-        assert_ne!(normalized("Done, merged"), normalized("Done"));
     }
 }
