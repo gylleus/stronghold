@@ -40,9 +40,10 @@ impl Summary {
 
 /// A status line for Karl within set_status's limits, cut at a word.
 pub fn bounded(text: &str) -> String {
+    // A space, not nothing: words a tab or stray escape separated stay apart.
     let text: String = text
         .chars()
-        .filter(|c| !c.is_control() || *c == '\n')
+        .map(|c| if c.is_control() && c != '\n' { ' ' } else { c })
         .collect();
     let text = text
         .lines()
@@ -54,28 +55,26 @@ pub fn bounded(text: &str) -> String {
     clip_words(&text, crate::plain_words::STATUS.total)
 }
 
-fn waits_on_karl(report: &crate::agent_reports::Report) -> bool {
-    !report.acknowledged && report.needs_input()
+/// Whether `report` replaces `current` as the dwarf's status: always while it needs Karl (as
+/// the Needs panel decides), otherwise when newer than a summary the dwarf didn't set itself.
+pub fn report_wins(
+    report: &crate::agent_reports::Report,
+    needs_karl: bool,
+    current: Option<&Summary>,
+) -> bool {
+    needs_karl || current.is_none_or(|s| s.source != "agent" && report.at_ms > s.updated_at_ms)
 }
 
-/// Whether `report` replaces `current` as the dwarf's status: always while it waits on Karl,
-/// otherwise when newer than a summary the dwarf didn't set itself.
-pub fn report_wins(report: &crate::agent_reports::Report, current: Option<&Summary>) -> bool {
-    waits_on_karl(report)
-        || current.is_none_or(|s| s.source != "agent" && report.at_ms > s.updated_at_ms)
-}
-
-/// A report as a status line. One still waiting on Karl shows its headline as the ask.
-pub fn report_line(report: &crate::agent_reports::Report) -> String {
-    if !waits_on_karl(report) {
-        return bounded(&report.summary);
+/// A report as a status line; one that needs Karl shows its headline as the ask.
+pub fn report_line(report: &crate::agent_reports::Report, needs_karl: bool) -> String {
+    let text = bounded(&report.summary);
+    if !needs_karl {
+        return text;
     }
-    let headline = report
-        .summary
-        .lines()
-        .map(str::trim)
-        .find(|l| !l.is_empty());
-    bounded(&format!("Needs Karl: {}", headline.unwrap_or_default()))
+    bounded(&format!(
+        "Needs Karl: {}",
+        text.lines().next().unwrap_or_default()
+    ))
 }
 
 /// `text` within `max` characters, cut at the last whitespace, without a dangling separator.

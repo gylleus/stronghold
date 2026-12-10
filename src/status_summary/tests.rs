@@ -78,6 +78,10 @@ fn output_is_short_unicode_safe_and_timestamp_does_not_refresh_on_read() {
         bounded("\u{1b}\nWaiting on CI\nNext: merge"),
         "Waiting on CI\nNext: merge"
     );
+    assert_eq!(
+        bounded("Waiting on CI\tnext: merge"),
+        "Waiting on CI next: merge"
+    );
     let link = format!("Needs Karl: https://example.com/{}", "x".repeat(200));
     assert_eq!(
         bounded(&link),
@@ -107,9 +111,9 @@ fn output_is_short_unicode_safe_and_timestamp_does_not_refresh_on_read() {
 
 #[test]
 fn a_report_waiting_on_karl_leads_with_its_headline_as_the_ask() {
-    let report = |kind: &str, acknowledged: bool| {
+    let report = |kind: &str, acknowledged: bool, summary: &str| {
         let mut r = crate::agent_reports::Report::new(
-            &serde_json::json!({"kind": "done", "summary": "Pick the labels; my picks are in the PR.\n- four labels"}),
+            &serde_json::json!({"kind": "done", "summary": summary}),
             crate::review::mark::Origin {
                 terminal_handle: Some("a".into()),
                 ..Default::default()
@@ -121,38 +125,41 @@ fn a_report_waiting_on_karl_leads_with_its_headline_as_the_ask() {
         r.acknowledged = acknowledged;
         r
     };
+    let live = crate::attention::needs::Reporter::new(true, true, false);
+    let line = |r: &crate::agent_reports::Report| {
+        report_line(r, crate::attention::needs::report_needs_karl(r, live, 2))
+    };
+    let ask = "Pick the labels; my picks are in the PR.\n- four labels";
     for kind in ["question", "blocked", "todo"] {
         assert_eq!(
-            report_line(&report(kind, false)),
+            line(&report(kind, false, ask)),
             "Needs Karl: Pick the labels; my picks are in the PR."
         );
     }
-    let plain = "Pick the labels; my picks are in the PR.\n- four labels";
-    assert_eq!(report_line(&report("question", true)), plain);
-    assert_eq!(report_line(&report("done", false)), plain);
+    assert_eq!(line(&report("question", true, ask)), ask);
+    assert_eq!(line(&report("done", false, ask)), ask);
+    let mut snoozed = report("todo", false, ask);
+    snoozed.snoozed_until_ms = Some(10);
+    assert_eq!(line(&snoozed), ask);
+    assert_eq!(
+        line(&report("question", false, "\u{1b}\nApprove it")),
+        "Needs Karl: Approve it"
+    );
 
     // An open ask beats any status; otherwise only a newer report beats an automatic one.
-    let later = |source| summary("Later", source, 2);
+    let done = report("done", false, ask);
     for source in ["auto", "agent"] {
-        assert!(report_wins(
-            &report("question", false),
-            Some(&later(source))
-        ));
-        assert!(!report_wins(
-            &report("question", true),
-            Some(&later(source))
-        ));
-        assert!(!report_wins(&report("done", false), Some(&later(source))));
+        let later = summary("Later", source, 2);
+        assert!(report_wins(&done, true, Some(&later)));
+        assert!(!report_wins(&done, false, Some(&later)));
     }
-    assert!(report_wins(
-        &report("done", false),
-        Some(&summary("Old", "auto", 0))
-    ));
+    assert!(report_wins(&done, false, Some(&summary("Old", "auto", 0))));
     assert!(!report_wins(
-        &report("done", false),
+        &done,
+        false,
         Some(&summary("Old", "agent", 0))
     ));
-    assert!(report_wins(&report("done", true), None));
+    assert!(report_wins(&done, false, None));
 }
 
 #[test]
