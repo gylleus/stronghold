@@ -25,6 +25,11 @@ pub const REPORT: Limit = Limit {
     total: 300,
     fix: "Use a headline and at most 3 short lines, and link the rest",
 };
+/// `tell_king`'s `message` is a report summary; errors steer to `report_to_karl`.
+pub const TELL_KING: Limit = Limit {
+    field: "message",
+    ..REPORT
+};
 pub const NOTIFY_TITLE: Limit = Limit {
     field: "title",
     tool: "notify",
@@ -66,11 +71,10 @@ pub const STATUS: Limit = Limit {
     fix: "Say what you are doing now and what you wait on",
 };
 
-/// Each MCP tool's agent-written arguments and their limits. `tell_king` is the deprecated
-/// alias of `report_to_karl`.
+/// Each MCP tool's agent-written arguments and their limits.
 pub const FIELDS: &[(&str, &str, &Limit)] = &[
     ("report_to_karl", "summary", &REPORT),
-    ("tell_king", "message", &REPORT),
+    ("tell_king", "message", &TELL_KING),
     ("notify", "title", &NOTIFY_TITLE),
     ("notify", "message", &NOTIFY_MESSAGE),
     ("ask_user", "question", &ASK_QUESTION),
@@ -91,10 +95,12 @@ impl Limit {
     /// The error says what broke, by how much, and how to fix it.
     pub fn check(&self, raw: &str) -> Result<(), String> {
         let text = raw.trim();
-        let lines: Vec<usize> = text
+        // (line number, length) of each non-blank line.
+        let lines: Vec<(usize, usize)> = text
             .lines()
             .map(|l| l.trim().chars().count())
-            .filter(|&n| n > 0)
+            .enumerate()
+            .filter(|&(_, n)| n > 0)
             .collect();
         let over = |n: usize, max: usize, unit: &str| {
             format!(
@@ -110,7 +116,7 @@ impl Limit {
             return Err(over(total, self.total, "characters"));
         }
         if let Some(max) = self.line
-            && let Some((i, &n)) = lines.iter().enumerate().find(|(_, n)| **n > max)
+            && let Some(&(i, n)) = lines.iter().find(|(_, n)| *n > max)
         {
             return Err(if i == 0 {
                 format!(
@@ -196,19 +202,22 @@ fn run(b: &[u8], pred: fn(&u8) -> bool) -> usize {
     b.iter().take_while(|c| pred(c)).count()
 }
 
-/// An id prefix, then 6+ alphanumerics with a digit (so tool names such as `run_lorekeeper`
-/// pass); the length covers any `-_:` tail such as a handle's UUID.
+/// An id prefix, then 6+ hex digits with a digit (so names such as `run_lorekeeper` and
+/// `run_migration2` pass); the length covers any `-_:` tail such as a handle's UUID.
 fn id_len(b: &[u8]) -> Option<usize> {
     ID_PREFIXES.iter().find_map(|p| {
         let rest = b.strip_prefix(p.as_bytes())?;
         let n = run(rest, u8::is_ascii_alphanumeric);
-        (n >= 6 && rest[..n].iter().any(u8::is_ascii_digit)).then(|| {
-            p.len()
-                + n
-                + run(&rest[n..], |c| {
-                    c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_' | b':')
-                })
-        })
+        let id = &rest[..n];
+        (n >= 6 && id.iter().all(u8::is_ascii_hexdigit) && id.iter().any(u8::is_ascii_digit)).then(
+            || {
+                p.len()
+                    + n
+                    + run(&rest[n..], |c| {
+                        c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_' | b':')
+                    })
+            },
+        )
     })
 }
 
@@ -295,6 +304,10 @@ mod tests {
                 .check(&format!("PR ready\n- ok\n- {}", line(98)))
                 .is_ok()
         );
+        let err = REPORT
+            .check(&format!("PR ready\n\n- ok\n- {}", line(99)))
+            .unwrap_err();
+        assert!(err.starts_with("Line 4 is 101 characters"), "{err}");
     }
 
     #[test]
@@ -363,7 +376,7 @@ mod tests {
             "Merge https://github.com/o/r/commit/311d28a0f05f now?",
             "See (HTTPS://example.com/runs/run_4aacfeb73635) and file:///tmp/e84e836.md",
             "Review in ~/reports/pr-e84e836.md and (/tmp/run_4aacfeb73635/log)",
-            "Ran run_lorekeeper and task_update; terminal_count is 12",
+            "Ran run_lorekeeper, run_migration2 and task_update; terminal_count is 12",
             "Slack <@U0ACME0001> in C0ACME0001 at 1791300000.000001",
         ] {
             assert_eq!(REPORT.check(text), Ok(()), "{text}");

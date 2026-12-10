@@ -322,6 +322,7 @@ impl Store {
                 last.kind == report.kind
                     && last.url == report.url
                     && last.action == report.action
+                    && last.action_type == report.action_type
                     && normalized(&last.summary) == normalized(&report.summary)
                     && (!last.acknowledged
                         || (!last.is_todo() && report.at_ms - last.at_ms < REPEAT_WINDOW_MS))
@@ -544,11 +545,12 @@ mod tests {
         store.accept(at(&format!("{SUMMARY}."), 0)).unwrap();
         let spaced = at("pr ready:  new click columns", 5 * hour);
         assert!(store.repeated(&spaced).is_some());
-        let changes: [fn(&mut Report); 5] = [
+        let changes: [fn(&mut Report); 6] = [
             |r| r.summary.push_str(", merged"),
             |r| r.kind = "question".into(),
             |r| r.url = None,
             |r| r.action = Some("gcloud auth login".into()),
+            |r| r.action_type = Some("command".into()),
             |r| {
                 r.origin.terminal_handle = Some("b".into());
                 r.node_id = "term:b".into();

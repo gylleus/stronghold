@@ -84,16 +84,17 @@ pub fn call(
                 }
             ));
         }
-        store.accept(report.clone()).map_err(|e| e.to_string())?;
-        drop(store); // Release the report lock before notifying.
         // Capture every report before a later report from this dwarf replaces it. The
         // window consumes the same durable inbox as explicit marks, including offline.
+        // Queued before saving, so a failure leaves nothing a retry would repeat.
         if let Some(path) = &env.pending {
             for mark in crate::review::discovery::report_marks(&report) {
                 crate::review::mark::append_pending(path, &mark)
-                    .map_err(|e| format!("Report saved, but queuing its PR failed: {e}"))?;
+                    .map_err(|e| format!("Report not saved: queuing its PR failed: {e}"))?;
             }
         }
+        store.accept(report.clone()).map_err(|e| e.to_string())?;
+        drop(store); // Release the report lock before notifying.
         let notice = report.notice();
         let notification = match control.call("notify", notice.to_params()) {
             Ok(reply) => reply,
