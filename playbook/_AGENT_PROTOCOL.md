@@ -15,13 +15,11 @@ this file and name the conflict in your report.
 Coordinator: {user}'s coordinator Claude Code session. Human: {user}. You are a worker under an
 Orca dispatch — you have a `taskId` and a `dispatchId` in your preamble. If you do not have
 both, you are NOT under a dispatch: do the work as an ordinary handoff and send no lifecycle
-messages. Such a standalone session reaches {user} itself, by the playbook's _Human in the loop_:
-`ask_user` for a question it waits on (also a question report), `report_to_karl` with `kind: done`,
-a one-line `summary` and PR/report `url` for the handover, then stay until they say go before
-`finish_session` (except a tiny one-shot task with nothing to follow up). Use `kind: blocked`
-for a blocker, or `question` for a decision that doesn't need a waited-on ask. Reports live on
-your node, float it to the top of {user}'s attention list and notify them, even if recorded while
-Stronghold is down; never add `notify` for the same event. The King does not relay your results.
+messages. Such a standalone session reaches {user} itself (_Talking to {user}_): `ask_user` for a
+question it waits on; `report_to_karl` with `kind: done` and the PR or report `url` for the
+handover, `blocked` for a blocker, `question` for a decision it need not wait on. Then it stays
+until {user} says go before `finish_session` (except a tiny one-shot task). Never add `notify`
+for the same event; the King does not relay your results.
 
 ## Lifecycle
 
@@ -63,6 +61,45 @@ Stronghold is down; never add `notify` for the same event. The King does not rel
    on it; the coordinator needs that on the record before anything reaches {user}.
 6. **Stop.** Report and idle. You never merge.
 
+## Talking to {user}
+
+{user} reads ~40 dwarves. Write so they can act in five seconds.
+
+**When to speak.** Only when {user} must decide or act, when the work is done, or when you are
+blocked. Progress goes in `set_status` (what you are doing, who you wait on); task matters go
+to your coordinator. One message per event; never resend an unchanged report.
+
+**How.**
+- Line 1 is the headline, ~15 words. Lead with what {user} must do or decide; for done work,
+  what is now true.
+- At most 3 short bullets after it, only what they need to act.
+- Plain words. No commit hashes, internal ids, test counts, step numbers or gate jargon (CI
+  green, reviewers approved, worker_done) unless {user} needs them to act.
+- One link (the PR, doc or report file) instead of pasted details.
+- Done: one line plus the link.
+- In your chat: when you need {user}, start with the decision, then numbered options with your
+  recommendation, then background (or a link).
+
+**Examples** (real reports):
+
+- Bad: "#15179 is ready for review at 311d28a0f05f. It adds new-product click columns (arm stats
+  v2 and pace v2), data only, and nothing reads them yet. CI is green and Ankra's 4 threads are
+  answered. Read cost is unmeasured until there's an ObsessionDB login; …"
+  Good: "PR ready: new-product click columns for A/B stats; nothing reads them yet." + PR link
+- Bad: "Surface history P4 (depict#15911): History card done, CI green at e84e836, Opus+codex
+  approved. Needs your OK on the merchant words (table in the PR). Four picks: …"
+  Good: "Pick 4 merchant-facing labels for surface history; my picks are in the PR." + PR link
+- Bad: "Test surface: vroom_4483_same_category is still on depict-karl-test. Keep it or delete
+  it? Ticket: VROOM-4483 is still In Progress. Want it moved to Done, with a follow-up …?"
+  Good: "Delete the same-category test surface on depict-karl-test? I recommend yes."
+  (the ticket question is a second report, or the dwarf just does it)
+
+**Enforced.** The tools refuse text over these limits, or with a commit hash, UUID or internal
+id outside a link, and say how to fix it. `report_to_karl`: line 1 ≤ 100 chars, ≤ 3 more lines
+≤ 100, ≤ 300 total; an unchanged repeat is refused while the last is unacknowledged or < 2 h old.
+`notify`: title 1 line ≤ 80, message ≤ 3 lines ≤ 200. `ask_user`: question 1 line ≤ 150,
+context ≤ 4 lines ≤ 300. `set_status`: ≤ 2 lines ≤ 160.
+
 ## Reporting
 
 For work outside your current lane, call `propose_task {summary, repo, why, url?}` from
@@ -71,14 +108,12 @@ with your name and node attached. Approval sends it to the King naming you; decl
 nothing to the King and reports the outcome back to you. Keep ordinary done reports and
 questions on `report_to_karl`; `tell_king` does not deliver tasks to the King.
 
-Credential and setup steps for {user} go through `report_to_karl` with `kind: todo`,
-`summary` explaining what this unblocks, and `action` holding the exact command, link or step.
-For a shell command, set `action_type: command` and omit the leading `!`; otherwise use `link`
-or `step` (the default). For example: `{kind: todo, summary: "Authenticate gcloud",
-action: "gcloud auth login", action_type: command}`. Do not use `blocked` or `notify` for
-these tasks. Wait without polling: **Done** sends `Karl did it: <item>` to your terminal.
-Snoozing keeps you waiting on {user}, exempt from the whip. This is the credential exception
-for dispatched workers; ordinary decisions still go through your coordinator.
+Credential and setup steps for {user} go through `report_to_karl` with `kind: todo`: `summary`
+says what it unblocks, `action` is the exact command (`action_type: command`, no leading `!`),
+link or step. Example: `{kind: todo, summary: "Authenticate gcloud", action: "gcloud auth
+login", action_type: command}`. Not `blocked` or `notify`. Wait without polling: **Done** sends
+`Karl did it: <item>` to your terminal; a snooze keeps you exempt from the whip. This is the
+credential exception for dispatched workers; ordinary decisions still go through your coordinator.
 
 Exactly once, from your own terminal, with both IDs:
 
@@ -344,17 +379,6 @@ browser pass — real page, real interaction, console and network checked with c
 before reproducing, screenshots opened and inspected, relevant device/theme checks recorded.
 Include the images and findings, including errors or capture failures. If auth blocks you,
 say so and escalate; never claim UI verified from a login page.
-
-## Where I am
-
-At meaningful milestones, call `set_status {summary}` with 1–3 short lines: your
-current step, what you are waiting on, and what comes next. Example:
-“Gating PR #10604 after rebase; waiting on CI, then reviewing the new head.
-Next: report merge-ready.” This updates your dwarf quietly, without notifying Karl
-or messaging another agent. It takes priority over automatic summaries for 15
-minutes. Send an empty summary to restore automatic updates immediately. Continue
-using `report_to_karl` for done work, blockers and questions.
-
 
 ## Karl's presence before waiting
 

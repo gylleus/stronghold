@@ -43,6 +43,7 @@ pub mod orca;
 pub mod park;
 pub mod paths;
 pub mod persist;
+pub mod plain_words;
 pub mod playbook;
 pub mod poller;
 pub mod presence;

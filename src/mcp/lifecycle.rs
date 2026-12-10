@@ -6,7 +6,7 @@ use std::path::PathBuf;
 
 use serde_json::{Value, json};
 
-use crate::ask::{AskRequest, MAX_CONTEXT_CHARS, MAX_QUESTION_CHARS};
+use crate::ask::AskRequest;
 use crate::control::protocol::Params;
 use crate::finish::{
     APPROVAL_MISSING, Approval, FinishOutcome, FinishRequest, MAX_SUMMARY_CHARS, git_problems,
@@ -14,27 +14,26 @@ use crate::finish::{
 use crate::mcp::backend::{CallError, Control};
 use crate::mcp::notify::reply_text;
 use crate::mcp::tools::ToolOutput;
+use crate::plain_words::{ASK_CONTEXT, ASK_QUESTION};
 use crate::review::mark::Origin;
 
 /// When to call `ask_user` and `finish_session`, as the clan playbook says it. A macro so the
 /// server instructions can `concat!` the same text.
 macro_rules! rules_text {
     () => {
-        "Waiting on {user}: whenever you end a turn waiting for {user}'s answer to a question you \
-asked in plain text (which way to go, may I merge, which account), call ask_user with the \
-question first, then end your turn. Stronghold only sees prompts and menus on your screen, so a \
-question in the chat reaches {user} only through ask_user (Stronghold also flags a turn that ends \
-on a question, as a backstop). Don't use it for permission prompts or AskUserQuestion menus \
-(already detected) or for status; workers under a coordinator ask their coordinator instead. \
-Envoy asks persist in {user}'s attention list and mark the Envoy needs input while unrelated \
-batches keep arriving. Pass thread as conversation:thread_ts; {user} answers on the item card. \
-Done: when you think you're done, don't close yourself: {user} often has follow-ups or feedback. \
-Call report_to_karl with kind done, your summary and optional PR url, then stay. Call finish_session only once {user} says you can go \
-(approval user), or for a tiny one-shot task with nothing to follow up (approval trivial). It \
-records the outcome, shows you done and closes your terminal; your worktree and branch are kept. \
-It refuses while you have uncommitted changes, commits neither merged nor pushed, or a PR still \
-waiting on {user}'s review; pass force only when {user} said to stop anyway. Workers under a \
-coordinator report to it instead; it releases them."
+        "Waiting on {user}: before you end a turn waiting for their answer to a plain-text \
+question, call ask_user, then end your turn; Stronghold doesn't see questions typed in the chat. \
+Lead with the decision: question is one line of at most 150 characters; context is at most 4 \
+short lines and 300 characters, with numbered options and your recommendation; no hashes or \
+internal ids. Not for permission prompts, menus or status; workers ask their coordinator. Envoy \
+asks persist on {user}'s attention list while unrelated batches keep arriving; pass thread as \
+conversation:thread_ts. \
+Done: don't close yourself, since {user} often has follow-ups. Call report_to_karl with kind done \
+and stay. Call finish_session only once {user} says you can go (approval user), or for a tiny \
+one-shot task with nothing to follow up (approval trivial). It closes your terminal and keeps \
+your worktree and branch. It refuses while you have uncommitted changes, commits neither merged \
+nor pushed, or a PR waiting on {user}'s review; pass force only when {user} said to stop anyway. \
+Workers under a coordinator report to it instead; it releases them."
     };
 }
 pub(crate) use rules_text;
@@ -49,31 +48,30 @@ pub fn definitions() -> Vec<Value> {
             "name": "ask_user",
             "title": "Ask {user}",
             "description": format!(
-                "Asks {user}, the human who runs this clan, a question you are waiting on, \
-                 through Stronghold (their clan dashboard): they get a notification with the \
-                 question, and your node shows needs input until they answer in your terminal. \
-                 Envoy asks are persistent, answerable attention items; keep taking unrelated batches while \
-                 they decide. Pass thread (conversation:thread_ts) for every Slack thread question. \
-                 Call it whenever you are about to end your turn waiting for their answer to a \
-                 plain-text question (a decision, a go-ahead, a missing fact), then end your \
-                 turn; don't keep working on anything that depends on the answer. Without it \
-                 a question in the chat can sit unseen: Stronghold only detects permission \
-                 prompts and menus by itself. This also records a persistent question report on your node \
-                 at the top of {user}'s attention list. Envoy items survive session restarts until answered or acknowledged. For completed work, \
-                 use report_to_karl with kind done and stay for follow-ups. Not for permission prompts or AskUserQuestion menus \
-                 (already detected) or progress. Workers under a \
-                 coordinator ask the coordinator instead. If Stronghold isn't running it \
-                 errors: ask in the chat and end your turn.", user = crate::user::name()),
+                "Asks {user} a question you are waiting on, through Stronghold: they get a \
+                 notification, and your node shows needs input and a question report until they \
+                 answer in your terminal. Call it whenever you are about to end your turn \
+                 waiting on a plain-text question (a decision, a go-ahead, a missing fact), then \
+                 end your turn; don't work on what the answer decides. Lead with the decision: \
+                 one short question, then numbered options with your recommendation in context; \
+                 no hashes or internal ids. Not for permission prompts or AskUserQuestion menus \
+                 (already detected), progress or done work (report_to_karl). Workers under a \
+                 coordinator ask it instead. Envoy asks persist as answerable attention items; \
+                 pass thread (conversation:thread_ts) for a Slack thread and keep taking \
+                 unrelated batches. If Stronghold isn't running it errors: ask in the chat and \
+                 end your turn.", user = crate::user::name()),
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "question": {
                         "type": "string",
-                        "description": format!("The question, answerable on its own, e.g. \"Merge cp-12 now or wait for the migration?\" (up to {MAX_QUESTION_CHARS} characters)."),
+                        "maxLength": ASK_QUESTION.total,
+                        "description": "One line, answerable on its own, e.g. \"Merge cp-12 now or wait for the migration?\"",
                     },
                     "context": {
                         "type": "string",
-                        "description": format!("What {user} needs to answer: the options and your recommendation, what it blocks (up to {MAX_CONTEXT_CHARS} characters).", user = crate::user::name()),
+                        "maxLength": ASK_CONTEXT.total,
+                        "description": "At most 4 short lines: numbered options with your recommendation, and what it blocks.",
                     },
                     "severity": {
                         "type": "string",
@@ -186,6 +184,12 @@ fn error(text: String) -> ToolOutput {
 }
 
 fn ask_user(control: &mut dyn Control, origin: &Origin, args: &Value) -> ToolOutput {
+    // Before from_params, which clips silently.
+    for (limit, key) in [(&ASK_QUESTION, "question"), (&ASK_CONTEXT, "context")] {
+        if let Some(Err(e)) = args[key].as_str().map(|text| limit.check(text)) {
+            return error(e);
+        }
+    }
     let mut params = args.clone();
     if !params.is_object() {
         params = json!({});

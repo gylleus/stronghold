@@ -11,12 +11,14 @@ use std::{
 };
 
 pub const FILE: &str = "agent-reports.json";
+/// How long an acknowledged report still blocks an unchanged repeat.
+const REPEAT_WINDOW_MS: i64 = 2 * 60 * 60 * 1000;
 pub const ENVOY_FILE: &str = "envoy-items.json";
 pub mod envoy;
 pub use envoy::{
     AskMeta, EnvoyAnswer, EnvoyAsks, EnvoyItem, EnvoyItemKind, ExpiredAsk, ExpiryReason,
 };
-pub const RULES: &str = "Report directly to {user} with report_to_karl {kind: done|question|blocked|todo, summary, action?, action_type?, url?}. Your persisted report appears in {user}'s Reports list and on your live node, and notifies them, even if Stronghold is offline. It never messages the King. Use todo for credential or setup steps, with action holding the exact command, link or step and action_type: command for shell commands. Done tells your dwarf to continue; wait without polling. Use ask_user for a question you wait on. {user} acknowledges reports; reports made through ask_user clear when that ask ends. Other reports stay until acknowledged, replaced or the session is explicitly closed or finishes.";
+pub const RULES: &str = "Report to {user} when the work is done, they must decide or act, or you are blocked. Line 1 (at most 100 characters, about 15 words) says what {user} must do or what is now true; add at most 3 short lines and one url, with no hashes, internal ids or test counts. One report per event: it notifies them even while Stronghold is offline and stays on your node until acknowledged or replaced; an unchanged repeat is refused. For a credential or setup step use todo with the exact command, link or step in action (action_type: command for a shell command), then wait without polling for Done. A question you wait on goes through ask_user.";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Report {
@@ -160,6 +162,10 @@ impl Report {
     pub fn needs_input(&self) -> bool {
         self.kind != "done"
     }
+    /// Whether accepting `self` replaces `other`: the same sender's earlier report.
+    fn replaces(&self, other: &Report) -> bool {
+        other.envoy.is_none() && (other.sender() == self.sender() || other.node_id == self.node_id)
+    }
     fn sender(&self) -> Option<&str> {
         self.origin
             .terminal_handle
@@ -288,11 +294,25 @@ impl Store {
             return self.upsert_envoy(report).map(|_| ());
         }
         self.archive()?; // Preserve the previous report before replacement.
-        self.reports.retain(|r| {
-            r.envoy.is_some() || (r.sender() != report.sender() && r.node_id != report.node_id)
-        });
+        self.reports.retain(|r| !report.replaces(r));
         self.reports.push(report);
         self.save()
+    }
+    /// The sender's latest report when `report` repeats it unchanged (kind, summary, link and
+    /// todo action) while {user} may still be on it: unacknowledged, or acknowledged under 2 h ago.
+    pub fn repeated(&self, report: &Report) -> Option<&Report> {
+        self.reports
+            .iter()
+            .filter(|r| report.replaces(r))
+            .max_by_key(|r| r.at_ms)
+            .filter(|last| {
+                last.kind == report.kind
+                    && last.url == report.url
+                    && last.action == report.action
+                    && crate::plain_words::normalized(&last.summary)
+                        == crate::plain_words::normalized(&report.summary)
+                    && (!last.acknowledged || report.at_ms - last.at_ms < REPEAT_WINDOW_MS)
+            })
     }
     pub fn acknowledge_agent(&mut self, node_id: &str, origin: &Origin) -> io::Result<()> {
         let sender = origin
@@ -497,6 +517,59 @@ mod tests {
         );
         Store::open(&path).unwrap().acknowledge(&second.id).unwrap();
         assert!(Store::open(&path).unwrap().reports[0].acknowledged);
+    }
+    #[test]
+    fn unchanged_repeats_are_refused_until_acknowledged_and_two_hours_old() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = Store::open(&dir.path().join(FILE)).unwrap();
+        let at = |summary: &str, at_ms: i64| Report {
+            at_ms,
+            ..report(summary)
+        };
+        let hour = 3_600_000;
+        store.accept(at("PR ready: new click columns.", 0)).unwrap();
+        assert!(
+            store
+                .repeated(&at("pr ready:  new click columns", 5 * hour))
+                .is_some()
+        );
+        assert!(
+            store
+                .repeated(&at("PR ready: new click columns, merged", hour))
+                .is_none()
+        );
+        let mut changed = at("PR ready: new click columns", hour);
+        changed.kind = "question".into();
+        assert!(store.repeated(&changed).is_none());
+        changed = at("PR ready: new click columns", hour);
+        changed.url = None;
+        assert!(store.repeated(&changed).is_none());
+        changed = at("PR ready: new click columns", hour);
+        changed.action = Some("gcloud auth login".into());
+        assert!(store.repeated(&changed).is_none());
+        changed = at("PR ready: new click columns", hour);
+        changed.origin.terminal_handle = Some("b".into());
+        changed.node_id = "term:b".into();
+        assert!(store.repeated(&changed).is_none());
+        let id = store.reports[0].id.clone();
+        store.acknowledge(&id).unwrap();
+        assert!(
+            store
+                .repeated(&at("PR ready: new click columns", 2 * hour - 1))
+                .is_some()
+        );
+        assert!(
+            store
+                .repeated(&at("PR ready: new click columns", 2 * hour))
+                .is_none()
+        );
+    }
+    #[test]
+    fn internal_reports_keep_500_character_summaries() {
+        let summary = "x".repeat(500);
+        let origin = report("origin").origin;
+        let internal = Report::for_node("done", &summary, None, origin, None, 1).unwrap();
+        assert_eq!(internal.summary, summary);
     }
     #[test]
     fn validation_and_corruption_preserve_data() {

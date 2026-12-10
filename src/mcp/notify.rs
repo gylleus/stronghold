@@ -10,31 +10,23 @@ use crate::control::server::now_ms;
 use crate::mcp::backend::{CallError, Control};
 use crate::mcp::review::ReviewEnv;
 use crate::mcp::tools::ToolOutput;
-use crate::notify::agent::{AgentNotice, MAX_MESSAGE_CHARS, MAX_TITLE_CHARS};
+use crate::notify::agent::AgentNotice;
 use crate::notify::dispatch::{AGENT_MAX, AGENT_WINDOW_MS};
 use crate::notify::pending;
+use crate::plain_words::{NOTIFY_MESSAGE, NOTIFY_TITLE};
 use crate::review::mark::Origin;
 
 /// When to call `notify`, as the clan playbook's _Human in the loop_ says it. A macro so the
 /// server instructions can `concat!` the same text.
 macro_rules! rules_text {
     () => {
-        "When to call notify (the clan playbook's rules): \
-(1) Credential, permission and setup steps go through report_to_karl {kind: todo, summary, action, action_type?}, \
-not notify. Use action_type: command for a shell command. Wait without polling for Karl's Done message. \
-A question you wait on them to answer goes through ask_user instead. \
-Envoy questions also use ask_user: they persist as answerable attention items and show needs input while the Envoy keeps taking batches. \
-(2) For a done handover, use report_to_karl {kind: done, summary, url?} and stay for follow-ups. \
-It records a durable report on your node, floats it to the top of {user}'s attention list and \
-notifies them. A PR-url done report folds into the PR-ready notification. \
-(3) Not for progress or routine status; one notification per event. A terminal waiting at a \
-prompt already shows as needs input and is notified by Stronghold; leaving, once {user} says so, is \
-finish_session, which records and tells {user} itself. \
-(4) Workers under a coordinator go through it (ask, escalation, merge_ready) and don't call \
-notify for routine work; credential steps use todo reports. Standalone sessions report directly to {user}. \
-(5) If Stronghold isn't running, notify queues the notification and {user} sees it in their inbox when \
-Stronghold starts. A handover can wait for that; a blocking ask that can't also gets the osascript \
-summon dialog."
+        "When to call notify: rarely. A done handover, a blocker or a credential or setup step \
+goes through report_to_karl (kind: todo for setup steps; wait without polling for Done), a \
+question you wait on through ask_user, and a worker's matters through its coordinator. Title: \
+one line of at most 80 characters saying what {user} must do; message: at most 3 short lines \
+and 200 characters; plain words, no hashes or internal ids. One notification per event, never \
+for progress; a terminal waiting at a prompt is already notified. If Stronghold isn't running, \
+the notification waits in {user}'s inbox until it starts."
     };
 }
 pub(crate) use rules_text;
@@ -48,24 +40,23 @@ pub fn definitions() -> Vec<Value> {
         "name": "notify",
         "title": "Notify {user}",
         "description": format!(
-            "Sends {user}, the human who runs this clan, a notification through Stronghold (their \
-             clan dashboard): a macOS and/or in-app pop-up with a sound, as their settings say, \
-             kept in their inbox and attributed to your terminal. Clicking it selects your node \
-             and opens `url`. Works even when Stronghold isn't running: the notification is \
-             queued and reaches their inbox when it starts. {RULES} Urgent gets through {user}'s quiet mode. Put what and \
-             which task in the title and the ask in the message. Identical repeats collapse \
-             into one; each agent gets at most {AGENT_MAX} per {} minutes.",
+            "Sends {user} a pop-up and sound through Stronghold, kept in their inbox and \
+             attributed to your terminal; clicking it opens url. {RULES} Urgent gets through \
+             their quiet mode. Identical repeats collapse; each agent gets at most {AGENT_MAX} \
+             per {} minutes.",
             AGENT_WINDOW_MS / 60_000, user = crate::user::name()),
         "inputSchema": {
             "type": "object",
             "properties": {
                 "title": {
                     "type": "string",
-                    "description": format!("Short headline, e.g. \"Blocked: need prod DB access for cp-12\" (up to {MAX_TITLE_CHARS} characters)."),
+                    "maxLength": NOTIFY_TITLE.total,
+                    "description": "One line saying what {user} must do, e.g. \"Blocked: need prod DB access for cp-12\".",
                 },
                 "message": {
                     "type": "string",
-                    "description": format!("What you need from {user} or what happened, in a sentence or two (up to {MAX_MESSAGE_CHARS} characters).", user = crate::user::name()),
+                    "maxLength": NOTIFY_MESSAGE.total,
+                    "description": "What {user} needs to act, in at most 3 short lines.",
                 },
                 "severity": {
                     "type": "string",
@@ -131,6 +122,8 @@ fn notify(
         fields
             .map_err(|e| e.message)
             .and_then(|(title, message, severity, url, agent)| {
+                NOTIFY_TITLE.check(title)?;
+                message.map_or(Ok(()), |m| NOTIFY_MESSAGE.check(m))?;
                 AgentNotice::new(title, message, severity, url, agent, origin.clone())
             });
     let notice = match notice {
