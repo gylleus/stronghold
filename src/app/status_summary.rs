@@ -108,7 +108,7 @@ impl StrongholdApp {
                     .is_none_or(|s| s.source != "agent" && report.at_ms > s.updated_at_ms)
             {
                 node.status_summary = Some(crate::status_summary::Summary {
-                    text: crate::status_summary::bounded(&report.summary),
+                    text: crate::status_summary::report_line(report),
                     updated_at_ms: report.at_ms,
                     source: "report".into(),
                 });

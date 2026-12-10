@@ -579,7 +579,10 @@ fn plan_text(plan: &SummonPlan) -> String {
         _ => worktree.push('.'),
     }
     lines.push(worktree);
-    lines.push(format!("Launch: {}", plan.launch));
+    lines.push(format!(
+        "Launch: {}",
+        crate::spawn::shown_command(&plan.launch)
+    ));
     for warning in &plan.warnings {
         lines.push(format!("Warning: {warning}"));
     }

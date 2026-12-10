@@ -23,6 +23,14 @@ use crate::orca::{OrcaError, Run, TaskStatus, Terminal, TerminalInput};
 // ---------------------------------------------------------------------------
 // Fixtures
 
+/// The chat-style arguments every launch of `agent` carries.
+fn style(agent: Agent) -> String {
+    match agent {
+        Agent::Claude => format!("--append-system-prompt {}", chat_style_quoted(agent)),
+        Agent::Codex => format!("-c developer_instructions={}", chat_style_quoted(agent)),
+    }
+}
+
 macro_rules! orca_fixture {
     ($name:literal) => {
         include_bytes!(concat!(
@@ -135,7 +143,10 @@ fn ctx_with(handle: &str) -> SpawnContext {
 fn existing_worktree_plan_launches_claude_with_the_prompt_as_argv() {
     let plan = build_plan(&request(existing())).unwrap();
     assert_eq!(plan.steps.len(), 3);
-    let command = format!("claude --dangerously-skip-permissions '{PROMPT}'");
+    let command = format!(
+        "claude --dangerously-skip-permissions {} '{PROMPT}'",
+        style(Agent::Claude)
+    );
     assert_eq!(
         plan.steps[0].orca_args(&plan.initial).unwrap().unwrap(),
         args(&[
@@ -185,7 +196,10 @@ fn codex_with_a_model_gets_model_flag_before_the_prompt() {
     };
     assert_eq!(
         command,
-        r#"codex --dangerously-bypass-approvals-and-sandbox --model gpt-6-astra 'don'"'"'t stop'"#
+        &format!(
+            r#"codex --dangerously-bypass-approvals-and-sandbox --model gpt-6-astra {} 'don'"'"'t stop'"#,
+            style(Agent::Codex)
+        )
     );
 }
 
@@ -204,7 +218,10 @@ fn codex_in_a_new_worktree_launches_its_own_never_ask_terminal() {
     };
     assert_eq!(
         command,
-        &format!("codex --dangerously-bypass-approvals-and-sandbox '{PROMPT}'")
+        &format!(
+            "codex --dangerously-bypass-approvals-and-sandbox {} '{PROMPT}'",
+            style(Agent::Codex)
+        )
     );
 }
 
@@ -261,7 +278,8 @@ fn new_worktree_with_model_launches_its_own_terminal() {
             "create",
             "--worktree=id:r::/wt",
             &format!(
-                "--command=claude --dangerously-skip-permissions --model 'opus[1m]' '{PROMPT}'"
+                "--command=claude --dangerously-skip-permissions {} --model 'opus[1m]' '{PROMPT}'",
+                style(Agent::Claude)
             ),
         ])
     );
@@ -475,7 +493,13 @@ fn empty_prompt_launches_bare_agent_and_expects_only_readiness() {
     let Step::CreateTerminal { command, .. } = &plan.steps[0] else {
         panic!()
     };
-    assert_eq!(command, "claude --dangerously-skip-permissions");
+    assert_eq!(
+        command,
+        &format!(
+            "claude --dangerously-skip-permissions {}",
+            style(Agent::Claude)
+        )
+    );
     assert_eq!(
         plan.steps[2],
         Step::Verify {
@@ -503,17 +527,21 @@ fn shell_quoting_matches_orca() {
     assert_eq!(shell_quote(r"a\b"), r#"'a'"\\"'b'"#);
     assert_eq!(shell_quote("$HOME `x`"), "'$HOME `x`'");
     assert_eq!(shell_quote("two\nlines"), "'two\nlines'");
+    let claude = style(Agent::Claude);
     assert_eq!(
         launch_command(Agent::Claude, None, None, "--help me"),
-        "claude --dangerously-skip-permissions -- '--help me'"
+        format!("claude --dangerously-skip-permissions {claude} -- '--help me'")
     );
     assert_eq!(
         launch_command(Agent::Claude, Some("sonnet"), None, "go"),
-        "claude --dangerously-skip-permissions --model sonnet go"
+        format!("claude --dangerously-skip-permissions {claude} --model sonnet go")
     );
     assert_eq!(
         launch_command(Agent::Codex, None, None, ""),
-        "codex --dangerously-bypass-approvals-and-sandbox"
+        format!(
+            "codex --dangerously-bypass-approvals-and-sandbox {}",
+            style(Agent::Codex)
+        )
     );
 }
 
@@ -2294,7 +2322,10 @@ fn effort_reaches_claude_launches_and_worker_start() {
     };
     assert_eq!(
         command,
-        &format!("claude --dangerously-skip-permissions --model fable --effort high '{PROMPT}'")
+        &format!(
+            "claude --dangerously-skip-permissions {} --model fable --effort high '{PROMPT}'",
+            style(Agent::Claude)
+        )
     );
 
     // A worker: Orca takes --effort only with --model.
@@ -2309,19 +2340,20 @@ fn effort_reaches_claude_launches_and_worker_start() {
         ..SpawnContext::default()
     };
     let start = plan.steps[1].orca_args(&ctx).unwrap().unwrap();
+    let claude = style(Agent::Claude);
     assert!(
-        start.iter().any(
-            |a| a.contains("claude --dangerously-skip-permissions --model fable --effort high")
-        ),
+        start.iter().any(|a| a.contains(&format!(
+            "claude --dangerously-skip-permissions {claude} --model fable --effort high"
+        ))),
         "{start:?}"
     );
     worker_req.model = None;
     let plan = build_plan(&worker_req).unwrap();
     let start = plan.steps[1].orca_args(&ctx).unwrap().unwrap();
     assert!(
-        start
-            .iter()
-            .any(|a| a.contains("claude --dangerously-skip-permissions --effort high")),
+        start.iter().any(|a| a.contains(&format!(
+            "claude --dangerously-skip-permissions {claude} --effort high"
+        ))),
         "{start:?}"
     );
     assert_eq!(plan.request.effort.as_deref(), Some("high"));
@@ -2346,7 +2378,7 @@ fn effort_reaches_claude_launches_and_worker_start() {
 
     assert_eq!(
         launch_command(Agent::Claude, Some("fable"), Some("max"), "go"),
-        "claude --dangerously-skip-permissions --model fable --effort max go"
+        format!("claude --dangerously-skip-permissions {claude} --model fable --effort max go")
     );
 }
 
@@ -2504,7 +2536,8 @@ fn codex_reasoning_reaches_new_worktrees_and_workers() {
     assert_eq!(
         command,
         &format!(
-            "codex {CODEX_NEVER_ASK} --model gpt-6.1-sol -c 'model_reasoning_effort=\"ultra\"' '{PROMPT}'"
+            "codex {CODEX_NEVER_ASK} --model gpt-6.1-sol -c 'model_reasoning_effort=\"ultra\"' {} '{PROMPT}'",
+            style(Agent::Codex)
         )
     );
     let expected_command = command.clone();
@@ -2638,6 +2671,41 @@ fn failed_launch_closes_its_verified_shell_and_keeps_unverified_terminals() {
 // Summoned ghosts
 
 #[test]
+fn chat_style_reaches_both_clis_intact_through_the_shell() {
+    assert!(CHAT_STYLE.chars().count() <= 600);
+    for agent in Agent::ALL {
+        let command = launch_command(agent, None, None, "go");
+        let rest = command.strip_prefix(agent.as_str()).unwrap();
+        let out = std::process::Command::new("/bin/sh")
+            .arg("-c")
+            .arg(format!("printf '%s\\0'{rest}"))
+            .output()
+            .unwrap();
+        let argv: Vec<String> = String::from_utf8(out.stdout)
+            .unwrap()
+            .split_terminator('\0')
+            .map(str::to_owned)
+            .collect();
+        assert_eq!(argv.last().map(String::as_str), Some("go"), "{argv:?}");
+        let value = match agent {
+            Agent::Claude => {
+                let at = argv.iter().position(|a| a == "--append-system-prompt");
+                argv[at.unwrap() + 1].clone()
+            }
+            Agent::Codex => {
+                let at = argv
+                    .iter()
+                    .position(|a| a.starts_with("developer_instructions="));
+                assert_eq!(argv[at.unwrap() - 1], "-c");
+                let table: toml::Table = toml::from_str(&argv[at.unwrap()]).unwrap();
+                table["developer_instructions"].as_str().unwrap().to_owned()
+            }
+        };
+        assert_eq!(value, CHAT_STYLE);
+    }
+}
+
+#[test]
 fn a_summon_launch_forks_the_earlier_session() {
     let resume = Resume {
         fork: true,
@@ -2651,12 +2719,18 @@ fn a_summon_launch_forks_the_earlier_session() {
             "Summoned now",
             Some(&resume)
         ),
-        "claude --dangerously-skip-permissions --resume abc-1 --fork-session --model opus \
-         'Summoned now'"
+        format!(
+            "claude --dangerously-skip-permissions --resume abc-1 --fork-session {} --model opus \
+             'Summoned now'",
+            style(Agent::Claude)
+        )
     );
     assert_eq!(
         launch_command_resuming(Agent::Codex, None, None, "go", Some(&resume)),
-        format!("codex fork abc-1 {CODEX_NEVER_ASK} go")
+        format!(
+            "codex fork abc-1 {CODEX_NEVER_ASK} {} go",
+            style(Agent::Codex)
+        )
     );
     assert_eq!(
         launch_command_resuming(Agent::Claude, None, None, "go", None),

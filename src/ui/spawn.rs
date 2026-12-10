@@ -1512,7 +1512,7 @@ mod tests {
         assert!(
             texts.iter().any(|t| t.contains("orca terminal create")
                 && t.contains(
-                    r#"--command="claude --dangerously-skip-permissions 'Fix the flaky test'""#
+                    r#"--command="claude --dangerously-skip-permissions --append-system-prompt <chat style> 'Fix the flaky test'""#
                 )),
             "{texts:?}"
         );

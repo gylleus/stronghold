@@ -201,7 +201,7 @@ fn result_is_one_bounded_unicode_paragraph_and_previous_only_on_rewrite() {
     );
     assert!(sanitize("\0\t\n").is_empty());
     let long = format!("{} lastword", "å ".repeat(150));
-    assert!(sanitize(&long).chars().count() <= 300);
+    assert!(sanitize(&long).chars().count() <= MAX_CHARS);
     assert!(!sanitize(&long).ends_with(' '));
     let i = input(None);
     let mut s = state();
@@ -212,6 +212,30 @@ fn result_is_one_bounded_unicode_paragraph_and_previous_only_on_rewrite() {
     });
     assert!(prompt(&i, &s).contains("Previous mission:\nAdds settings"));
 }
+#[test]
+fn mission_over_the_cap_regenerates_once_without_being_the_previous_mission() {
+    let mut s = state();
+    let long = "Adds settings ".repeat(11);
+    assert!(long.chars().count() > MAX_CHARS);
+    s.summary = Some(Mission {
+        text: long,
+        updated_at_ms: 1,
+    });
+    assert!(s.due(2));
+    assert!(!prompt(&input(None), &s).contains("Previous mission:"));
+    s.summary = Some(Mission {
+        text: sanitize(&"Adds settings ".repeat(11)),
+        updated_at_ms: 3,
+    });
+    assert!(!s.due(4));
+    assert!(prompt(&input(None), &s).contains("Previous mission:"));
+    s.failed = true;
+    s.attempted_at_ms = 5;
+    s.summary.as_mut().unwrap().text = "Adds settings ".repeat(11);
+    assert!(!s.due(6));
+    assert!(s.due(5 + RETRY_MS));
+}
+
 #[test]
 fn old_cache_loads_and_status_updates_keep_mission_state() {
     let dir = tempfile::tempdir().unwrap();
@@ -288,13 +312,14 @@ fn mission_eligibility_includes_parked_but_excludes_special_roles() {
 }
 
 #[test]
-#[ignore = "explicit read-only local model probe; at most three calls, $0.06 budget"]
+#[ignore = "explicit read-only local model probe; at most eight calls, $0.16 budget"]
 fn live_model_probe() {
     let orca = crate::orca::OrcaClient::new();
     let terminals = orca.terminal_list().unwrap().terminals;
     let hooks =
         crate::claude::hook::load_hook_mappings(&crate::claude::hook::default_session_map_path());
     let mapped = crate::claude::SessionLocator::default().map_terminals(&terminals, Some(&hooks));
+    let cache = crate::claude::hook::data_dir().join("status-summaries");
     let mut count = 0;
     let scratch = tempfile::tempdir().unwrap();
     for terminal in &terminals {
@@ -313,18 +338,24 @@ fn live_model_probe() {
         if s.kickoff.is_empty() {
             continue;
         }
+        let before = load(&cache, &terminal.handle)
+            .ok()
+            .and_then(|c| c.summary)
+            .map_or_else(|| "-".into(), |m| m.text);
         let (mission, cost) =
             generate(&scratch.path().join("model-home"), &prompt(&i, &s)).unwrap();
         println!(
-            "MODEL_PROBE {} | {} | cost_usd={}",
-            terminal.handle, mission, cost
+            "MODEL_PROBE {}\n  before ({}): {before}\n  after  ({}): {mission}\n  cost_usd={cost}",
+            terminal.handle,
+            before.chars().count(),
+            mission.chars().count(),
         );
         count += 1;
-        if count == 3 {
+        if count == 8 {
             break;
         }
     }
-    assert_eq!(count, 3, "need three mapped current local dwarves");
+    assert!(count >= 5, "need five mapped current local dwarves");
 }
 
 #[test]

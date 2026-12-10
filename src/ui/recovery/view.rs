@@ -329,7 +329,11 @@ impl RecoveryPanel {
                             }
                             reveal(ui, "Launch and wake text", |ui| {
                                 match &item.launch {
-                                    Some(command) => kit::code_block(ui, None, command),
+                                    Some(command) => kit::code_block(
+                                        ui,
+                                        None,
+                                        &crate::spawn::shown_command(command),
+                                    ),
                                     None => {
                                         hint(ui, "No launch is available.");
                                     }

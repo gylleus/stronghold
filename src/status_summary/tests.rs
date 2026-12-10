@@ -66,15 +66,56 @@ fn cooldown_survives_restart_and_failed_attempts() {
 
 #[test]
 fn output_is_short_unicode_safe_and_timestamp_does_not_refresh_on_read() {
-    assert_eq!(
-        bounded(" First\n\nSecond\nThird\nFourth"),
-        "First\nSecond\nThird"
-    );
-    assert_eq!(bounded(&"å".repeat(600)).chars().count(), 480);
+    assert_eq!(bounded(" First\n\nSecond\nThird"), "First\nSecond");
+    assert_eq!(bounded(&"å".repeat(600)).chars().count(), STATUS_CHARS);
+    let long = format!("{}longword, tail tail", "word ".repeat(30));
+    assert_eq!(bounded(&long), format!("{}longword", "word ".repeat(30)));
+    assert_eq!(bounded(&"word ".repeat(40)).chars().count(), 159);
+    let dir = tempfile::tempdir().unwrap();
+    let old = format!("{}\nSecond\nThird", "word ".repeat(90));
+    std::fs::write(
+        file(dir.path(), "old").unwrap(),
+        serde_json::to_vec(&Cached {
+            automatic: Some(summary(&old, "auto", 1)),
+            ..Cached::default()
+        })
+        .unwrap(),
+    )
+    .unwrap();
+    let loaded = load(dir.path(), "old").unwrap().automatic.unwrap().text;
+    assert_eq!(loaded, bounded(&old));
+    assert!(loaded.chars().count() <= STATUS_CHARS && !loaded.contains('\n'));
     assert_eq!(
         summary("CI", "auto", 60_000).stamp(180_000),
         "updated 2 min ago · auto"
     );
+}
+
+#[test]
+fn a_report_waiting_on_karl_leads_with_its_headline_as_the_ask() {
+    let report = |kind: &str, acknowledged: bool| {
+        let mut r = crate::agent_reports::Report::new(
+            &serde_json::json!({"kind": "done", "summary": "Pick the labels; my picks are in the PR.\n- four labels"}),
+            crate::review::mark::Origin {
+                terminal_handle: Some("a".into()),
+                ..Default::default()
+            },
+            1,
+        )
+        .unwrap();
+        r.kind = kind.into();
+        r.acknowledged = acknowledged;
+        r
+    };
+    for kind in ["question", "blocked", "todo"] {
+        assert_eq!(
+            report_line(&report(kind, false)),
+            "Needs Karl: Pick the labels; my picks are in the PR."
+        );
+    }
+    let plain = "Pick the labels; my picks are in the PR.\n- four labels";
+    assert_eq!(report_line(&report("question", true)), plain);
+    assert_eq!(report_line(&report("done", false)), plain);
 }
 
 #[test]
@@ -205,6 +246,53 @@ fn idle_bootstrap_reads_public_message_without_orca_or_model() {
         .unwrap();
     assert_eq!(saved.text, "Done with the rebase; waiting on CI.");
     assert_eq!(saved.source, "last message");
+}
+
+#[test]
+#[ignore = "explicit read-only local model probe; at most eight calls, $0.16 budget"]
+fn live_status_probe() {
+    let orca = crate::orca::OrcaClient::new();
+    let terminals = orca.terminal_list().unwrap().terminals;
+    let hooks =
+        crate::claude::hook::load_hook_mappings(&crate::claude::hook::default_session_map_path());
+    let mapped = crate::claude::SessionLocator::default().map_terminals(&terminals, Some(&hooks));
+    let data = crate::claude::hook::data_dir();
+    let scratch = tempfile::tempdir().unwrap();
+    let now = crate::control::server::now_ms();
+    let mut count = 0;
+    for terminal in &terminals {
+        let Some(session) = mapped.get(&terminal.handle).and_then(|m| m.session()) else {
+            continue;
+        };
+        let Ok(screen) = orca.terminal_read_screen(&terminal.handle) else {
+            continue;
+        };
+        let turns = crate::inspector::dossier::transcript_tail(&session.transcript_path)
+            .unwrap_or_default();
+        let report = worker::latest_report(&data, &terminal.handle);
+        let evidence = worker::evidence(&screen.tail.join("\n"), &turns, report.as_ref(), now);
+        // Raw, as cached before this budget: `load` would already bound it.
+        let before = std::fs::read(file(&data.join("status-summaries"), &terminal.handle).unwrap())
+            .ok()
+            .and_then(|b| serde_json::from_slice::<Cached>(&b).ok())
+            .and_then(|c| c.automatic)
+            .map_or_else(|| "-".into(), |s| s.text);
+        let value = worker::summarize(scratch.path(), &evidence).unwrap();
+        let after = bounded(value["result"].as_str().unwrap_or_default());
+        println!(
+            "STATUS_PROBE {}\n  before ({}): {}\n  after  ({}): {after}\n  cost_usd={}",
+            terminal.handle,
+            before.chars().count(),
+            before.replace('\n', " / "),
+            after.chars().count(),
+            value["total_cost_usd"]
+        );
+        count += 1;
+        if count == 8 {
+            break;
+        }
+    }
+    assert!(count >= 5, "need five mapped current local dwarves");
 }
 
 #[test]

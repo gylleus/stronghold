@@ -257,7 +257,12 @@ impl Step {
                     Some(id) => Ok(id.clone()),
                     None => pick(&ctx.worktree_id, NEW_WORKTREE, "worktree"),
                 };
-                worktree.map(|w| terminal_create_args(&w, command, None))
+                let command = if placeholders {
+                    shown_command(command)
+                } else {
+                    command.clone()
+                };
+                worktree.map(|w| terminal_create_args(&w, &command, None))
             }
             Step::CreateTask {
                 run_id,
@@ -692,9 +697,33 @@ pub fn build_plan(request: &SpawnRequest) -> Result<SpawnPlan, PlanError> {
 /// every Codex command Stronghold builds carries it itself.
 pub const CODEX_NEVER_ASK: &str = "--dangerously-bypass-approvals-and-sandbox";
 
+/// How every dwarf talks to Karl: appended to Claude's system prompt and to Codex's developer
+/// instructions. A resumed Claude session keeps the prompt it recorded until it compacts.
+pub const CHAT_STYLE: &str = "Talking to Karl: he runs ~40 dwarves and reads your chat to decide fast. When you need him, start your reply with the decision or action in one line, then numbered options with your recommendation marked, then at most a few lines of background or a link. No recaps, logs, hedging, hashes or internal ids he does not need. When you do not need him, end your turn with one short line on where things stand.";
+
+/// What people see in place of the quoted [`CHAT_STYLE`].
+const CHAT_STYLE_SHOWN: &str = "<chat style>";
+
+/// A launch command as shown to people: [`CHAT_STYLE`] named, so the prompt after it stays in
+/// view.
+pub fn shown_command(command: &str) -> String {
+    Agent::ALL.iter().fold(command.to_owned(), |c, a| {
+        c.replace(&chat_style_quoted(*a), CHAT_STYLE_SHOWN)
+    })
+}
+
+/// [`CHAT_STYLE`] shell-quoted as `agent`'s launch passes it. Codex's `-c` reads TOML, and a
+/// JSON string is a TOML basic string.
+fn chat_style_quoted(agent: Agent) -> String {
+    match agent {
+        Agent::Claude => shell_quote(CHAT_STYLE),
+        Agent::Codex => shell_quote(&serde_json::Value::from(CHAT_STYLE).to_string()),
+    }
+}
+
 /// The command sent after shell readiness: Claude gets its normal bypass flag; Codex
-/// gets [`CODEX_NEVER_ASK`] and `-c model_reasoning_effort`, quoted for the login shell. A prompt starting
-/// with `-` goes after `--` so it isn't read as a flag.
+/// gets [`CODEX_NEVER_ASK`] and `-c model_reasoning_effort`, quoted for the login shell. Both get
+/// [`CHAT_STYLE`]. A prompt starting with `-` goes after `--` so it isn't read as a flag.
 pub fn launch_command(
     agent: Agent,
     model: Option<&str>,
@@ -722,6 +751,7 @@ pub fn launch_command_resuming(
                 parts.push("--fork-session".into());
             }
         }
+        parts.extend(["--append-system-prompt".into(), chat_style_quoted(agent)]);
     }
     if agent == Agent::Codex {
         if let Some(resume) = resume {
@@ -736,6 +766,10 @@ pub fn launch_command_resuming(
                 .iter()
                 .map(|arg| shell_quote(arg)),
         );
+        parts.extend([
+            "-c".into(),
+            format!("developer_instructions={}", chat_style_quoted(agent)),
+        ]);
     }
     if let Some(model) = model.filter(|_| agent == Agent::Claude) {
         parts.push("--model".into());

@@ -38,17 +38,49 @@ impl Summary {
     }
 }
 
+/// A status line for Karl: at most 2 lines and [`STATUS_CHARS`], cut at a word.
 pub fn bounded(text: &str) -> String {
-    text.lines()
+    let text: String = text
+        .lines()
         .map(str::trim)
         .filter(|s| !s.is_empty())
-        .take(3)
+        .take(2)
         .collect::<Vec<_>>()
         .join("\n")
         .chars()
         .filter(|c| !c.is_control() || *c == '\n')
-        .take(480)
-        .collect()
+        .collect();
+    clip_words(&text, STATUS_CHARS)
+}
+
+pub const STATUS_CHARS: usize = 160;
+
+/// A report as a status line. One still waiting on Karl shows its headline as the ask.
+pub fn report_line(report: &crate::agent_reports::Report) -> String {
+    if report.acknowledged || !matches!(report.kind.as_str(), "question" | "blocked" | "todo") {
+        return bounded(&report.summary);
+    }
+    let headline = report
+        .summary
+        .lines()
+        .map(str::trim)
+        .find(|l| !l.is_empty());
+    bounded(&format!("Needs Karl: {}", headline.unwrap_or_default()))
+}
+
+/// `text` within `max` characters, cut at the last whitespace (mid-word only when there is
+/// none), without a dangling separator.
+pub(crate) fn clip_words(text: &str, max: usize) -> String {
+    if text.chars().count() <= max {
+        return text.to_owned();
+    }
+    let head: String = text.chars().take(max + 1).collect();
+    let cut = match head.rsplit_once(char::is_whitespace) {
+        Some((cut, _)) => cut.to_owned(),
+        None => text.chars().take(max).collect(),
+    };
+    cut.trim_end_matches(|c: char| c.is_whitespace() || ",;:-—".contains(c))
+        .to_owned()
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -85,12 +117,20 @@ pub fn file(root: &Path, handle: &str) -> anyhow::Result<PathBuf> {
     );
     Ok(root.join(format!("{handle}.json")))
 }
+/// Text cached under an older, longer budget comes back [`bounded`].
 pub fn load(root: &Path, handle: &str) -> anyhow::Result<Cached> {
-    match std::fs::read(file(root, handle)?) {
-        Ok(bytes) => Ok(serde_json::from_slice(&bytes)?),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Cached::default()),
-        Err(e) => Err(e.into()),
+    let mut cached: Cached = match std::fs::read(file(root, handle)?) {
+        Ok(bytes) => serde_json::from_slice(&bytes)?,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Cached::default(),
+        Err(e) => return Err(e.into()),
+    };
+    for summary in [&mut cached.automatic, &mut cached.explicit]
+        .into_iter()
+        .flatten()
+    {
+        summary.text = bounded(&summary.text);
     }
+    Ok(cached)
 }
 
 /// Serializes the app worker and MCP writers so a late model result cannot erase an override.
