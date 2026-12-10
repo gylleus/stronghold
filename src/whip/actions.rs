@@ -211,8 +211,8 @@ pub fn missing_report_nudge_text(tasks: &[TaskRef], idle_ms: i64) -> String {
     format!(
         "{NUDGE_PREFIX} you have been idle on {list} for {} and your report to the coordinator \
          never arrived on the bus. Resend worker_done/merge_ready (orca orchestration send ...); \
-         if the send errors, retry, then call Stronghold's notify with the error and your report. Not finished? Send a \
-         heartbeat with your phase and continue.",
+         if it still fails, save your report to a file and call report_to_karl {{kind: blocked}} with \
+         one line and that file as url. Not finished? Send a heartbeat with your phase and continue.",
         fmt_duration(idle_ms)
     )
 }

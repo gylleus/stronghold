@@ -209,6 +209,16 @@ done report from a live dwarf also offers Wrap up. A green ↗ badge in the hold
 to wrap**: idle with a done report and fresh evidence of a clean worktree that is merged, or
 pushed with no open PR.
 
+Agent text in `report_to_karl` (`summary`), `notify` (`title`, `message`), `ask_user`
+(`question`, `context`) and `set_status` (`summary`) must be plain words (`src/plain_words.rs`):
+a report has line 1 ≤ 100 characters plus ≤ 3 lines of ≤ 100, ≤ 300 in all; a notify title is
+one line ≤ 80 and its message ≤ 3 lines and ≤ 200; an ask's question is one line ≤ 150 and its
+context ≤ 4 lines and ≤ 300; a status is ≤ 2 lines and ≤ 160. Commit-hash-like words, UUIDs and
+Stronghold/Orca ids are refused outside links and file paths; the error says how to fix the
+text. `report_to_karl` also refuses a report whose kind, summary, link and action repeat the
+sender's latest report while that one is unacknowledged or under 2 hours old (a todo marked
+Done may be sent again). App-built reports, notices and asks are not checked.
+
 Credential, permission and setup steps use `report_to_karl` with `kind: todo` and `action`,
 including passkeys in another app. The report supplies the notification; wait for Done without
 polling. `notify` remains the low-level notification tool: it pops up (per Notifications
@@ -934,7 +944,7 @@ remain untrusted, and existing pending drafts are not resent.
 ### `set_status`
 
 Quietly updates the caller's dwarf progress summary. Pass `summary` containing
-1–3 lines, at most 480 characters: current step, waiting on, next step. This
+at most 2 lines and 160 characters: what the dwarf is doing and who it waits on. This
 15-minute override takes precedence over the cached automatic summary. An empty
 string clears it. It does not notify Karl or message another agent.
 

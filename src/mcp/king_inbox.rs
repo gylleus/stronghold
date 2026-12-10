@@ -7,7 +7,7 @@ pub fn definitions() -> Vec<Value> {
     vec![
         json!({"name":"report_to_karl", "description":format!("{} {}", RULES, crate::presence::RULES),
             "inputSchema":{"type":"object", "properties":{
-                "summary":{"type":"string", "minLength":1, "maxLength":500},
+                "summary":{"type":"string", "minLength":1, "maxLength":crate::plain_words::REPORT.total},
                 "kind":{"type":"string", "enum":["done","question","blocked","todo"]},
                 "action":{"type":"string", "minLength":1, "maxLength":4000, "description":"Required for todo: the exact command (without a leading !), link or step."},
                 "action_type":{"type":"string", "enum":["command","link","step"], "description":"Todo action type; defaults to step. Only command offers Run in terminal, after the user's click and review."},
@@ -15,7 +15,7 @@ pub fn definitions() -> Vec<Value> {
             "annotations":{"readOnlyHint":false,"destructiveHint":false,"idempotentHint":false,"openWorldHint":false}}),
         json!({"name":"tell_king", "description":"Deprecated: use report_to_karl for reports and questions. For out-of-lane tasks, use propose_task; only {user} can approve delivery to the King. This tool records a report for {user}, never a King chat message; info maps to done.",
             "inputSchema":{"type":"object", "properties":{
-                "message":{"type":"string", "minLength":1, "maxLength":1000},
+                "message":{"type":"string", "minLength":1, "maxLength":crate::plain_words::REPORT.total},
                 "kind":{"type":"string", "enum":["info","question","blocked"], "default":"info"},
                 "url":{"type":"string"}}, "required":["message"], "additionalProperties":false},
             "annotations":{"readOnlyHint":false,"destructiveHint":false,"idempotentHint":false,"openWorldHint":false}}),
@@ -59,32 +59,42 @@ pub fn call(
         if name == "tell_king" {
             let p = crate::control::protocol::Params::new(&args);
             let message = p.required_str("message").map_err(|e| e.message)?;
-            if message.chars().count() > 1000 {
-                return Err("message must contain at most 1000 characters".into());
-            }
             let kind = p.str("kind").map_err(|e| e.message)?.unwrap_or("info");
             if !matches!(kind, "info" | "question" | "blocked") {
                 return Err("kind must be info, question or blocked".into());
             }
             args = json!({
-                "summary": message.chars().take(500).collect::<String>(),
+                "summary": message,
                 "kind": if kind == "info" { "done" } else { kind },
                 "url": args.get("url"),
             });
         }
         let mut report = Report::new(&args, env.origin.clone(), crate::control::server::now_ms())?;
         resolve_label(control, &mut report);
-        Store::open(path)
-            .and_then(|mut store| store.accept(report.clone()))
-            .map_err(|e| e.to_string())?;
+        let mut store = Store::open(path).map_err(|e| e.to_string())?;
+        if let Some(last) = store.repeated(&report) {
+            return Err(format!(
+                "this repeats your last report unchanged (sent {} ago, {}). Report again only \
+                 when something changed, and say in line 1 what.",
+                crate::quota::format_duration(report.at_ms - last.at_ms),
+                if last.acknowledged {
+                    "seen by {user}"
+                } else {
+                    "not yet seen by {user}"
+                }
+            ));
+        }
         // Capture every report before a later report from this dwarf replaces it. The
         // window consumes the same durable inbox as explicit marks, including offline.
+        // Queued before saving, so a failure leaves nothing a retry would repeat.
         if let Some(path) = &env.pending {
             for mark in crate::review::discovery::report_marks(&report) {
                 crate::review::mark::append_pending(path, &mark)
-                    .map_err(|e| format!("Report saved, but queuing its PR failed: {e}"))?;
+                    .map_err(|e| format!("Report not saved: queuing its PR failed: {e}"))?;
             }
         }
+        store.accept(report.clone()).map_err(|e| e.to_string())?;
+        drop(store); // Release the report lock before notifying.
         let notice = report.notice();
         let notification = match control.call("notify", notice.to_params()) {
             Ok(reply) => reply,

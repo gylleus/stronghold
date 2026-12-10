@@ -338,12 +338,11 @@ comment) so it describes the design as it now stands, then marks it.
 
 ## Reporting to {user}
 
-Use `report_to_karl {kind: done|question|blocked|todo, summary, action?, action_type?, url?}` for a handover, decision or
-blocker needing {user}'s attention, never routine progress. It records a durable report on your
-own node (badge, summary and link in the hold), floats it to the top of {user}'s attention list
-and pops a notification. It works while Stronghold is down and never posts into the King chat.
-`url` is the PR, an HTTP(S) link or an absolute path to a report file. Reports, including
-question/blocked, stay until {user} acknowledges them or you send a newer report.
+Use `report_to_karl {kind: done|question|blocked|todo, summary, action?, action_type?, url?}` for a
+handover, decision or blocker needing {user}'s attention, never routine progress, following
+_Talking to {user}_ in `_AGENT_PROTOCOL.md`. It notifies {user}, even while Stronghold is down,
+and stays at the top of their attention list until acknowledged or replaced; it never posts into
+the King chat. `url` is the PR, an HTTP(S) link or an absolute report file path.
 
 Workers report to their coordinator on the bus (`worker_done`, `merge_ready`, `ask`,
 `escalation`). The coordinator reports campaign completion, blockers and decisions not suited
