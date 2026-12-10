@@ -71,6 +71,15 @@ fn output_is_short_unicode_safe_and_timestamp_does_not_refresh_on_read() {
     let long = format!("{}longword, tail tail", "word ".repeat(30));
     assert_eq!(bounded(&long), format!("{}longword", "word ".repeat(30)));
     assert_eq!(bounded(&"word ".repeat(40)).chars().count(), 159);
+    assert_eq!(
+        bounded("\u{1b}\nWaiting on CI\nNext: merge"),
+        "Waiting on CI\nNext: merge"
+    );
+    let link = format!("Needs Karl: https://example.com/{}", "x".repeat(200));
+    assert_eq!(
+        bounded(&link),
+        link.chars().take(STATUS_CHARS).collect::<String>()
+    );
     let dir = tempfile::tempdir().unwrap();
     let old = format!("{}\nSecond\nThird", "word ".repeat(90));
     std::fs::write(
@@ -116,6 +125,29 @@ fn a_report_waiting_on_karl_leads_with_its_headline_as_the_ask() {
     let plain = "Pick the labels; my picks are in the PR.\n- four labels";
     assert_eq!(report_line(&report("question", true)), plain);
     assert_eq!(report_line(&report("done", false)), plain);
+
+    // An open ask beats any status; otherwise only a newer report beats an automatic one.
+    let later = |source| summary("Later", source, 2);
+    for source in ["auto", "agent"] {
+        assert!(report_wins(
+            &report("question", false),
+            Some(&later(source))
+        ));
+        assert!(!report_wins(
+            &report("question", true),
+            Some(&later(source))
+        ));
+        assert!(!report_wins(&report("done", false), Some(&later(source))));
+    }
+    assert!(report_wins(
+        &report("done", false),
+        Some(&summary("Old", "auto", 0))
+    ));
+    assert!(!report_wins(
+        &report("done", false),
+        Some(&summary("Old", "agent", 0))
+    ));
+    assert!(report_wins(&report("done", true), None));
 }
 
 #[test]

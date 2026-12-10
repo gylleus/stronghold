@@ -41,23 +41,35 @@ impl Summary {
 /// A status line for Karl: at most 2 lines and [`STATUS_CHARS`], cut at a word.
 pub fn bounded(text: &str) -> String {
     let text: String = text
+        .chars()
+        .filter(|c| !c.is_control() || *c == '\n')
+        .collect();
+    let text = text
         .lines()
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .take(2)
         .collect::<Vec<_>>()
-        .join("\n")
-        .chars()
-        .filter(|c| !c.is_control() || *c == '\n')
-        .collect();
+        .join("\n");
     clip_words(&text, STATUS_CHARS)
 }
 
 const STATUS_CHARS: usize = 160;
 
+fn waits_on_karl(report: &crate::agent_reports::Report) -> bool {
+    !report.acknowledged && report.needs_input()
+}
+
+/// Whether `report` replaces `current` as the dwarf's status: always while it waits on Karl,
+/// otherwise when newer than a summary the dwarf didn't set itself.
+pub fn report_wins(report: &crate::agent_reports::Report, current: Option<&Summary>) -> bool {
+    waits_on_karl(report)
+        || current.is_none_or(|s| s.source != "agent" && report.at_ms > s.updated_at_ms)
+}
+
 /// A report as a status line. One still waiting on Karl shows its headline as the ask.
 pub fn report_line(report: &crate::agent_reports::Report) -> String {
-    if report.acknowledged || !report.needs_input() {
+    if !waits_on_karl(report) {
         return bounded(&report.summary);
     }
     let headline = report
@@ -68,16 +80,16 @@ pub fn report_line(report: &crate::agent_reports::Report) -> String {
     bounded(&format!("Needs Karl: {}", headline.unwrap_or_default()))
 }
 
-/// `text` within `max` characters, cut at the last whitespace (mid-word only when there is
-/// none), without a dangling separator.
+/// `text` within `max` characters, cut at the last whitespace, without a dangling separator.
+/// Cuts mid-word when a word cut would keep under half, so one long link can't empty it.
 pub(crate) fn clip_words(text: &str, max: usize) -> String {
     if text.chars().count() <= max {
         return text.to_owned();
     }
     let head: String = text.chars().take(max + 1).collect();
     let cut = match head.rsplit_once(char::is_whitespace) {
-        Some((cut, _)) => cut.to_owned(),
-        None => text.chars().take(max).collect(),
+        Some((cut, _)) if cut.chars().count() >= max / 2 => cut.to_owned(),
+        _ => text.chars().take(max).collect(),
     };
     cut.trim_end_matches(|c: char| c.is_whitespace() || ",;:-—".contains(c))
         .to_owned()

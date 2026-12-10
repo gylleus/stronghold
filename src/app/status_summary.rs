@@ -100,12 +100,13 @@ impl StrongholdApp {
                 .ordered_entries()
                 .iter()
                 .filter_map(|e| e.report.as_ref())
-                .filter(|r| r.node_id == node.id.as_str())
+                .filter(|r| {
+                    r.node_id == node.id.as_str()
+                        || (r.origin.terminal_handle.is_some()
+                            && r.origin.terminal_handle == node.terminal_handle)
+                })
                 .max_by_key(|r| r.at_ms)
-                && node
-                    .status_summary
-                    .as_ref()
-                    .is_none_or(|s| s.source != "agent" && report.at_ms >= s.updated_at_ms)
+                && crate::status_summary::report_wins(report, node.status_summary.as_ref())
             {
                 node.status_summary = Some(crate::status_summary::Summary {
                     text: crate::status_summary::report_line(report),

@@ -695,8 +695,9 @@ pub fn build_plan(request: &SpawnRequest) -> Result<SpawnPlan, PlanError> {
 /// every Codex command Stronghold builds carries it itself.
 pub const CODEX_NEVER_ASK: &str = "--dangerously-bypass-approvals-and-sandbox";
 
-/// How every dwarf talks to Karl: appended to Claude's system prompt and to Codex's developer
-/// instructions. A resumed Claude session keeps the prompt it recorded until it compacts.
+/// How every dwarf talks to Karl: appended to Claude's system prompt; Codex's developer
+/// instructions, replacing any set in its config. A resumed Claude session keeps the prompt it
+/// recorded until it compacts.
 pub const CHAT_STYLE: &str = "Talking to Karl: he runs ~40 dwarves and reads your chat to decide fast. When you need him, start your reply with the decision or action in one line, then numbered options with your recommendation marked, then at most a few lines of background or a link. No recaps, logs, hedging, hashes or internal ids he does not need. When you do not need him, end your turn with one short line on where things stand.";
 
 const _: () = assert!(
