@@ -32,6 +32,7 @@ mod pane_windows;
 mod panes;
 mod park;
 mod playbook;
+mod pylon;
 mod quick_commands;
 mod review;
 mod settings;
@@ -227,6 +228,7 @@ pub struct StrongholdApp {
     ledger_panel: ui::ledger::LedgerModal,
     lorekeeper: lorekeeper::AppLorekeeper,
     inspector: inspector::AppInspector,
+    pylon: pylon::AppPylon,
     status_summaries: crate::status_summary::Service,
     /// Suggested replies to dwarves, from a local model.
     suggest: suggest::AppSuggest,
@@ -387,6 +389,7 @@ impl StrongholdApp {
             suggest: suggest::AppSuggest::new(ctx),
             embalmer: crate::graveyard::embalm::Embalmer::new(&crate::claude::hook::data_dir()),
             inspector: inspector::AppInspector::new(&crate::claude::hook::data_dir()),
+            pylon: pylon::AppPylon::new(&crate::claude::hook::data_dir()),
             health: health::AppHealth::start(ctx),
             updates: ui::update::UpdatePill::new(ctx),
         };
@@ -1627,6 +1630,7 @@ impl eframe::App for StrongholdApp {
         self.poll_envoy_visuals(ctx);
         self.poll_lorekeeper(ctx);
         self.poll_inspector(ctx);
+        self.poll_pylon(ctx);
         self.poll_health();
         self.overlays_changed |= envoy_before != self.envoy_status();
         self.poll_whip_now();

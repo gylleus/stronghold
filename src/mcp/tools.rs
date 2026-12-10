@@ -584,6 +584,18 @@ pub fn definitions() -> Vec<Value> {
         object(json!({"dry_run":{"type":"boolean"}}), &[]),
         ACTS,
     ));
+    tools.push(tool(
+        "run_pylon_watch",
+        "Run Pylon watch now",
+        "Start one Pylon watch sweep now: read {user}'s open Pylon issues through Ego Lite (GET \
+         requests only; nothing in Pylon changes), flag those that need a reply, follow-up, a \
+         push or an owner, and update its report in {user}'s Needs list. It reports only what \
+         changed since the last report. Refused while a sweep runs. Requires the running \
+         Stronghold app; returns starting, not the result. Runs and their files are in \
+         <data>/bots/pylon-watch.",
+        object(json!({}), &[]),
+        DASHBOARD,
+    ));
     tools.extend(crate::inspector::mcp::definitions());
     tools.extend(super::gates::definitions());
     tools
@@ -602,6 +614,14 @@ pub fn call(
     let p = Params::new(args);
     let result = match name {
         "gates" | "resolve_gate" => super::gates::call(control, origin, name, &p),
+        "run_pylon_watch" => (|| -> ToolResult {
+            let result = control.call("run_pylon_watch", json!({}))?;
+            Ok(ToolOutput::ok(
+                "Pylon watch is sweeping. A report appears in Needs only if something changed."
+                    .into(),
+                result,
+            ))
+        })(),
         "run_lorekeeper" => (|| -> ToolResult {
             let mut params = json!({});
             if let Some(dry_run) = p.bool("dry_run")? {

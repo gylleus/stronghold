@@ -458,6 +458,7 @@ fn tools_list_has_every_tool_with_schemas_and_annotations() {
         "lorekeeper_lookup",
         "lorekeeper_index",
         "run_lorekeeper",
+        "run_pylon_watch",
         "inspector_fix",
         "inspector_nudge",
         "inspector_report",

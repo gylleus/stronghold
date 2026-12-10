@@ -200,6 +200,12 @@ pub fn is_run_failure(report: &Report) -> bool {
     report.node_id.starts_with(super::failures::NODE_PREFIX)
 }
 
+/// A report from a Stronghold bot such as Pylon watch: no terminal, and the bot replaces or
+/// clears it itself.
+pub fn is_bot_report(report: &Report) -> bool {
+    report.node_id.starts_with(super::BOT_PREFIX)
+}
+
 /// What a report's node tells the rules.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Reporter {
@@ -230,8 +236,8 @@ impl Reporter {
     }
 }
 
-/// Envoy items until acknowledged, asks until answered; run failures, and other reports
-/// while their node is live, until archived; never a done report or a snoozed todo.
+/// Envoy items until acknowledged, asks until answered; run failures, bot reports, and other
+/// reports while their node is live, until archived; never a done report or a snoozed todo.
 pub fn report_needs_karl(report: &Report, reporter: Reporter, now_ms: i64) -> bool {
     if report.acknowledged {
         return false;
@@ -241,7 +247,7 @@ pub fn report_needs_karl(report: &Report, reporter: Reporter, now_ms: i64) -> bo
     }
     report.needs_input()
         && !(report.is_todo() && report.snoozed(now_ms))
-        && (is_run_failure(report) || reporter.live == Some(true))
+        && (is_run_failure(report) || is_bot_report(report) || reporter.live == Some(true))
         && archive_reason(report, reporter, now_ms).is_none()
 }
 
@@ -272,7 +278,7 @@ impl ArchiveReason {
 /// Why a plain report is archived, if it is; unknown liveness applies only the age rules.
 /// Never an Envoy item, whose answered ask waits unacknowledged for delivery.
 pub fn archive_reason(report: &Report, reporter: Reporter, now_ms: i64) -> Option<ArchiveReason> {
-    if report.acknowledged || report.envoy.is_some() {
+    if report.acknowledged || report.envoy.is_some() || is_bot_report(report) {
         return None;
     }
     let age = now_ms - report.at_ms;

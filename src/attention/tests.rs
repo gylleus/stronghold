@@ -851,3 +851,102 @@ fn dismissing_an_archived_report_acknowledges_only_that_report() {
     );
     assert!(q.ordered_entries().iter().all(|e| e.node_id != "term:gone"));
 }
+
+#[test]
+fn a_bot_keeps_one_report_that_needs_karl_without_a_live_dwarf() {
+    use crate::agent_reports::Report;
+    let dir = tempfile::tempdir().unwrap();
+    let mut q = AttentionQueue::load(dir.path().join(FILE));
+    let report = |node_id: &str, summary: &str, at_ms: i64| {
+        Box::new(Report {
+            id: format!("{node_id}:{at_ms}"),
+            at_ms,
+            kind: "todo".into(),
+            summary: summary.into(),
+            url: None,
+            action: None,
+            action_type: None,
+            snoozed_until_ms: None,
+            origin: Default::default(),
+            node_id: node_id.into(),
+            label: "Pylon watch".into(),
+            acknowledged: false,
+            from_ask: false,
+            envoy: None,
+        })
+    };
+    let bot = "bot:pylon-watch";
+    let other = "bot:pylon-watch:access";
+    assert!(
+        q.change_bot_report(other, BotChange::Replace(report(other, "signed out", 1)))
+            .unwrap()
+    );
+    assert!(
+        q.change_bot_report(bot, BotChange::Replace(report(bot, "2 issues", 1)))
+            .unwrap()
+    );
+    assert!(
+        !q.change_bot_report(bot, BotChange::Replace(report(bot, "2 issues", 2)))
+            .unwrap(),
+        "an unchanged report isn't put up again"
+    );
+    assert!(
+        q.change_bot_report(bot, BotChange::Replace(report(bot, "3 issues", 3)))
+            .unwrap()
+    );
+    let summaries = |q: &AttentionQueue| -> Vec<String> {
+        q.ordered_entries()
+            .iter()
+            .filter_map(|e| e.report.as_ref())
+            .map(|r| r.summary.clone())
+            .collect()
+    };
+    let mut shown = summaries(&q);
+    shown.sort();
+    assert_eq!(shown, ["3 issues", "signed out"], "one report per bot node");
+    assert!(q.ordered_entries().iter().all(Entry::synthetic));
+
+    let current = q
+        .ordered_entries()
+        .iter()
+        .find_map(|e| e.report.clone().filter(|r| r.node_id == bot))
+        .unwrap();
+    let gone = needs::Reporter {
+        live: Some(false),
+        envoy: false,
+    };
+    let month = 30 * 86_400_000;
+    assert!(needs::report_needs_karl(
+        &current,
+        gone,
+        current.at_ms + month
+    ));
+    assert_eq!(
+        needs::archive_reason(&current, gone, current.at_ms + month),
+        None
+    );
+
+    assert!(
+        !q.change_bot_report(bot, BotChange::Refresh("1 issue".into()))
+            .unwrap()
+    );
+    let refreshed = q
+        .ordered_entries()
+        .iter()
+        .find_map(|e| e.report.clone().filter(|r| r.node_id == bot))
+        .unwrap();
+    assert_eq!(
+        (refreshed.id, refreshed.summary.as_str()),
+        (current.id, "1 issue")
+    );
+
+    q.change_bot_report(bot, BotChange::Clear).unwrap();
+    q.change_bot_report(bot, BotChange::Clear).unwrap();
+    assert_eq!(summaries(&q), ["signed out"]);
+    assert!(
+        !q.change_bot_report(bot, BotChange::Refresh("0 issues".into()))
+            .unwrap()
+            && summaries(&q) == ["signed out"],
+        "a cleared report isn't brought back by a refresh"
+    );
+}

@@ -1119,7 +1119,7 @@ fn row(
         id: &id,
         lead,
         node,
-        closed: entry.failure_run().is_none() && node.is_none_or(|n| !n.live),
+        closed: !entry.synthetic() && node.is_none_or(|n| !n.live),
     };
     ui.push_id((&entry.node_id, true), |ui| {
         if report.kind == "done" {

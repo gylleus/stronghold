@@ -168,6 +168,8 @@ pub enum ControlCommand {
     Review(crate::review::ReviewCommand),
     InspectorFix(crate::inspector::FixRequest),
     RunInspector,
+    /// One Pylon watch sweep now.
+    RunPylonWatch,
     RunLorekeeper {
         dry_run: Option<bool>,
     },
@@ -250,6 +252,7 @@ impl ControlCommand {
                 })
             })(),
             "run_inspector" => Ok(Self::RunInspector),
+            "run_pylon_watch" => Ok(Self::RunPylonWatch),
             "run_lorekeeper" => p
                 .bool("dry_run")
                 .map(|dry_run| Self::RunLorekeeper { dry_run }),
