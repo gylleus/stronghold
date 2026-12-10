@@ -94,21 +94,35 @@ impl StrongholdApp {
             .collect();
         self.status_summaries.apply(&mut snapshot.nodes, now);
         // Reports are already concise, free evidence for idle dwarves and failed model calls.
+        let any_live = snapshot.agent_nodes().any(|n| n.live);
         for node in &mut snapshot.nodes {
+            let reporter = crate::attention::needs::Reporter::new(
+                any_live,
+                node.live,
+                node.kind == crate::model::NodeKind::Envoy,
+            );
+            let needs = |r: &crate::agent_reports::Report| {
+                crate::attention::needs::report_needs_karl(r, reporter, now)
+            };
             if let Some(report) = self
                 .attention
                 .ordered_entries()
                 .iter()
                 .filter_map(|e| e.report.as_ref())
-                .filter(|r| r.node_id == node.id.as_str())
-                .max_by_key(|r| r.at_ms)
-                && node
-                    .status_summary
-                    .as_ref()
-                    .is_none_or(|s| s.source != "agent" && report.at_ms > s.updated_at_ms)
+                .filter(|r| {
+                    r.node_id == node.id.as_str()
+                        || (r.origin.terminal_handle.is_some()
+                            && r.origin.terminal_handle == node.terminal_handle)
+                })
+                .max_by_key(|r| (needs(r), r.at_ms))
+                && crate::status_summary::report_wins(
+                    report,
+                    needs(report),
+                    node.status_summary.as_ref(),
+                )
             {
                 node.status_summary = Some(crate::status_summary::Summary {
-                    text: crate::status_summary::bounded(&report.summary),
+                    text: crate::status_summary::report_line(report, needs(report)),
                     updated_at_ms: report.at_ms,
                     source: "report".into(),
                 });

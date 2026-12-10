@@ -420,6 +420,22 @@ fn held_planning_disables_selection_and_validates_its_reply() {
 }
 
 #[test]
+fn the_launch_names_the_chat_style_instead_of_spelling_it_out() {
+    let mut h = Harness::new();
+    let launch = crate::spawn::launch_command(crate::spawn::Agent::Claude, None, None, "wake up");
+    h.fake.state.lock().unwrap().plan.rows[0].launch = Some(launch);
+    h.click("Raise…");
+    h.click("Launch and wake text");
+    let texts = crate::ui::test_util::texts(&h.frame(vec![]));
+    assert!(
+        texts
+            .iter()
+            .any(|t| t.contains("--append-system-prompt <chat style> 'wake up'")),
+        "{texts:?}"
+    );
+}
+
+#[test]
 fn refresh_cannot_change_the_command_beside_an_old_confirmation() {
     let mut h = Harness::new();
     h.review();

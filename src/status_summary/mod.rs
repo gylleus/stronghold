@@ -38,17 +38,58 @@ impl Summary {
     }
 }
 
+/// A status line for Karl within set_status's limits, cut at a word.
 pub fn bounded(text: &str) -> String {
-    text.lines()
+    // A space, not nothing: words a tab or stray escape separated stay apart.
+    let text: String = text
+        .chars()
+        .map(|c| if c.is_control() && c != '\n' { ' ' } else { c })
+        .collect();
+    let text = text
+        .lines()
         .map(str::trim)
         .filter(|s| !s.is_empty())
-        .take(3)
+        .take(crate::plain_words::STATUS.lines)
         .collect::<Vec<_>>()
-        .join("\n")
-        .chars()
-        .filter(|c| !c.is_control() || *c == '\n')
-        .take(480)
-        .collect()
+        .join("\n");
+    clip_words(&text, crate::plain_words::STATUS.total)
+}
+
+/// Whether `report` replaces `current` as the dwarf's status: always while it needs Karl (as
+/// the Needs panel decides), otherwise when newer than a summary the dwarf didn't set itself.
+pub fn report_wins(
+    report: &crate::agent_reports::Report,
+    needs_karl: bool,
+    current: Option<&Summary>,
+) -> bool {
+    needs_karl || current.is_none_or(|s| s.source != "agent" && report.at_ms > s.updated_at_ms)
+}
+
+/// A report as a status line; one that needs Karl shows its headline as the ask.
+pub fn report_line(report: &crate::agent_reports::Report, needs_karl: bool) -> String {
+    let text = bounded(&report.summary);
+    if !needs_karl {
+        return text;
+    }
+    bounded(&format!(
+        "Needs Karl: {}",
+        text.lines().next().unwrap_or_default()
+    ))
+}
+
+/// `text` within `max` characters, cut at the last whitespace, without a dangling separator.
+/// Cuts mid-word when a word cut would keep under half, so one long link can't empty it.
+pub(crate) fn clip_words(text: &str, max: usize) -> String {
+    if text.chars().count() <= max {
+        return text.to_owned();
+    }
+    let head: String = text.chars().take(max + 1).collect();
+    let cut = match head.rsplit_once(char::is_whitespace) {
+        Some((cut, _)) if cut.chars().count() >= max / 2 => cut.to_owned(),
+        _ => text.chars().take(max).collect(),
+    };
+    cut.trim_end_matches(|c: char| c.is_whitespace() || ",;:-—".contains(c))
+        .to_owned()
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -85,12 +126,20 @@ pub fn file(root: &Path, handle: &str) -> anyhow::Result<PathBuf> {
     );
     Ok(root.join(format!("{handle}.json")))
 }
+/// Text cached under an older, longer budget comes back [`bounded`].
 pub fn load(root: &Path, handle: &str) -> anyhow::Result<Cached> {
-    match std::fs::read(file(root, handle)?) {
-        Ok(bytes) => Ok(serde_json::from_slice(&bytes)?),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Cached::default()),
-        Err(e) => Err(e.into()),
+    let mut cached: Cached = match std::fs::read(file(root, handle)?) {
+        Ok(bytes) => serde_json::from_slice(&bytes)?,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Cached::default(),
+        Err(e) => return Err(e.into()),
+    };
+    for summary in [&mut cached.automatic, &mut cached.explicit]
+        .into_iter()
+        .flatten()
+    {
+        summary.text = bounded(&summary.text);
     }
+    Ok(cached)
 }
 
 /// Serializes the app worker and MCP writers so a late model result cannot erase an override.

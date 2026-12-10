@@ -1349,7 +1349,9 @@ fn plan_view(ui: &mut Ui, plan: &SummonPlan) {
     egui::ScrollArea::vertical()
         .id_salt("summon-launch")
         .max_height(110.0)
-        .show(ui, |ui| kit::code_block(ui, None, &plan.launch));
+        .show(ui, |ui| {
+            kit::code_block(ui, None, &crate::spawn::shown_command(&plan.launch))
+        });
     if plan.mode == Mode::Seance {
         note(
             ui,
