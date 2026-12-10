@@ -3,15 +3,12 @@ use crate::mcp::{backend::Control, review::ReviewEnv, tools::ToolOutput};
 use serde_json::{Value, json};
 
 pub fn definition() -> Value {
-    json!({"name":"set_status","description":"Set your dwarf's short where-I-am summary: current step, waiting on, next. Call at milestones. Overrides automatic summaries for 15 minutes; an empty summary restores automatic updates immediately. Local display only; does not notify Karl or message anyone.","inputSchema":{"type":"object","properties":{"summary":{"type":"string","maxLength":480}},"required":["summary"],"additionalProperties":false},"annotations":{"readOnlyHint":false,"destructiveHint":false,"idempotentHint":true,"openWorldHint":false}})
+    json!({"name":"set_status","description":"Set your dwarf's where-I-am line at milestones: what you are doing now and who you wait on, in at most 2 lines of plain words, with no hashes or internal ids. Overrides automatic summaries for 15 minutes; an empty summary restores them. Shown on your node only; notifies no one.","inputSchema":{"type":"object","properties":{"summary":{"type":"string","maxLength":crate::plain_words::STATUS.total}},"required":["summary"],"additionalProperties":false},"annotations":{"readOnlyHint":false,"destructiveHint":false,"idempotentHint":true,"openWorldHint":false}})
 }
 
 pub fn call(control: &mut dyn Control, env: &ReviewEnv, args: &Value) -> ToolOutput {
     let result = (|| -> Result<Value, String> {
         let text = args["summary"].as_str().ok_or("summary must be a string")?;
-        if text.chars().count() > 480 || text.lines().count() > 3 {
-            return Err("Use at most 480 characters and 3 lines".into());
-        }
         let mut report = crate::agent_reports::Report::new(
             &json!({"kind":"done","summary":"status identity"}),
             env.origin.clone(),

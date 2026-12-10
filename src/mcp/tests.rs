@@ -2034,11 +2034,13 @@ fn notify_is_listed_with_when_to_call_it() {
     let description = tool["description"].as_str().unwrap();
     for phrase in [
         "kind: todo",
-        "Wait without polling",
+        "wait without polling",
         "report_to_karl",
-        "one notification per event",
-        "Standalone sessions report directly to Karl",
-        "Karl sees it in their inbox when Stronghold starts",
+        "ask_user",
+        "One notification per event",
+        "at most 80 characters saying what Karl must do",
+        "no hashes or internal ids",
+        "waits in Karl's inbox until it starts",
         "quiet mode",
     ] {
         assert!(
@@ -3177,9 +3179,19 @@ fn reports_and_deprecated_alias_persist_offline_without_king_chat_delivery() {
     assert!(text(&read).contains("term_442fcb9f"));
     assert!(!text(&read).contains("imposter"));
     let repeat = call(&mut server, "tell_king", args.clone());
-    assert!(text(&repeat).contains("report_to_karl"));
+    assert!(is_error(&repeat), "{}", text(&repeat));
+    assert!(text(&repeat).contains("repeats your last report unchanged"));
+    let mut args = args;
+    args["message"] = json!("Need shared schema decision today");
+    let changed = call(&mut server, "tell_king", args.clone());
+    assert!(
+        text(&changed).contains("report_to_karl"),
+        "{}",
+        text(&changed)
+    );
     // The Queen's names from before she became the King still answer, unlisted.
     assert!(!names.contains(&"tell_queen") && !names.contains(&"queen_inbox"));
+    args["message"] = json!("Need shared schema decision by Friday");
     assert!(text(&call(&mut server, "tell_queen", args)).contains("report_to_karl"));
     assert!(text(&call(&mut server, "queen_inbox", json!({}))).contains("term_442fcb9f"));
     assert_eq!(
@@ -3232,6 +3244,141 @@ fn report_tool_rejects_invalid_fields_and_supports_file_links() {
         "report_to_karl",
         json!({"kind":"done","summary":"Finished", "url":"/tmp/agent report.md"})
     )));
+}
+
+#[test]
+fn karl_facing_tools_refuse_long_or_jargon_text_before_calling_the_app() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join(crate::agent_reports::FILE);
+    let mut server = McpServer::new(FakeControl::default()).with_review_env(review::ReviewEnv {
+        origin: agent_origin(),
+        agent_reports: Some(path.clone()),
+        ..Default::default()
+    });
+    for (tool, args, error) in [
+        (
+            "report_to_karl",
+            json!({"kind":"done","summary":"x".repeat(101)}),
+            "Headline is 101 characters",
+        ),
+        (
+            "tell_king",
+            json!({"message":"Merged at e84e836"}),
+            "Remove \"e84e836\" (looks like a commit hash)",
+        ),
+        (
+            "notify",
+            json!({"title":"x".repeat(81)}),
+            "The title is 81 characters",
+        ),
+        (
+            "notify",
+            json!({"title":"Blocked", "message":"a\nb\nc\nd"}),
+            "The message is 4 lines",
+        ),
+        (
+            "ask_user",
+            json!({"question":"Merge?\nOr wait?"}),
+            "The question is 2 lines",
+        ),
+        (
+            "ask_user",
+            json!({"question":"Merge?", "context":"x".repeat(301)}),
+            "The context is 301 characters",
+        ),
+        (
+            "set_status",
+            json!({"summary":"Waiting on term_d3326e27"}),
+            "Remove \"term_d3326e27\"",
+        ),
+    ] {
+        let r = call(&mut server, tool, args);
+        assert!(is_error(&r), "{tool}");
+        assert!(text(&r).contains(error), "{tool}: {}", text(&r));
+    }
+    assert!(server.control().calls.is_empty());
+    assert!(!path.exists());
+    let catalog = rpc(&mut server, "tools/list", json!({}));
+    let tools = catalog["result"]["tools"].as_array().unwrap();
+    for (tool, field, limit) in crate::plain_words::FIELDS {
+        let schema = &tools.iter().find(|t| t["name"] == *tool).unwrap()["inputSchema"];
+        assert_eq!(
+            schema["properties"][*field]["maxLength"], limit.total,
+            "{tool} {field}"
+        );
+    }
+}
+
+#[test]
+fn tool_texts_state_the_enforced_limits() {
+    use crate::plain_words::{
+        ASK_CONTEXT, ASK_QUESTION, NOTIFY_MESSAGE, NOTIFY_TITLE, REPORT, STATUS,
+    };
+    let status = crate::status_summary::mcp::definition()["description"].to_string();
+    for (text, phrase) in [
+        (
+            crate::agent_reports::RULES.to_owned(),
+            format!("Line 1 (at most {} characters", REPORT.line.unwrap()),
+        ),
+        (
+            notify::RULES.to_owned(),
+            format!("one line of at most {} characters", NOTIFY_TITLE.total),
+        ),
+        (
+            notify::RULES.to_owned(),
+            format!(
+                "at most {} short lines and {} characters",
+                NOTIFY_MESSAGE.lines, NOTIFY_MESSAGE.total
+            ),
+        ),
+        (
+            lifecycle::RULES.to_owned(),
+            format!("one line of at most {} characters", ASK_QUESTION.total),
+        ),
+        (
+            lifecycle::RULES.to_owned(),
+            format!(
+                "at most {} short lines and {} characters",
+                ASK_CONTEXT.lines, ASK_CONTEXT.total
+            ),
+        ),
+        (status, format!("at most {} lines", STATUS.lines)),
+    ] {
+        assert!(text.contains(&phrase), "{phrase:?} missing from {text}");
+    }
+}
+
+#[test]
+fn a_full_size_report_is_taken_once_and_an_unchanged_repeat_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join(crate::agent_reports::FILE);
+    let mut server =
+        McpServer::new(FakeControl::default().reply("notify", Err(CallError::NotRunning)))
+            .with_review_env(review::ReviewEnv {
+                origin: agent_origin(),
+                agent_reports: Some(path.clone()),
+                notify_pending: Some(dir.path().join("notify.jsonl")),
+                ..Default::default()
+            });
+    let summary = [
+        "x".repeat(100),
+        format!("- {}", "y".repeat(98)),
+        "z".repeat(96),
+    ]
+    .join("\n");
+    assert_eq!(summary.chars().count(), 298);
+    let mut args = json!({"kind":"done", "summary":summary, "url":"https://github.com/o/r/pull/1"});
+    let first = call(&mut server, "report_to_karl", args.clone());
+    assert!(!is_error(&first), "{}", text(&first));
+    let repeat = call(&mut server, "report_to_karl", args.clone());
+    assert!(is_error(&repeat));
+    assert!(text(&repeat).contains("repeats your last report unchanged"));
+    args["kind"] = json!("question");
+    let changed = call(&mut server, "report_to_karl", args);
+    assert!(!is_error(&changed), "{}", text(&changed));
+    let store = crate::agent_reports::Store::open(&path).unwrap();
+    assert_eq!(store.reports.len(), 1);
+    assert_eq!(store.reports[0].kind, "question");
 }
 
 #[test]

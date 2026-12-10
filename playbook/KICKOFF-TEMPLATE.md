@@ -77,8 +77,8 @@ paths deleted, `merge_ready`), plus:
   as a fallback. Attach desktop/mobile screenshots; give {user} the URL in the report.
   Only {user}'s explicit request permits a visible browser for that session.
 
-Standalone dwarves (no dispatch) hand over with `report_to_karl {kind: done, summary, url}`,
-using the PR or report link, then stay until {user} says go before `finish_session`. Workers
+Standalone dwarves (no dispatch) hand over with `report_to_karl {kind: done, summary, url}`:
+one line plus the PR or report link, then stay until {user} says go before `finish_session`. Workers
 keep `merge_ready` / `worker_done` on the coordinator bus; the coordinator reports to {user}.
 
 ## Notes

@@ -48,7 +48,7 @@ path and branch name, `%`, `$`) means the coordinator session has EXITED, and `-
 there would execute your forward as a shell command. Then do NOT forward. Instead:
 
 1. Append `coordinator unreachable since <time>` to `SCRATCH/attendant-status.txt`.
-2. Report once with `report_to_karl {kind: blocked, summary: "Coordinator COORD is unreachable; <event> from <track> is waiting", url: "SCRATCH/attendant-status.txt"}`.
+2. Report once with `report_to_karl {kind: blocked, summary: "The coordinator is unreachable; <event> from <track> is waiting", url: "SCRATCH/attendant-status.txt"}`.
    Expand SCRATCH to its absolute path. The report persists on your node and floats it to the
    top of {user}'s attention list, even while Stronghold is down. No `notify` and no message to
    the King. While Stronghold is down, also summon {user} now:
