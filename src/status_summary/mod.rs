@@ -38,7 +38,7 @@ impl Summary {
     }
 }
 
-/// A status line for Karl: at most 2 lines and [`STATUS_CHARS`], cut at a word.
+/// A status line for Karl within set_status's limits, cut at a word.
 pub fn bounded(text: &str) -> String {
     let text: String = text
         .chars()
@@ -48,13 +48,11 @@ pub fn bounded(text: &str) -> String {
         .lines()
         .map(str::trim)
         .filter(|s| !s.is_empty())
-        .take(2)
+        .take(crate::plain_words::STATUS.lines)
         .collect::<Vec<_>>()
         .join("\n");
-    clip_words(&text, STATUS_CHARS)
+    clip_words(&text, crate::plain_words::STATUS.total)
 }
-
-const STATUS_CHARS: usize = 160;
 
 fn waits_on_karl(report: &crate::agent_reports::Report) -> bool {
     !report.acknowledged && report.needs_input()

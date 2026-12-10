@@ -67,7 +67,10 @@ fn cooldown_survives_restart_and_failed_attempts() {
 #[test]
 fn output_is_short_unicode_safe_and_timestamp_does_not_refresh_on_read() {
     assert_eq!(bounded(" First\n\nSecond\nThird"), "First\nSecond");
-    assert_eq!(bounded(&"å".repeat(600)).chars().count(), STATUS_CHARS);
+    assert_eq!(
+        bounded(&"å".repeat(600)).chars().count(),
+        crate::plain_words::STATUS.total
+    );
     let long = format!("{}longword, tail tail", "word ".repeat(30));
     assert_eq!(bounded(&long), format!("{}longword", "word ".repeat(30)));
     assert_eq!(bounded(&"word ".repeat(40)).chars().count(), 159);
@@ -78,7 +81,9 @@ fn output_is_short_unicode_safe_and_timestamp_does_not_refresh_on_read() {
     let link = format!("Needs Karl: https://example.com/{}", "x".repeat(200));
     assert_eq!(
         bounded(&link),
-        link.chars().take(STATUS_CHARS).collect::<String>()
+        link.chars()
+            .take(crate::plain_words::STATUS.total)
+            .collect::<String>()
     );
     let dir = tempfile::tempdir().unwrap();
     let old = format!("{}\nSecond\nThird", "word ".repeat(90));
@@ -93,7 +98,7 @@ fn output_is_short_unicode_safe_and_timestamp_does_not_refresh_on_read() {
     .unwrap();
     let loaded = load(dir.path(), "old").unwrap().automatic.unwrap().text;
     assert_eq!(loaded, bounded(&old));
-    assert!(loaded.chars().count() <= STATUS_CHARS && !loaded.contains('\n'));
+    assert!(loaded.chars().count() <= crate::plain_words::STATUS.total && !loaded.contains('\n'));
     assert_eq!(
         summary("CI", "auto", 60_000).stamp(180_000),
         "updated 2 min ago · auto"
