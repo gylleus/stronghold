@@ -230,6 +230,7 @@ impl Graveyard {
         let mut command = Command::new(&ask.runner.codex);
         command
             .current_dir(&ask.home)
+            .arg("--no-daemon")
             .args(["exec", "--json", "--ephemeral", "--strict-config"])
             .args([
                 "--skip-git-repo-check",

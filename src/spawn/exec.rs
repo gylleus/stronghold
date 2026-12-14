@@ -266,7 +266,7 @@ impl SpawnBackend for OrcaBackend {
 
     fn track_startup(&mut self, worktree: &str) -> Result<(), String> {
         crate::shells::track_startup_worktree(worktree)?;
-        crate::shells::track(&self.client, None, Some(worktree))
+        crate::shells::track(&self.client, None, Some(worktree), false)
     }
 
     fn start_command(&mut self, handle: &str, command: &str) -> Result<(), String> {
@@ -293,6 +293,7 @@ impl SpawnBackend for OrcaBackend {
             } else {
                 None
             },
+            true,
         )
     }
 
@@ -347,6 +348,7 @@ pub fn run_plan_observed(
         ctx: plan.initial.clone(),
         notes: Vec::new(),
         verified: false,
+        launched: false,
         misreported: None,
     };
     for (index, step) in plan.steps.iter().enumerate() {
@@ -402,6 +404,8 @@ struct PlanRun<'a> {
     ctx: SpawnContext,
     notes: Vec<String>,
     verified: bool,
+    /// Once the command was sent, preserve its shell and diagnostics even if verification fails.
+    launched: bool,
     /// Orca's failure report for a worker start whose brief may still have landed; the screen
     /// check must then see the agent take it, or the spawn fails with this.
     misreported: Option<String>,
@@ -440,6 +444,10 @@ impl PlanRun<'_> {
         if failed {
             if new_worktree {
                 notes.push(format!("{:?}", self.close_startup_shell(backend)));
+            }
+            if self.launched {
+                notes.push("kept agent terminal for recovery".into());
+                return format!("; {}", notes.join("; "));
             }
             if let Some(handle) = self.ctx.handle.clone() {
                 match backend.bare_shells() {
@@ -543,6 +551,7 @@ impl PlanRun<'_> {
                 }
                 self.ctx.handle = Some(terminal.handle.clone());
                 backend.start_command(&terminal.handle, command)?;
+                self.launched = true;
                 Ok(match terminal.warning {
                     Some(w) => StepStatus::Warned(format!("{}; Orca: {w}", terminal.handle)),
                     None => StepStatus::Done(Some(terminal.handle)),
@@ -1225,12 +1234,13 @@ pub(super) fn shell_handshake(
         let bare = backend.bare_shells()?.iter().any(|s| s.handle == handle);
         let lines = backend.read_screen(handle).map_err(orca_error)?;
         if bare && lines.iter().any(|line| line.trim() == marker) {
-            // exec removes the parent shell; update flags also protect shells the CLI starts.
+            // Keep the interactive shell so exiting or interrupting the agent leaves a usable pane.
+            // env scopes the update flags to the agent and any shells it starts.
             backend.send(
                 handle,
                 &TerminalInput {
                     text: Some(format!(
-                        "exec env DISABLE_AUTO_UPDATE=true DISABLE_UPDATE_PROMPT=true {command}"
+                        "env DISABLE_AUTO_UPDATE=true DISABLE_UPDATE_PROMPT=true {command}"
                     )),
                     enter: true,
                     interrupt: false,

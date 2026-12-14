@@ -341,6 +341,9 @@ struct Owned {
     incarnation_id: Option<String>,
     #[serde(default)]
     root_pid: Option<u32>,
+    /// Agent exits return here; only an explicit clean_shells may close this live shell.
+    #[serde(default)]
+    keep_shell: bool,
     at_ms: i64,
 }
 
@@ -363,6 +366,7 @@ pub fn track(
     client: &OrcaClient,
     handle: Option<&str>,
     startup_worktree: Option<&str>,
+    keep_shell: bool,
 ) -> Result<(), String> {
     if handle.is_none() && startup_worktree.is_none() {
         return Ok(());
@@ -395,20 +399,17 @@ pub fn track(
         let path = owned_path(&terminal.handle)?;
         let previous = std::fs::read(&path)
             .ok()
-            .and_then(|bytes| serde_json::from_slice::<Owned>(&bytes).ok());
+            .and_then(|bytes| serde_json::from_slice::<Owned>(&bytes).ok())
+            .filter(|p| p.pty_id == terminal.pty_id && p.incarnation_id == terminal.incarnation_id);
         let root_pid = terminal
             .pty_id
             .as_ref()
             .and_then(|p| roots.get(p).copied())
-            .or_else(|| {
-                previous
-                    .filter(|p| {
-                        p.pty_id == terminal.pty_id && p.incarnation_id == terminal.incarnation_id
-                    })
-                    .and_then(|p| p.root_pid)
-            });
+            .or_else(|| previous.as_ref().and_then(|p| p.root_pid));
         let bytes = serde_json::to_vec(&Owned {
             root_pid,
+            keep_shell: (keep_shell && handle == Some(terminal.handle.as_str()))
+                || previous.is_some_and(|p| p.keep_shell),
             handle: terminal.handle,
             pty_id: terminal.pty_id,
             incarnation_id: terminal.incarnation_id,
@@ -508,7 +509,7 @@ fn launch_reserved(handle: &str) -> Result<bool, String> {
 }
 
 pub(crate) fn reserve_launch(client: &OrcaClient, handle: &str) -> Result<(), String> {
-    track(client, Some(handle), None)?;
+    track(client, Some(handle), None, true)?;
     std::fs::write(
         owned_path(handle)?.with_extension("launching"),
         serde_json::to_vec(&crate::control::server::now_ms()).unwrap(),
@@ -568,7 +569,7 @@ fn discover_startup_shells(client: &mut OrcaClient) -> Result<(), String> {
             .filter(|t| t.worktree_id.as_deref() == Some(record.id.as_str()))
         {
             if !owned_path(&terminal.handle)?.exists() {
-                track(client, Some(&terminal.handle), None)?;
+                track(client, Some(&terminal.handle), None, false)?;
             }
         }
     }
@@ -581,7 +582,7 @@ fn owned_shell<'a>(
     previous: &[Shell],
     now: i64,
 ) -> Option<&'a Shell> {
-    if now.saturating_sub(owner.at_ms) < 30_000 {
+    if owner.keep_shell || now.saturating_sub(owner.at_ms) < 30_000 {
         return None;
     }
     shells.iter().find(|s| {
@@ -611,6 +612,7 @@ mod managed_tests {
             pty_id: Some("p".into()),
             incarnation_id: Some("i".into()),
             root_pid: Some(9),
+            keep_shell: false,
             at_ms: 0,
         };
         let shells = vec![shell.clone()];
@@ -618,6 +620,17 @@ mod managed_tests {
         assert!(owned_shell(&owner, &shells, &shells, 10_000).is_none());
         assert!(owned_shell(&owner, &[], &shells, 60_000).is_none());
         assert!(owned_shell(&owner, &shells, &shells, 60_000).is_some());
+        // The policy survives app restarts and repeated scans after an agent exits.
+        let kept = Owned {
+            keep_shell: true,
+            ..owner
+        };
+        let kept: Owned = serde_json::from_slice(&serde_json::to_vec(&kept).unwrap()).unwrap();
+        assert!(owned_shell(&kept, &shells, &shells, 60_000).is_none());
+        let owner = Owned {
+            keep_shell: false,
+            ..kept
+        };
         let mut changed = shell;
         changed.incarnation_id = "replacement".into();
         assert!(owned_shell(&owner, &[changed.clone()], &[changed], 60_000).is_none());
@@ -694,6 +707,7 @@ mod exited_tests {
             pty_id: Some("p".into()),
             incarnation_id: Some("i".into()),
             root_pid: Some(99),
+            keep_shell: false,
             at_ms: 0,
         };
         let t = Terminal {

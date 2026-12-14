@@ -514,7 +514,11 @@ fn codex_fork_brings_its_parent_to_its_exact_path() {
     assert_eq!(m.links.beads, ["app-p1"]);
     assert_eq!(m.links.ledger_notes, ["Parser quirks"]);
     assert_eq!(m.model.as_deref(), Some("test-codex"));
-    assert!(stored.epitaph.contains(&format!("codex fork {child}")));
+    assert!(
+        stored
+            .epitaph
+            .contains(&format!("codex fork {child} --no-daemon"))
+    );
     assert_eq!(fx.graveyard.list().unwrap()[0].sessions, [child]);
 
     let before = snapshot(&fx.sources.codex_sessions);

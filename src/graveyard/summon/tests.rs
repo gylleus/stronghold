@@ -566,7 +566,7 @@ fn a_codex_ghost_restores_its_parent_first_and_forks_by_id() {
     assert!(p.restore.iter().all(|r| r.outcome == Restore::Restored));
     assert!(
         p.launch.starts_with(&format!(
-            "codex fork {child} --dangerously-bypass-approvals-and-sandbox"
+            "codex fork {child} --no-daemon --dangerously-bypass-approvals-and-sandbox"
         )),
         "{}",
         p.launch
