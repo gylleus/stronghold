@@ -191,7 +191,7 @@ pub fn sections(m: &Manifest) -> Vec<(Section, String)> {
     let main = m.main_session().filter(|_| m.soul_kept);
     let command = main.and_then(|main| match main.agent {
         Agent::Claude => Some(format!("claude --resume {} --fork-session", main.id)),
-        Agent::Codex => Some(format!("codex fork {}", main.id)),
+        Agent::Codex => Some(format!("codex fork {} --no-daemon", main.id)),
         Agent::Unknown => None,
     });
     match main.zip(command) {

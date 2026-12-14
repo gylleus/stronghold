@@ -346,6 +346,7 @@ fn wake_kinds_idle_and_same_session_commands() {
     );
     assert!(command.contains("resume 00000000-0000-0000-0000-000000000001"));
     assert!(!command.contains("fork"));
+    assert!(command.contains("--no-daemon"));
 }
 #[test]
 fn owned_bare_pane_and_old_dispatch_are_the_only_occupancy_exceptions() {

@@ -771,6 +771,8 @@ pub fn launch_command_resuming(
                 shell_quote(&resume.session),
             ]);
         }
+        // A shared daemon can die with another dwarf's pane, regardless of user config.
+        parts.push("--no-daemon".into());
         parts.push(CODEX_NEVER_ASK.into());
         parts.extend(
             crate::codex::models::args(model, effort)

@@ -780,7 +780,7 @@ echo '{{"type":"item.completed","item":{{"id":"item_1","type":"agent_message","t
         std::time::UNIX_EPOCH + Duration::from_millis((DIED - DAY) as u64),
         "restored with its burial mtime, so it never looks like the newest session"
     );
-    assert_eq!(&args[..2], ["exec", "--json"]);
+    assert_eq!(&args[..3], ["--no-daemon", "exec", "--json"]);
     assert_eq!(&args[args.len() - 3..], ["fork", child, "-"]);
     for flag in [
         "--ephemeral",

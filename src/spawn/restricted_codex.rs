@@ -537,6 +537,7 @@ mod tests {
         let args = loaded
             .args(Path::new("/repo"), "instructions", "profile")
             .unwrap();
+        assert_eq!(args.iter().filter(|a| *a == "--no-daemon").count(), 1);
         assert!(args.windows(2).any(|a| a == ["--model", "custom/model:v2"]));
         assert!(
             args.windows(2)

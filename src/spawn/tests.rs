@@ -193,7 +193,7 @@ fn codex_with_a_model_gets_model_flag_before_the_prompt() {
     assert_eq!(
         command,
         &format!(
-            r#"codex --dangerously-bypass-approvals-and-sandbox --model gpt-6-astra {} 'don'"'"'t stop'"#,
+            r#"codex --no-daemon --dangerously-bypass-approvals-and-sandbox --model gpt-6-astra {} 'don'"'"'t stop'"#,
             style(Agent::Codex)
         )
     );
@@ -215,7 +215,7 @@ fn codex_in_a_new_worktree_launches_its_own_never_ask_terminal() {
     assert_eq!(
         command,
         &format!(
-            "codex --dangerously-bypass-approvals-and-sandbox {} '{PROMPT}'",
+            "codex --no-daemon --dangerously-bypass-approvals-and-sandbox {} '{PROMPT}'",
             style(Agent::Codex)
         )
     );
@@ -535,7 +535,7 @@ fn shell_quoting_matches_orca() {
     assert_eq!(
         launch_command(Agent::Codex, None, None, ""),
         format!(
-            "codex --dangerously-bypass-approvals-and-sandbox {}",
+            "codex --no-daemon --dangerously-bypass-approvals-and-sandbox {}",
             style(Agent::Codex)
         )
     );
@@ -1391,13 +1391,19 @@ fn exited_agent_fails_the_wait() {
     let mut exited = result(orca_fixture!("terminal_wait_idle.json"));
     exited["wait"]["status"] = json!("exited");
     exited["wait"]["exitCode"] = json!(1);
-    let mut fake = Fake::default()
-        .reply(
-            "terminal create",
-            Ok(result(orca_fixture!("terminal_create.json"))),
-        )
-        .reply("terminal wait", Ok(exited));
+    let handle = "term_9a8b7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d";
+    let mut fake = Fake {
+        shells: vec![verified_shell(handle)],
+        ..Default::default()
+    }
+    .reply(
+        "terminal create",
+        Ok(result(orca_fixture!("terminal_create.json"))),
+    )
+    .reply("terminal wait", Ok(exited));
     let failure = run(&plan, &mut fake).0.unwrap_err();
+    assert_eq!(failure.context.handle.as_deref(), Some(handle));
+    assert!(!fake.calls.iter().any(|c| c[1] == "close"));
     assert!(
         failure
             .message
@@ -2532,7 +2538,7 @@ fn codex_reasoning_reaches_new_worktrees_and_workers() {
     assert_eq!(
         command,
         &format!(
-            "codex {CODEX_NEVER_ASK} --model gpt-6.1-sol -c 'model_reasoning_effort=\"ultra\"' {} '{PROMPT}'",
+            "codex --no-daemon {CODEX_NEVER_ASK} --model gpt-6.1-sol -c 'model_reasoning_effort=\"ultra\"' {} '{PROMPT}'",
             style(Agent::Codex)
         )
     );
@@ -2551,9 +2557,9 @@ fn codex_reasoning_reaches_new_worktrees_and_workers() {
         ..Default::default()
     };
     let args = plan.steps[1].orca_args(&ctx).unwrap().unwrap();
-    assert!(args.iter().any(
-        |a| a.contains("--model gpt-6.1-sol") && a.contains("model_reasoning_effort=\"ultra\"")
-    ));
+    assert!(args.iter().any(|a| a.contains("--no-daemon")
+        && a.contains("--model gpt-6.1-sol")
+        && a.contains("model_reasoning_effort=\"ultra\"")));
 }
 
 #[test]
@@ -2590,6 +2596,77 @@ fn verified_shell(handle: &str) -> crate::shells::Shell {
 }
 
 #[test]
+fn codex_launch_resume_and_fork_always_use_an_in_process_server() {
+    for resume in [None, Some(false), Some(true)] {
+        let resume = resume.map(|fork| Resume {
+            session: "session-1".into(),
+            fork,
+        });
+        for prompt in ["", "go", "--enable daemon_auto_start"] {
+            let command = launch_command_resuming(
+                Agent::Codex,
+                Some("gpt-6.1-sol"),
+                Some("high"),
+                prompt,
+                resume.as_ref(),
+            );
+            let rest = command.strip_prefix("codex ").unwrap();
+            let output = std::process::Command::new("/bin/sh")
+                .args(["-c", &format!("printf '%s\\0' {rest}")])
+                .output()
+                .unwrap();
+            assert!(output.status.success());
+            let stdout = String::from_utf8(output.stdout).unwrap();
+            let args: Vec<_> = stdout.split_terminator('\0').collect();
+            assert_eq!(
+                args.iter().filter(|a| **a == "--no-daemon").count(),
+                1,
+                "{args:?}"
+            );
+            let flag = args.iter().position(|a| *a == "--no-daemon").unwrap();
+            assert!(
+                args.iter()
+                    .position(|a| *a == "--")
+                    .is_none_or(|end| flag < end)
+            );
+            if let Some(resume) = &resume {
+                assert_eq!(
+                    &args[..2],
+                    &[if resume.fork { "fork" } else { "resume" }, "session-1"]
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn agent_exit_leaves_the_launch_shell_usable() {
+    for command in [
+        "/bin/sh -c 'exit 0'",
+        "/bin/sh -c 'exit 1'",
+        "/bin/sh -c 'kill -INT $$'",
+    ] {
+        let mut fake = Fake {
+            probe_ack_after: Some(1),
+            shells: vec![verified_shell("new-shell")],
+            ..Default::default()
+        };
+        super::exec::shell_handshake(&mut fake, "new-shell", command).unwrap();
+        let launch = fake.sent.last().unwrap().1.text.as_deref().unwrap();
+        let output = std::process::Command::new("/bin/sh")
+            .args(["-c", &format!("{launch}\nprintf 'SHELL_STILL_USABLE\\n'")])
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{launch}");
+        assert_eq!(
+            String::from_utf8(output.stdout).unwrap(),
+            "SHELL_STILL_USABLE\n",
+            "{launch}"
+        );
+    }
+}
+
+#[test]
 fn shell_readiness_survives_oh_my_zsh_and_a_consumed_probe_without_relaunching() {
     let mut fake = Fake {
         probe_ack_after: Some(2),
@@ -2608,7 +2685,11 @@ fn shell_readiness_survives_oh_my_zsh_and_a_consumed_probe_without_relaunching()
     let launches: Vec<_> = fake
         .sent
         .iter()
-        .filter(|(_, i)| i.text.as_deref().is_some_and(|s| s.starts_with("exec env")))
+        .filter(|(_, i)| {
+            i.text
+                .as_deref()
+                .is_some_and(|s| s.starts_with("env DISABLE_AUTO_UPDATE="))
+        })
         .collect();
     assert_eq!(launches.len(), 1);
     assert!(launches[0].1.text.as_deref().unwrap().contains(
@@ -2723,7 +2804,7 @@ fn a_summon_launch_forks_the_earlier_session() {
     assert_eq!(
         launch_command_resuming(Agent::Codex, None, None, "go", Some(&resume)),
         format!(
-            "codex fork abc-1 {CODEX_NEVER_ASK} {} go",
+            "codex fork abc-1 --no-daemon {CODEX_NEVER_ASK} {} go",
             style(Agent::Codex)
         )
     );
