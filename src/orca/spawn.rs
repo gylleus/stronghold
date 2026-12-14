@@ -383,7 +383,10 @@ pub fn worktree_create_args(req: &WorktreeCreate) -> Vec<String> {
 pub fn terminal_create_args(worktree_id: &str, command: &str, title: Option<&str>) -> Vec<String> {
     let mut args = base(&["terminal", "create"]);
     args.push(flag("worktree", format!("id:{worktree_id}")));
-    args.push(flag("command", command));
+    // Orca 1.4.309+ rejects an empty --command; a bare shell omits the flag.
+    if !command.is_empty() {
+        args.push(flag("command", command));
+    }
     if let Some(title) = title {
         args.push(flag("title", title));
     }
@@ -532,5 +535,19 @@ impl OrcaClient {
 
     pub fn worktree_list(&self) -> Result<WorktreeList, OrcaError> {
         self.call(&worktree_list_args())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bare_terminal_omits_empty_command_flag() {
+        let args = terminal_create_args("wt-1", "", None);
+        assert!(
+            !args.iter().any(|arg| arg.starts_with("--command")),
+            "Orca rejects an empty --command, so a bare shell must not send it: {args:?}"
+        );
     }
 }
