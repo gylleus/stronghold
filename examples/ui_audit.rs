@@ -77,7 +77,6 @@ const VIEWS: &[(&str, View)] = &[
     ("status-bar", status_bar),
     ("whip-log", whip_log),
     ("reviews", reviews),
-    ("chronicle", chronicle),
     ("icon-text", icon_text),
 ];
 
@@ -1166,6 +1165,7 @@ fn sidebar(shooter: &Shooter, dark: bool) {
     let none = BTreeSet::new();
     let needs = stronghold::attention::needs::collect(
         &stronghold::attention::needs::NeedsInputs {
+            dismissals: &Default::default(),
             drafts: &[],
             hidden_drafts: &none,
             requests: &[],
@@ -1214,6 +1214,9 @@ fn sidebar(shooter: &Shooter, dark: bool) {
 fn shell_needs() -> stronghold::attention::needs::NeedsSummary {
     use stronghold::attention::needs::{Group, NeedsItem, NeedsKind, NeedsSummary, NeedsTarget};
     let need = |key: &str, kind, title: &str, who: &str| NeedsItem {
+        revision: String::new(),
+        dismissed: false,
+        dwarf: None,
         key: key.into(),
         group: Group::Dwarf,
         kind,
@@ -2365,73 +2368,6 @@ fn reviews(shooter: &Shooter, dark: bool) {
     });
 }
 
-/// The Chronicle over a day of clan events.
-fn chronicle(shooter: &Shooter, dark: bool) {
-    use stronghold::history::{Event, Kind, Snapshot};
-    let now = now_ms();
-    let event = |id: &str, kind, minutes: i64, label: &str, repo: &str, summary: &str| Event {
-        id: id.into(),
-        kind,
-        at_ms: now - minutes * MINUTE,
-        observed: false,
-        dwarf: label.to_lowercase(),
-        label: label.into(),
-        repo: Some(repo.into()),
-        summary: summary.into(),
-        url: None,
-        report: None,
-        finish: None,
-        run_id: None,
-    };
-    let history = Snapshot {
-        events: vec![
-            event(
-                "1",
-                Kind::Finish,
-                300,
-                "Thora Gatewright",
-                "demo-app",
-                "Login fix merged: the session cookie was set twice.",
-            ),
-            event(
-                "2",
-                Kind::Report,
-                120,
-                "Dvalin Copperkey",
-                "api-server",
-                "Tax rounding: per line or per order?",
-            ),
-            event(
-                "3",
-                Kind::Merge,
-                60,
-                "Nori Testmarrow",
-                "api-server",
-                "Checkout e2e suite stabilised.",
-            ),
-            event(
-                "4",
-                Kind::FailedRun,
-                20,
-                "Master Tallyhorn",
-                "api-server",
-                "Run failed: two workers timed out.",
-            ),
-        ],
-        incomplete: false,
-    };
-    let mut panel = ui::chronicle::Panel::default();
-    shooter.still("chronicle", dark, [560, 620], 0.6, |ui| {
-        egui::CentralPanel::default().show(ui, |ui| {
-            panel.show(ui, &history);
-        });
-    });
-}
-
-// ---- Icons in text -------------------------------------------------------------------------
-
-/// Every icon `icons.rs` names, drawn in the text font (as a label or segment draws an icon
-/// char) beside the icon font: the two match when the text font falls through to Phosphor.
 fn icon_text(shooter: &Shooter, dark: bool) {
     let icons: Vec<(&str, char)> = include_str!("../src/ui/icons.rs")
         .lines()

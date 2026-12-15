@@ -219,7 +219,6 @@ mod tests {
             Pane::Envoy,
             Pane::Linear,
             Pane::Reviews,
-            Pane::Chronicle,
             Pane::Notifications,
             Pane::Conversation,
         ] {
@@ -229,14 +228,13 @@ mod tests {
         layout.open_envoy();
         layout.open_linear();
         layout.open_reviews();
-        layout.open_chronicle();
         layout.open_notifications();
         layout.activate(Pane::Conversation);
         layout.set_conversation(false);
         layout.set_conversation(true);
         layout.sync_notifications();
         let focus = layout.take_window_focus();
-        assert_eq!(focus.len(), 6);
+        assert_eq!(focus.len(), 5);
         assert!(valid(&layout.dock, &layout.windows));
         assert_eq!(layout.docked_count(), 3);
         layout.toggle_reviews();
@@ -248,7 +246,6 @@ mod tests {
         let mut layout = PaneLayout::from_dock(DockState::new(FIXED.to_vec()));
         layout.pop_out(Pane::Details);
         layout.open_reviews();
-        layout.open_chronicle();
         assert!(valid(&layout.dock, &layout.windows));
     }
 

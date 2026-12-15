@@ -208,7 +208,7 @@ impl StrongholdApp {
             self.overlays_changed = true;
         }
         if let Some(id) = response.select {
-            self.select_and_focus(id);
+            self.open_attention_dwarf(id.as_str());
             self.bring_forward = Some(crate::ui::dock::Pane::Conversation);
         }
         if let Some(url) = response.open {

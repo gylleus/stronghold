@@ -997,7 +997,18 @@ fn attention_output(
             expired.len()
         ));
     }
-    let mut structured = json!({"source": if fallback { "saved" } else { "live" }, "fallback": fallback,
+    if !sections.needs.is_empty() {
+        lines.push("Needs you sources (dismissed means hidden only, still unresolved):".into());
+        for item in &sections.needs {
+            lines.push(format!(
+                "- {} · {}{}",
+                item.key,
+                item.title,
+                if item.dismissed { " · dismissed" } else { "" }
+            ));
+        }
+    }
+    let mut structured = json!({"needs": sections.needs, "source": if fallback { "saved" } else { "live" }, "fallback": fallback,
         "slots": sections.slots, "reports": sections.reports, "expired_count": expired.len(),
         "archived_count": archived.len()});
     if options.include_expired {
@@ -1017,7 +1028,7 @@ fn report_line(
     now: i64,
 ) -> String {
     format!(
-        "- {} {} `{}` · {}{} · {}{}{}",
+        "- {} {} `{}` · {}{} · {}{}{}{}",
         report.kind,
         e.label,
         e.node_id,
@@ -1029,7 +1040,12 @@ fn report_line(
             .as_ref()
             .map(|u| format!(" · {u}"))
             .unwrap_or_default(),
-        if e.parked { " · parked" } else { "" }
+        if e.parked { " · parked" } else { "" },
+        if report.dismissed {
+            " · dismissed"
+        } else {
+            ""
+        }
     )
 }
 

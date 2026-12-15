@@ -27,13 +27,13 @@ pub const DONE_MAX_AGE_MS: i64 = 3 * DAY_MS;
 /// An Envoy ask this close to its deadline is urgent.
 const URGENT_DEADLINE_MS: i64 = 3_600_000;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub enum Group {
     Envoy,
     Dwarf,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum NeedsKind {
     Draft,
     FailedSend,
@@ -62,7 +62,7 @@ impl NeedsKind {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum NeedsTarget {
     EnvoyDraft(String),
     /// An Envoy ask or stuck delivery, by item key.
@@ -71,12 +71,17 @@ pub enum NeedsTarget {
     /// A pending gate, shown in this node's details.
     Gate(NodeId),
     EnvoyPane,
+    Dismiss(String),
+    Dwarf(String),
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NeedsItem {
     /// `draft:`, `report:`, `request:` or `gate:` and the source's id; stable across frames.
     pub key: String,
+    pub revision: String,
+    pub dismissed: bool,
+    pub dwarf: Option<(String, String)>,
     pub group: Group,
     pub kind: NeedsKind,
     pub title: String,
@@ -108,6 +113,12 @@ pub struct NeedsSummary {
 }
 
 impl NeedsSummary {
+    pub fn visible(mut self) -> Self {
+        self.items.retain(|i| !i.dismissed);
+        self.urgent = self.items.iter().filter(|i| i.urgent).count();
+        self
+    }
+
     pub fn envoy(&self) -> impl Iterator<Item = &NeedsItem> {
         self.items.iter().filter(|i| i.group == Group::Envoy)
     }
@@ -118,6 +129,7 @@ impl NeedsSummary {
 }
 
 pub struct NeedsInputs<'a> {
+    pub dismissals: &'a super::dismissals::Dismissals,
     pub drafts: &'a [Draft],
     /// Drafts the user hid from the Envoy pane.
     pub hidden_drafts: &'a BTreeSet<String>,
@@ -128,6 +140,45 @@ pub struct NeedsInputs<'a> {
     pub asks: &'a EnvoyAsks,
     pub snapshot: &'a ClanSnapshot,
     pub gates: Vec<&'a Gate>,
+}
+
+fn requester_link(r: &crate::envoy::requests::Requester) -> (String, String) {
+    (NodeId::terminal(r.handle()).0, r.label.clone())
+}
+
+/// Request identity is authoritative; legacy drafts retain a label fallback.
+pub fn draft_dwarf(draft: &Draft, requests: &[Request]) -> Option<(String, String)> {
+    draft
+        .proposer
+        .as_ref()
+        .map(|p| requester_link(&p.requester))
+        .or_else(|| {
+            draft.request.as_ref().and_then(|link| {
+                requests
+                    .iter()
+                    .find(|r| r.id == link.id)
+                    .and_then(|r| r.requester.as_ref())
+                    .map(requester_link)
+                    .or_else(|| {
+                        link.agent
+                            .then(|| (link.requester.clone(), link.requester.clone()))
+                    })
+            })
+        })
+        .or_else(|| {
+            draft
+                .request
+                .is_none()
+                .then(|| ("role:envoy".into(), "Envoy".into()))
+        })
+}
+
+pub fn fingerprint(value: &impl Serialize) -> String {
+    use sha2::{Digest, Sha256};
+    format!(
+        "{:x}",
+        Sha256::digest(serde_json::to_vec(value).expect("attention source serializes"))
+    )
 }
 
 pub fn collect(inputs: &NeedsInputs, now_ms: i64) -> NeedsSummary {
@@ -156,6 +207,16 @@ pub fn collect(inputs: &NeedsInputs, now_ms: i64) -> NeedsSummary {
     items.extend(inputs.gates.iter().filter(|g| g.pending()).map(|gate| {
         NeedsItem {
             key: format!("gate:{}:{}", gate.run_id, gate.id),
+            revision: fingerprint(gate),
+            dismissed: false,
+            dwarf: Some({
+                let id = run_owner(inputs.snapshot, &gate.run_id);
+                let label = inputs
+                    .snapshot
+                    .node(&id)
+                    .map_or_else(|| "King".into(), |n| n.label.clone());
+                (id.0, label)
+            }),
             group: Group::Dwarf,
             kind: NeedsKind::Gate,
             title: title(&gate.question),
@@ -169,6 +230,24 @@ pub fn collect(inputs: &NeedsInputs, now_ms: i64) -> NeedsSummary {
             target: NeedsTarget::Gate(run_owner(inputs.snapshot, &gate.run_id)),
         }
     }));
+    for item in &mut items {
+        item.dismissed = inputs.dismissals.contains(item);
+        if let Some(id) = item.draft_id() {
+            let draft = inputs.drafts.iter().find(|d| d.id == id).unwrap();
+            item.dwarf = draft_dwarf(draft, inputs.requests);
+            if item.dwarf.is_some() && item.kind == NeedsKind::Draft {
+                item.subtitle = item.subtitle.split(" · ").next().unwrap_or_default().into();
+            }
+        }
+        if item.dwarf.is_some()
+            && matches!(
+                item.kind,
+                NeedsKind::Question | NeedsKind::Blocked | NeedsKind::Todo
+            )
+        {
+            item.subtitle = item.kind.label().into();
+        }
+    }
     items.sort_by(|a, b| {
         (a.group, !a.urgent, a.since_ms.unwrap_or(i64::MAX), &a.key).cmp(&(
             b.group,
@@ -304,7 +383,7 @@ pub fn draft_title(draft: &Draft) -> String {
         .unwrap_or_else(|| title(&draft.text))
 }
 
-fn draft_item(draft: &Draft) -> NeedsItem {
+pub fn draft_item(draft: &Draft) -> NeedsItem {
     let what = match draft.kind {
         DraftKind::Reply => "Reply",
         DraftKind::Outgoing => "Message",
@@ -313,6 +392,9 @@ fn draft_item(draft: &Draft) -> NeedsItem {
     };
     NeedsItem {
         key: format!("draft:{}", draft.id),
+        revision: fingerprint(draft),
+        dismissed: false,
+        dwarf: None,
         group: Group::Envoy,
         kind: NeedsKind::Draft,
         title: draft_title(draft),
@@ -333,6 +415,9 @@ fn draft_item(draft: &Draft) -> NeedsItem {
 fn failed_item(draft: &Draft) -> NeedsItem {
     NeedsItem {
         key: format!("draft:{}", draft.id),
+        revision: fingerprint(draft),
+        dismissed: false,
+        dwarf: None,
         group: Group::Envoy,
         kind: NeedsKind::FailedSend,
         title: draft_title(draft),
@@ -347,7 +432,7 @@ fn failed_item(draft: &Draft) -> NeedsItem {
     }
 }
 
-fn request_item(request: &Request) -> NeedsItem {
+pub fn request_item(request: &Request) -> NeedsItem {
     // The Envoy pane's order, without its positional words.
     let has = |status| request.status == status || request.turns.iter().any(|t| t.status == status);
     let reason = if request.binding_proposal.is_some() {
@@ -363,6 +448,9 @@ fn request_item(request: &Request) -> NeedsItem {
     };
     NeedsItem {
         key: format!("request:{}", request.id),
+        revision: fingerprint(request),
+        dismissed: false,
+        dwarf: request.requester.as_ref().map(requester_link),
         group: Group::Envoy,
         kind: NeedsKind::Request,
         title: title(&format!("Request to {}", request.to)),
@@ -401,6 +489,9 @@ fn report_item(report: &Report, inputs: &NeedsInputs, now_ms: i64) -> Option<Nee
         };
         return Some(NeedsItem {
             key: format!("report:{}", report.id),
+            revision: fingerprint(report),
+            dismissed: false,
+            dwarf: Some((report.node_id.clone(), report.label.clone())),
             group: Group::Envoy,
             kind,
             title: title(&report.summary_at(now_ms)),
@@ -426,6 +517,11 @@ fn report_item(report: &Report, inputs: &NeedsInputs, now_ms: i64) -> Option<Nee
     let run = report.node_id.strip_prefix(super::failures::NODE_PREFIX);
     Some(NeedsItem {
         key: format!("report:{}", report.id),
+        revision: fingerprint(report),
+        dismissed: false,
+        dwarf: run
+            .is_none()
+            .then(|| (report.node_id.clone(), report.label.clone())),
         group: if reporter.envoy {
             Group::Envoy
         } else {

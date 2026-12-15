@@ -99,7 +99,7 @@ Every tool returns a compact, chat-ready text block. Most also return `structure
 | `summon_ghost` | `ghost_id`, `mode?` (`resurrect` \| `seance`), `worktree?` (`original` \| `new` \| absolute path), `share?`, `prompt?`, `model?`, `dry_run` (**default true**), `plan_digest` (real run) | `graveyard_summon` for a real run (the dry run reads the graveyard itself) | destructive |
 | `forget_ghost` | `ghost_id`, `keep_epitaph` (default true) | – (`graveyard_forget`) | destructive |
 
-`attention_queue` returns `{source: "live" | "saved", fallback, slots, reports}`. The same
+`attention_queue` returns `{source: "live" | "saved", fallback, slots, reports, needs}`. The same
 object is included as `clan_status.attention_queue` (null if the running app predates this
 feature). `slots` contains only the user's keybind assignments and decides who stands in
 the Audience room. Slots are ordered 1–9, then by enqueue time within each slot. Each has
@@ -114,6 +114,13 @@ within each group. Reports include `kind`, `summary`, `url`, `agent_label`, `age
 orders reports by last activity instead. `expired_count` counts expired Envoy asks (text:
 `Expired Envoy asks: n (Reports → Expired)`); `include_expired: true` lists them as `expired`
 (see [Envoy ask lifecycle](envoy-gateway.md#envoy-ask-lifecycle)).
+
+`needs` lists the app's current Needs you sources (drafts, requests, reports and gates),
+including items Karl hid with Dismiss. Each has a stable `key`, content `revision`,
+`kind`, `title`, `target` and `dismissed` flag. Dismissal is only a UI filter: it never
+answers, sends, rejects, resolves or acknowledges a source. New source content returns
+to the UI. Reports also include `dismissed`. Offline reads include saved drafts, requests
+and Envoy items without writing those sources; live-only gates require the running app.
 
 Their legacy `slot: 0` is not an Audience assignment. A dwarf with both a report and a
 manual slot appears in both sections; the report never replaces its slot. Empty sections

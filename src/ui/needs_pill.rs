@@ -55,7 +55,6 @@ pub fn needs_pill(ui: &mut Ui, summary: &NeedsSummary) -> Option<NeedsTarget> {
     if response.clicked() {
         match summary.items.as_slice() {
             [] => picked = Some(NeedsTarget::EnvoyPane),
-            [only] => picked = Some(only.target.clone()),
             _ => {
                 memory.selected = 0;
                 toggle = true;
@@ -200,11 +199,14 @@ fn popover(ui: &mut Ui, summary: &NeedsSummary, selected: &mut usize) -> Option<
                 }
                 widgets::section_label(ui, caption);
                 for (index, item) in rows {
-                    let row = row(ui, item, index == *selected, now_ms);
+                    let (row, action) = row(ui, item, index == *selected, now_ms);
+                    if let Some(action) = action {
+                        picked = Some(action);
+                    }
                     if row.hovered() {
                         *selected = index;
                     }
-                    if row.clicked() {
+                    if row.clicked() && picked.is_none() {
                         picked = Some(item.target.clone());
                     }
                 }
@@ -222,39 +224,65 @@ fn popover(ui: &mut Ui, summary: &NeedsSummary, selected: &mut usize) -> Option<
     picked
 }
 
-fn row(ui: &mut Ui, item: &NeedsItem, selected: bool, now_ms: i64) -> egui::Response {
+fn row(
+    ui: &mut Ui,
+    item: &NeedsItem,
+    selected: bool,
+    now_ms: i64,
+) -> (egui::Response, Option<NeedsTarget>) {
+    let mut action = None;
     let fill = if selected {
         ui.visuals().selection.bg_fill
     } else {
         Color32::TRANSPARENT
     };
-    let frame = egui::Frame::new()
-        .fill(fill)
-        .corner_radius(6.0)
-        .inner_margin(egui::Margin::symmetric(8, 5))
-        .show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            ui.horizontal(|ui| {
-                widgets::state_pill(ui, kind_color(ui, item), item.kind.label());
-                ui.with_layout(Layout::right_to_left(egui::Align::Min), |ui| {
-                    if let Some(age) = item.age(now_ms) {
-                        ui.weak(RichText::new(age).small());
-                    }
-                    ui.with_layout(Layout::top_down(egui::Align::Min), |ui| {
-                        ui.add(egui::Label::new(RichText::new(&item.title).strong()).truncate());
-                        ui.add(
-                            egui::Label::new(RichText::new(&item.subtitle).small().weak())
-                                .truncate(),
-                        );
+    let frame = ui.scope_builder(
+        egui::UiBuilder::new()
+            .id_salt(("needs-row", &item.key))
+            .sense(Sense::click()),
+        |ui| {
+            egui::Frame::new()
+                .fill(fill)
+                .corner_radius(6.0)
+                .inner_margin(egui::Margin::symmetric(8, 5))
+                .show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.horizontal(|ui| {
+                        if kit::button(kit::Kind::Ghost, "Dismiss")
+                            .small()
+                            .show(ui)
+                            .clicked()
+                        {
+                            action = Some(NeedsTarget::Dismiss(item.key.clone()));
+                        }
+                        widgets::state_pill(ui, kind_color(ui, item), item.kind.label());
+                        ui.with_layout(Layout::right_to_left(egui::Align::Min), |ui| {
+                            if let Some(age) = item.age(now_ms) {
+                                ui.weak(RichText::new(age).small());
+                            }
+                            ui.with_layout(Layout::top_down(egui::Align::Min), |ui| {
+                                ui.add(
+                                    egui::Label::new(RichText::new(&item.title).strong())
+                                        .truncate()
+                                        .selectable(false),
+                                );
+                                ui.add(
+                                    egui::Label::new(RichText::new(&item.subtitle).small().weak())
+                                        .truncate()
+                                        .selectable(false),
+                                );
+                            });
+                        });
                     });
+                    if let Some((id, label)) = &item.dwarf
+                        && ui.link(label).clicked()
+                    {
+                        action = Some(NeedsTarget::Dwarf(id.clone()));
+                    }
                 });
-            });
-        });
-    ui.interact(
-        frame.response.rect,
-        ui.id().with(("needs-row", &item.key)),
-        Sense::click(),
-    )
+        },
+    );
+    (frame.response, action)
 }
 
 pub(crate) fn kind_color(ui: &Ui, item: &NeedsItem) -> Color32 {

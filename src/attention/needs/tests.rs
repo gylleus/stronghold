@@ -33,6 +33,7 @@ const ENVOY: Reporter = Reporter {
 
 #[derive(Default)]
 struct World {
+    dismissals: crate::attention::dismissals::Dismissals,
     drafts: Vec<Draft>,
     hidden: BTreeSet<String>,
     requests: Vec<Request>,
@@ -47,6 +48,7 @@ impl World {
     fn summary(&self) -> NeedsSummary {
         collect(
             &NeedsInputs {
+                dismissals: &self.dismissals,
                 drafts: &self.drafts,
                 hidden_drafts: &self.hidden,
                 requests: &self.requests,
@@ -183,7 +185,7 @@ fn drafts_count_while_the_user_must_decide() {
     assert_eq!(item.kind, NeedsKind::Draft);
     assert_eq!(item.group, Group::Envoy);
     assert_eq!(item.title, "Hi Avery, pending is ready.");
-    assert_eq!(item.subtitle, "Reply · from the Envoy");
+    assert_eq!(item.subtitle, "Reply");
     assert_eq!(item.target, NeedsTarget::EnvoyDraft("pending".into()));
 
     type Case = (&'static str, fn(&mut Draft));
@@ -361,7 +363,11 @@ fn requests_count_for_decisions_and_otherwise_through_their_drafts() {
         ])
     );
     let draft = summary.find(&NeedsTarget::EnvoyDraft("d1".into())).unwrap();
-    assert_eq!(draft.subtitle, "Reply · asked by Build dwarf");
+    assert_eq!(draft.subtitle, "Reply");
+    assert_eq!(
+        draft.dwarf.as_ref().map(|(_, label)| label.as_str()),
+        Some("build")
+    );
     let subtitle = |key: &str| {
         summary
             .items
@@ -603,4 +609,138 @@ fn an_unknown_archive_reason_reads_as_other() {
         serde_json::to_value(ArchiveReason::EnvoyReport).unwrap(),
         json!("envoy_report")
     );
+}
+
+#[test]
+fn dismiss_undo_restart_and_new_revisions_do_not_change_sources() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join(crate::attention::dismissals::FILE);
+    let mut w = World::default();
+    w.node("worker", NodeKind::Terminal, true);
+    w.drafts.push(draft("draft", NOW));
+    w.report(ask(NOW));
+    w.report(plain("question", "worker", NOW));
+    w.gates.push(gate("gate"));
+    let mut req = request("request");
+    req.turns.push(turn(Status::Failed, None));
+    w.requests.push(req);
+    let before = serde_json::to_value((&w.drafts, &w.entries, &w.gates, &w.requests)).unwrap();
+    let items = w.summary().items;
+    assert!(items.len() >= 4);
+    for item in &items {
+        w.dismissals.dismiss(&path, item).unwrap();
+    }
+    assert!(w.summary().clone().visible().items.is_empty());
+    assert!(w.summary().items.iter().all(|i| i.dismissed));
+    w.dismissals = crate::attention::dismissals::Dismissals::load(&path).unwrap();
+    (w.drafts, w.entries, w.gates, w.requests) = serde_json::from_value(before.clone()).unwrap();
+    assert!(
+        w.summary().visible().items.is_empty(),
+        "restart keeps hiding"
+    );
+    for item in &items {
+        w.dismissals.undo(&path, item).unwrap();
+    }
+    assert_eq!(w.summary().visible().items.len(), items.len());
+    for item in &items {
+        w.dismissals.dismiss(&path, item).unwrap();
+    }
+    assert_eq!(
+        before,
+        serde_json::to_value((&w.drafts, &w.entries, &w.gates, &w.requests)).unwrap()
+    );
+    let report = w.entries[1].report.clone().unwrap();
+    crate::agent_reports::Store::open(&temp.path().join(crate::agent_reports::FILE))
+        .unwrap()
+        .accept(report)
+        .unwrap();
+    let queue = crate::attention::AttentionQueue::load(temp.path().join(crate::attention::FILE));
+    let mut view = crate::control::view::StatusView {
+        published_at_ms: NOW,
+        ..Default::default()
+    };
+    view.set_attention_queue(&queue);
+    assert!(
+        view.attention_queue.reports[0]
+            .report
+            .as_ref()
+            .unwrap()
+            .dismissed
+    );
+    w.drafts[0].revision += 1;
+    w.entries[0]
+        .report
+        .as_mut()
+        .unwrap()
+        .envoy
+        .as_mut()
+        .unwrap()
+        .revision
+        .push_str("new");
+    w.entries[1].report.as_mut().unwrap().summary = "New question".into();
+    w.gates[0].question = "A new decision?".into();
+    w.requests[0].turns.push(turn(Status::Failed, None));
+    assert_eq!(
+        w.summary().visible().items.len(),
+        items.len(),
+        "new source content returns"
+    );
+}
+
+#[test]
+fn missing_or_unwritable_dismissal_storage_does_not_hide_an_item() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut dismissed = crate::attention::dismissals::Dismissals::default();
+    let item = draft_item(&draft("d", NOW));
+    assert!(dismissed.dismiss(temp.path(), &item).is_err());
+    assert!(!dismissed.contains(&item));
+}
+
+#[test]
+fn dwarf_destinations_prefer_live_then_grave_then_explain_missing() {
+    use crate::attention::navigation::{Destination, destination};
+    use crate::graveyard::{
+        Agent, Cause, EulogyState, IndexEntry,
+        watch::{Ending, Grave, Plot},
+    };
+    let mut w = World::default();
+    w.node("worker", NodeKind::Terminal, true);
+    let mut plot = Plot::default();
+    plot.graves.push(Grave {
+        entry: IndexEntry {
+            ghost_id: "grave-worker".into(),
+            name: Some("Vigdis".into()),
+            label: "worker".into(),
+            repo: None,
+            branch: None,
+            died_at_ms: 10,
+            cause: Cause::Closed,
+            agent: Agent::Claude,
+            dir: "grave-worker".into(),
+            soul_kept: false,
+            soul_bytes: 0,
+            pinned: false,
+            eulogy: EulogyState::Pending,
+            summary: String::new(),
+            node_id: "term:worker".into(),
+            sessions: vec![],
+            forgotten: false,
+        },
+        ending: Ending::Died(Cause::Closed),
+        eulogy_line: None,
+    });
+    assert_eq!(
+        destination(Some(&w.snapshot), &plot, "term:worker"),
+        Destination::Live(NodeId::terminal("worker"))
+    );
+    w.snapshot.nodes[0].live = false;
+    assert_eq!(
+        destination(Some(&w.snapshot), &plot, "term:worker"),
+        Destination::Grave("grave-worker".into())
+    );
+    assert_eq!(
+        destination(Some(&w.snapshot), &plot, "Vigdis"),
+        Destination::Grave("grave-worker".into())
+    );
+    assert_eq!(destination(None, &plot, "missing"), Destination::Missing);
 }

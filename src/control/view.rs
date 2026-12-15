@@ -66,6 +66,9 @@ pub struct StatusView {
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AttentionQueueView {
+    /// All current Needs you sources, including items hidden by the user.
+    #[serde(default)]
+    pub needs: Vec<crate::attention::needs::NeedsItem>,
     pub slots: Vec<AttentionEntryView>,
     pub reports: Vec<AttentionEntryView>,
     /// Archived reports, each with `archive_reason`.
@@ -130,6 +133,8 @@ pub struct AttentionEntryView {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ReportView {
+    #[serde(default)]
+    pub dismissed: bool,
     #[serde(default)]
     pub item_id: Option<String>,
     #[serde(default)]
@@ -655,6 +660,7 @@ impl StatusView {
     }
 
     pub fn set_attention_queue(&mut self, queue: &crate::attention::AttentionQueue) {
+        let dismissals = queue.dismissals();
         let mut slot = 0;
         let mut position = 0;
         let mut queue_view = AttentionQueueView::default();
@@ -673,6 +679,10 @@ impl StatusView {
             let report = entry.report.as_ref().map(|r| {
                 let meta = queue.meta(r);
                 ReportView {
+                    dismissed: dismissals.matches(
+                        &format!("report:{}", r.id),
+                        &crate::attention::needs::fingerprint(r),
+                    ),
                     item_id: Some(r.id.clone()),
                     envoy: r.envoy.clone(),
                     kind: r.kind.clone(),

@@ -60,7 +60,6 @@ pub enum ActionId {
     KeyboardHelp,
     OpenLog,
     Refresh,
-    OpenChronicle,
     ToggleEnvoy,
     OpenEnvoy,
     OpenReports,
@@ -448,13 +447,6 @@ pub const ACTIONS: &[Action] = &[
         None,
     ),
     action(
-        ActionId::OpenChronicle,
-        "open_chronicle",
-        "Open Chronicle",
-        "history timeline events story",
-        None,
-    ),
-    action(
         ActionId::ToggleEnvoy,
         "toggle_envoy",
         "Start or stop the Envoy",
@@ -695,7 +687,6 @@ pub enum Dispatch {
     OpenLog,
     /// Poll Orca now.
     Refresh,
-    OpenChronicle,
     /// Start the Envoy's session, or close it.
     ToggleEnvoy,
     OpenEnvoy,
@@ -756,7 +747,6 @@ pub fn dispatch(id: ActionId) -> Dispatch {
         A::KeyboardHelp => Dispatch::Key(KeyCommand::ToggleHelp),
         A::OpenLog => Dispatch::OpenLog,
         A::Refresh => Dispatch::Refresh,
-        A::OpenChronicle => Dispatch::OpenChronicle,
         A::ToggleEnvoy => Dispatch::ToggleEnvoy,
         A::OpenEnvoy => Dispatch::OpenEnvoy,
         A::OpenReports => Dispatch::OpenReports,
@@ -937,7 +927,6 @@ mod tests {
             (A::KeyboardHelp, Dispatch::Key(KeyCommand::ToggleHelp)),
             (A::OpenLog, Dispatch::OpenLog),
             (A::Refresh, Dispatch::Refresh),
-            (A::OpenChronicle, Dispatch::OpenChronicle),
             (A::ToggleEnvoy, Dispatch::ToggleEnvoy),
             (A::OpenEnvoy, Dispatch::OpenEnvoy),
             (A::OpenReports, Dispatch::OpenReports),

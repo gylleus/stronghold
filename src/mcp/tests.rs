@@ -4653,3 +4653,41 @@ fn tool_usage_captures_restricted_fact_finder_calls() {
     assert_eq!(journal.events.len(), 1);
     assert!(!journal.events[0].ok);
 }
+
+#[test]
+fn dismissed_needs_remain_visible_to_mcp_after_restart_without_source_writes() {
+    use crate::{
+        attention::{
+            dismissals::{Dismissals, FILE},
+            needs::draft_item,
+        },
+        envoy::drafts::{DRAFTS_FILE, Draft, ReplyTo},
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let draft = Draft::reply(
+        ReplyTo {
+            conversation: "C123".into(),
+            ts: "1.000001".into(),
+        },
+        None,
+        "Reply".into(),
+        "A question".into(),
+        1,
+    );
+    let path = dir.path().join(DRAFTS_FILE);
+    let bytes = serde_json::to_vec(&json!({"drafts": [&draft]})).unwrap();
+    std::fs::write(&path, &bytes).unwrap();
+    Dismissals::default()
+        .dismiss(&dir.path().join(FILE), &draft_item(&draft))
+        .unwrap();
+    let mut server = McpServer::new(HeadlessControl::from_saved_attention(
+        StatusView::default(),
+        Arc::new(Screens),
+        dir.path().join(crate::attention::FILE),
+    ));
+    let result = call(&mut server, "attention_queue", json!({}));
+    assert!(!is_error(&result), "{}", text(&result));
+    assert_eq!(result["structuredContent"]["needs"][0]["dismissed"], true);
+    assert!(text(&result).contains("dismissed"));
+    assert_eq!(std::fs::read(path).unwrap(), bytes);
+}

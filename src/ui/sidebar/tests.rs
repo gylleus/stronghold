@@ -566,6 +566,9 @@ fn the_selected_row_is_tinted() {
 
 fn needs_item(n: usize, kind: crate::attention::needs::NeedsKind) -> NeedsItem {
     NeedsItem {
+        revision: String::new(),
+        dismissed: false,
+        dwarf: None,
         key: format!("report:{n}"),
         group: crate::attention::needs::Group::Dwarf,
         kind,

@@ -52,6 +52,7 @@ impl Harness {
         let empty = BTreeSet::new();
         let summary = collect(
             &NeedsInputs {
+                dismissals: &Default::default(),
                 drafts: &self.drafts,
                 hidden_drafts: &empty,
                 requests: &[],
@@ -251,4 +252,40 @@ fn ask_answers_wait_out_the_cooldown_on_open_and_under_a_popover() {
     assert_eq!(answer(&mut h), None, "right after a popover");
     h.wait();
     assert!(matches!(answer(&mut h), Some((_, _, a)) if a.answer == "ignore"));
+}
+
+#[test]
+fn navigation_is_available_during_send_cooldown() {
+    let mut h = Harness::new(&["d1"]);
+    h.panel.open_at("draft:d1");
+    assert_eq!(
+        h.click("Open in Envoy pane")
+            .report
+            .open_envoy_draft
+            .as_deref(),
+        Some("d1")
+    );
+}
+
+#[test]
+fn dismiss_during_cooldown_does_not_answer_or_send() {
+    let mut h = Harness::new(&["d1"]);
+    h.panel.open_at("draft:d1");
+    let r = h.click("Dismiss");
+    assert_eq!(r.open, Some(NeedsTarget::Dismiss("draft:d1".into())));
+    assert!(r.report.envoy_draft_action.is_none());
+    assert!(r.report.envoy_answer.is_none());
+    assert_eq!(h.drafts[0].status, DraftStatus::Pending);
+}
+
+#[test]
+fn undo_notice_reports_only_the_requested_action() {
+    let mut picked = (false, false);
+    crate::ui::test_util::click_label("Undo", |ui| {
+        let r = undo_notice(ui.ctx());
+        if r.0 || r.1 {
+            picked = r;
+        }
+    });
+    assert_eq!(picked, (true, false));
 }
