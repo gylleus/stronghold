@@ -1,5 +1,6 @@
 //! The mocked views. Each fills the whole screen it is given.
 
+mod card;
 mod chat;
 mod common;
 mod reports;
@@ -17,7 +18,7 @@ pub struct View {
     pub draw: fn(&mut egui::Ui, &Tokens, &mut State),
 }
 
-pub const ALL: [View; 6] = [
+pub const ALL: [View; 13] = [
     View {
         name: "components",
         size: [1180, 900],
@@ -47,6 +48,41 @@ pub const ALL: [View; 6] = [
         name: "shell",
         size: [1440, 900],
         draw: shell::draw,
+    },
+    View {
+        name: "card-a-b4",
+        size: [640, 960],
+        draw: card::a_b4,
+    },
+    View {
+        name: "card-a-b4-details",
+        size: [640, 960],
+        draw: card::a_b4_details,
+    },
+    View {
+        name: "card-a-b1",
+        size: [640, 960],
+        draw: card::a_b1,
+    },
+    View {
+        name: "card-b-b4",
+        size: [960, 960],
+        draw: card::b_b4,
+    },
+    View {
+        name: "card-b-b4-details",
+        size: [960, 960],
+        draw: card::b_b4_details,
+    },
+    View {
+        name: "card-b-b1",
+        size: [960, 960],
+        draw: card::b_b1,
+    },
+    View {
+        name: "card-assignee",
+        size: [1640, 190],
+        draw: card::assignee,
     },
 ];
 

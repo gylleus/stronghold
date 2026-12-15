@@ -4,8 +4,10 @@ Status: design agreed with Karl on 2026-11-30 and revised on 2026-12-07: a coord
 card, a card is one task that may need several PRs, nobody is assigned to a lane, and epics sit
 outside the lanes. Step 1 is built (bead `myr-seng.1`, 2026-12-02; how to use it:
 [board.md](board.md)), and agents can add and move cards since 2026-12-03 (bead `myr-seng.2`);
-the later steps are not. Rows marked **(default)** are Ulf's fill-ins, starting points Karl can
-change. Bead `myr-seng`. Written by Ulf Lanewright (Karl's AI agent).
+the later steps are not. On 2026-12-15, [the opened card: assignee, comments and
+attachments](#the-opened-card-assignee-comments-and-attachments) was added as a design for cards
+B-4 and B-5, not yet approved. Rows marked **(default)** are Ulf's fill-ins,
+starting points Karl can change. Bead `myr-seng`. Written by Ulf Lanewright (Karl's AI agent).
 
 ## What it is
 
@@ -56,9 +58,10 @@ agent sits watching for events.
   - an optional Linear issue;
   - an optional epic;
   - `blocked_by` card ids;
-  - once work starts, its coordinator, its Run and its tracks;
+  - once work starts, its owner (its coordinator from step 3 on), its Run and its tracks;
   - its dwarves: coordinator, workers, reviewers (live, parked, and ghosts);
   - whether the coordinator has said the task is complete;
+  - a thread: comments, the owner's replies and reports, and their attachments;
   - a history: moves, tracks, review verdicts, findings, notes, who did what and when.
 - **Track.** One branch in its own worktree, with its PR on GitHub repos, built by one Codex
   worker. It is a task in the card's Run, the playbook's "one track = one worktree". Each track
@@ -185,6 +188,8 @@ biased by earlier cards, and one stuck card blocks the whole lane.
   - `board_card {id}`: the card with its tracks and history.
   - `card_note {id, text}`: adds to the history.
   - `card_label {id, add?, remove?}`.
+  - `board_claim_card`, `read_messages` and `reply`: see
+    [The opened card](#the-opened-card-assignee-comments-and-attachments).
 - **Existing parts reused:**
   - **Orca Runs and the bus** carry the coordinator's dispatches and its workers' reports, and
     Stronghold's `Clan event` lines wake it, as today.
@@ -194,6 +199,199 @@ biased by earlier cards, and one stuck card blocks the whole lane.
   - The **graveyard** keeps the ghosts, which stay reachable with `consult_ghost` from the card.
   - The **quota** poller pauses pickup at the existing threshold.
   - `report_to_karl` and `ask_user` stay the way coordinators reach you.
+
+## The opened card: assignee, comments and attachments
+
+Status: design for cards B-4 (comments and attachments) and B-5 (a cleaner opened card with an
+assignee), 2026-12-15. Not approved, and nothing here is built. Mockups and the recommendation:
+[design/board-card/](design/board-card/README.md).
+
+Karl wants:
+- **B-4:** a card that works like a Jira ticket. It has a thread of comments, with images and
+  files attached, and the card's dwarf picks them up without anyone relaying them.
+- **B-5:** an opened card that shows only what matters at first, with the rest condensed or
+  hidden.
+- **B-5:** an assignee on the card, so one click goes to the dwarf that owns it.
+
+Messages and attachments are shared with B-3, a message thread with each dwarf (Solveig
+Threadloom), so there is one system, not two. B-3's doc owns the message store, attachments
+and delivery: [messages-design.md](messages-design.md), on branch
+`gylleus/dwarf-message-threads` until it's merged. This section covers how the Board uses them.
+
+**The shared model**, agreed with Solveig on 2026-12-15:
+- **The store:** one message store, `messages.jsonl`. A message has:
+  - an id, such as `M-12`;
+  - an author: you, the King, a dwarf or Stronghold;
+  - an optional recipient dwarf;
+  - text and attachments;
+  - the message it answers, if any;
+  - optionally, a card.
+- **Threads are views of the store.** A dwarf's thread (B-3) is every message to or from that
+  dwarf, and a card's thread is every message on that card. So your comment to a card's owner,
+  and the owner's reply, show in both places but are stored once.
+- **Two tools, the same for dwarves and cards:** `read_messages {message | card}` and
+  `reply {to: "M-12" | "B-4", text, files?}`. Codex dwarves don't get Stronghold's MCP tools,
+  so they use the same calls through `stronghold ctl`. The typed line names the right form.
+- **Delivery:** Stronghold types one line into the dwarf's terminal. A comment that fits on one
+  short line goes out whole. Longer text and pictures get a line that points to
+  `read_messages`. A message counts as read once the dwarf's session shows the line.
+- **Files:** Stronghold copies each file to `attachments/<checksum>.<type>` in its data folder,
+  up to 20 MB a file.
+- **Resumed dwarves:** the store keeps the links between a dwarf's old and new terminal and
+  session, and offers one lookup: this dwarf's terminal now. Solveig builds it.
+
+### The opened card
+
+Today a card opens as an edit form: every field, both pickers, and the history at once
+([today](design/board-card/today-dark.png)). It should open for reading, with editing as a
+separate step.
+
+There are two directions, mocked on B-4 and on B-1, whose brief is long:
+
+| | A: one reading column (recommended) | B: a conversation with a side panel |
+|---|---|---|
+| First view | The id, lane, title and assignee; the brief's first 3 lines; a one-line Details summary; then the thread. | The title across the top. On the left, the brief (4 lines) and the thread as a chat. On the right, the assignee, the lane and a folded "More details". |
+| Hidden until you ask | Labels, tags, who made the card, files and history, behind Details (one click). | The same, behind More details (one click). |
+| Width | Today's dialog, 600 | 920 |
+| Thread | Flat, like Linear or Jira: avatar, name, time, text. | Chat bubbles: yours on the right, the dwarf's on the left. |
+
+**Recommendation: A.**
+- It reads top to bottom, with nothing beside it.
+- It keeps the dialog's width, and fits a popped-out window.
+- It has the least chrome, so the brief and the thread get the space.
+- Details are one click away.
+
+B keeps the assignee and the lane in view, but adds a second column of chrome for two facts that
+A already shows at the top. Whichever look you pick for B-3's Messages tab, the card's thread
+should draw messages the same way.
+
+**Both directions:**
+- **Reading first.** The pencil opens today's form (title, brief, lane, labels and tags).
+  Saving or pressing Escape goes back to reading. A new card still opens as the form.
+- **The lane** is a small pill in A and a select in B. One click moves the card.
+- **The brief** shows its first lines, and "Show more" opens the rest in place.
+- **Details** fold into one line that says what's inside, such as
+  `design · stronghold · 1 file · 2 changes`.
+- **The comment box** stays at the bottom: "Comment to Ulf. Paste or drop images", with attach
+  and send. In the comment box ⌘↩ sends; in the edit form it saves.
+- **Deleting:** you can delete your own comment until the owner has read it. Editing comments
+  comes later.
+
+### The assignee
+
+The card's assignee is its **owner**: the one dwarf driving the card, and the one its comments
+go to. Today that's a single dwarf; from step 3 on, it's the card's coordinator. Workers and
+reviewers are never the assignee: the coordinator passes on what a worker needs, attachment
+paths included.
+
+| Question | Decision |
+|---|---|
+| How it's stored | `owner {name, terminal}` on the card in `board.json`: the dwarf's name and its last known terminal. Cards saved before have no owner. |
+| Who sets it | A dwarf claims a card with `board_claim_card {id}`. The King names the dwarf it starts for a card: `board_create_card {…, owner}` for a new card, or `board_claim_card {id, owner}` for an existing one. From step 3 on, pickup sets the coordinator. You can change it with Assign in the card. Every change goes in the history. This replaces the "Owner:" line the King writes into descriptions today. |
+| A new terminal after a resume | A raised dwarf gets a new terminal, and a summoned one a new session as well. The card uses the shared store's "this dwarf's terminal now" lookup and updates the terminal it keeps. Until that lookup exists, it matches the dwarf by name, which survives both a raise and a summon. |
+| A dead owner | The chip shows a ghost and "in the Graveyard". Clicking it opens the dwarf's Graveyard entry. This is the same rule as B-2 (`attention::navigation::destination`): a live dwarf by terminal or name, otherwise its newest Graveyard entry. |
+| No owner | The chip says "No owner · Assign". Assign lists the live dwarves, or asks the King to start one for the card. |
+| On the tile | The owner's portrait and state dot. Clicking them opens the dwarf, as in the hold. |
+
+The chip in each state is in
+[design/board-card/card-assignee-dark.png](design/board-card/card-assignee-dark.png).
+- **Working, waiting on you or parked:** a click opens the dwarf. Waiting on you opens it at the
+  question.
+- **Gone:** a click opens its Graveyard entry.
+
+**The assignee can ship first, as a small change.** It needs:
+- the `owner` field;
+- `owner` on `board_create_card`, and `board_claim_card`;
+- the chip on the tile and in the card;
+- B-2's rule for the click.
+
+It doesn't need B-3's store, because it matches a resumed dwarf by name until the lookup exists.
+The reading view (A, without the thread) can ship with it. Comments come once B-3's store and
+deliverer exist.
+
+### Who receives a comment, and when
+
+| The card is in | The owner is | What happens to your comment |
+|---|---|---|
+| Backlog or To do | anyone, or nobody | It's saved and nobody is told. It's part of the card's spec, like the brief, and whoever starts the card gets the whole thread in its brief. |
+| In progress, In review or Ready to merge | idle or working | Stronghold types one line into the owner's terminal. A dwarf that's working picks it up as soon as it can, without dropping its work. |
+| the same | at a prompt or menu | It's held until the prompt is answered, because nothing is ever typed into a menu. |
+| the same | parked | **(default)** Stronghold wakes the owner, then delivers it. A comment on an active card means "act on this". |
+| the same | lost in a restart | It's held until the owner is raised, then delivered to its new terminal. |
+| the same | dead | It's held, and the card gets Needs Karl. You choose: bring the owner back with the comment, ask its ghost, or start a new owner briefed from the card. This is never automatic. |
+| the same | nobody | It's held, and the card shows "No owner · Assign". The next owner gets it. |
+| Done | anyone | **(default)** It's saved as a note and not delivered, and the card stays Done. "Reopen and send" moves the card back to In progress and delivers it, as above. |
+
+The typed line follows B-3's form:
+
+```
+Karl comments on B-4 (M-31): Make the empty state quieter. Reply with reply {to: "M-31"}.
+Karl comments on B-4 (M-32): 2 lines and 1 picture, read them with read_messages {message: "M-32"}.
+```
+
+Delivery is at least once and survives a restart of Stronghold, as B-3 describes.
+
+### The owner's replies
+
+- **Replying:** the owner answers with `reply {to: "M-31", text, files?}`, or posts on the
+  card with `reply {to: "B-4", …}`.
+- **Reports:** when the owner calls `report_to_karl` or `ask_user`, the message goes on its
+  card automatically, because Stronghold knows which card the dwarf owns. A dwarf that owns more
+  than one card names one with `card`. So the thread shows the owner's progress, questions,
+  blockers and finished work next to your comments.
+- **Notifications:** as in B-3. A plain reply notifies you quietly and stays out of Needs you,
+  unless it asks something. There are no unread counters; a dot on the tile marks a new message
+  since you last opened the card.
+- **The King** comments only when you ask it to, and its comments show the crown.
+- **One flat list:** a card's thread is all its messages in time order. A reply shows a one-line
+  quote of the message it answers.
+- **Other dwarves** may comment on a card, for example to note something they found. Only your
+  comments and the King's are delivered to the owner; the others wait in the thread for the owner
+  to read with `read_messages {card}`.
+
+### Attachments on a card
+
+- **Which message:** an attachment belongs to a message. Details lists every file on the card.
+- **Adding them:** paste a screenshot (⌘V) or drop files on the card.
+  - egui already gives the app dropped files.
+  - Pasting an image needs arboard's image support; arboard is already a dependency through
+    egui.
+  - B-3's file picker works here too.
+- **How they show:** images as thumbnails (a click opens the file viewer), and other files as
+  chips.
+- **How dwarves read them:** `read_messages` returns each file's path.
+  - Claude opens it with Read, and Codex with `view_image`.
+  - Dwarves run without permission prompts, so they can read the data folder.
+  - A coordinator gives its worker the paths in the dispatch.
+- **How long they're kept:** as long as the card. Deleting a card deletes its messages, and a file
+  goes once no message uses it.
+- **Privacy:** they stay on this Mac. A picture a dwarf opens goes to its model provider, as one
+  pasted today does. The first version of Linear sync (step 5) sends neither comments nor files.
+
+### Tools
+
+- `board_claim_card {id, owner?}`, and `owner?` on `board_create_card`.
+- `read_messages {message | card}` and `reply {to, text, files?}`, shared with B-3.
+- `report_to_karl` and `ask_user` gain an optional `card`, for a dwarf that owns more than one.
+
+### Smallest useful first version
+
+1. **The assignee,** shipped on its own: the field, the claim, `owner` on create, the chip on the
+   tile and in the card, and B-2's click rule.
+2. **The reading view (A):** Details folded, with editing as a separate step.
+3. **The card's thread,** once B-3's store and deliverer exist:
+   - comments with pasted or dropped pictures;
+   - delivery to the owner on active cards: held at a prompt, a parked owner woken, and your
+     choice when the owner is dead;
+   - the owner's replies and reports.
+4. **Backlog, To do and Done:** comments are saved and never delivered.
+
+Later:
+- Reopen and send;
+- a button on the card to bring back a dead owner;
+- editing comments;
+- mentioning other dwarves;
+- Linear comment sync.
 
 ## Linear
 
@@ -243,6 +441,13 @@ biased by earlier cards, and one stuck card blocks the whole lane.
    PR merges, `blocked_by`, epics outside the lanes.
 5. **Linear link.** Import, state map, sync both ways.
 6. **QA and editable lanes.** The `needs-qa` check, and lanes and labels in Settings → Board.
+
+**Proposed on 2026-12-15, waiting on Karl:** build the assignee and the reading view before the
+review step, then the card's thread once B-3's message store exists. See
+[the opened card](#the-opened-card-assignee-comments-and-attachments). Karl is trying the Board as
+the main workflow now: each new dwarf gets a card and drives it to completion. So every card
+would use an assignee and a thread from day one. The review step pays off most once cards have
+coordinators and workers. Until then, single owners keep running their own reviews.
 
 ## Still open
 
