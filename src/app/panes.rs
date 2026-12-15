@@ -107,7 +107,7 @@ fn pane_actions(pane: Pane, king_chat: bool) -> &'static [ActionId] {
     match pane {
         Pane::Farm => &[FitFarm, ToggleRestingArea, Refresh],
         Pane::Sidebar => &[NewSession, ClearFilters, OpenReports, OpenGraveyard],
-        Pane::Conversation if king_chat => &[StatusReport, Automations, OpenChronicle],
+        Pane::Conversation if king_chat => &[StatusReport, Automations],
         Pane::Conversation => &[OpenInOrca, CloseSelected],
         Pane::Envoy => &[ToggleEnvoy],
         _ => &[],
@@ -180,7 +180,7 @@ impl StrongholdApp {
                 self.envoy_pane(ui);
             }
             Pane::Reviews => self.reviews_pane(ui, now_ms),
-            Pane::Chronicle => self.chronicle_pane(ui),
+            Pane::Chronicle => {}
             Pane::Files => self.files.show(ui),
             Pane::Board => self.board_pane(ui, now_ms),
             Pane::Linear => self.linear_pane(ui, now_ms),

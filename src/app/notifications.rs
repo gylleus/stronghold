@@ -478,7 +478,7 @@ impl StrongholdApp {
             None if target == Some(super::envoy::DRAFTS_TARGET) => {
                 self.envoy_core.open_request = true;
             }
-            Some(node) => self.select_and_focus(node),
+            Some(node) => self.open_attention_dwarf(node.as_str()),
             None if target.is_some_and(|t| self.is_review_alert(&[t.to_owned()])) => {
                 self.open_review_queue();
             }
@@ -489,6 +489,28 @@ impl StrongholdApp {
     fn apply_notice_action(&mut self, action: NoticeAction) {
         let notes = &mut self.notifications;
         match action {
+            NoticeAction::SelectAgent(id) => {
+                if let Some(entry) = self.notifications.center.history.get(id).cloned() {
+                    let target = entry
+                        .target
+                        .as_deref()
+                        .and_then(|t| self.report_link_node(Some(t)))
+                        .map(|n| n.0)
+                        .or(entry.target)
+                        .unwrap_or_default();
+                    let target = if crate::attention::navigation::destination(
+                        self.snapshot.as_ref(),
+                        self.graveyard.poll(),
+                        &target,
+                    ) == crate::attention::navigation::Destination::Missing
+                    {
+                        entry.agent_label.unwrap_or(target)
+                    } else {
+                        target
+                    };
+                    self.open_attention_dwarf(&target);
+                }
+            }
             NoticeAction::Activate { id, open_url } => self.activate_notice(id, open_url),
             NoticeAction::Dismiss(_) | NoticeAction::MarkRead(_) => {
                 notes.read_entry_action(&action);

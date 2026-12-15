@@ -132,22 +132,31 @@ impl NeedsPanel {
                     if let Some(error) = error {
                         ui.colored_label(ui.visuals().error_fg_color, error);
                     }
+                    ui.horizontal_wrapped(|ui| {
+                        if let Some((id, label)) = &item.dwarf
+                            && ui.link(label).clicked()
+                        {
+                            response.open = Some(NeedsTarget::Dwarf(id.clone()));
+                        }
+                        if crate::ui::kit::button(crate::ui::kit::Kind::Ghost, "Dismiss")
+                            .small()
+                            .show(ui)
+                            .clicked()
+                        {
+                            response.open = Some(NeedsTarget::Dismiss(item.key.clone()));
+                        }
+                    });
                     ui.separator();
                     egui::ScrollArea::vertical().show(ui, |ui| {
-                        // New cards wait out the cooldown, so a click meant for the last
-                        // one never lands on them.
-                        let ready = review.panel.cooldown_ready(ui);
-                        ui.add_enabled_ui(ready, |ui| {
-                            body(
-                                ui,
-                                item,
-                                &mut review,
-                                entries,
-                                asks,
-                                snapshot,
-                                &mut response,
-                            );
-                        });
+                        body(
+                            ui,
+                            item,
+                            &mut review,
+                            entries,
+                            asks,
+                            snapshot,
+                            &mut response,
+                        );
                     });
                 });
             });
@@ -221,7 +230,11 @@ fn body(
                     .is_some_and(|r| Some(r.id.as_str()) == item.report_id())
             });
             if let Some(entry) = entry {
-                response.report = agent_reports::envoy_item_card(ui, entry, snapshot, asks, now);
+                let ready = review.panel.cooldown_ready(ui);
+                ui.add_enabled_ui(ready, |ui| {
+                    response.report =
+                        agent_reports::envoy_item_card(ui, entry, snapshot, asks, now);
+                });
             }
         }
         _ => {
@@ -247,6 +260,27 @@ fn summary_card(ui: &mut Ui, item: &NeedsItem, now: i64) {
         }
     });
     ui.weak(&item.subtitle);
+}
+
+/// The undo affordance stays available even after the final item is hidden.
+pub fn undo_notice(ctx: &egui::Context) -> (bool, bool) {
+    let mut undo = false;
+    let mut close = false;
+    egui::Area::new(egui::Id::new("needs-undo"))
+        .order(egui::Order::Foreground)
+        .anchor(egui::Align2::CENTER_BOTTOM, [0.0, -12.0])
+        .show(ctx, |ui| {
+            egui::Frame::popup(ui.style()).show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label("Item dismissed");
+                    undo = crate::ui::kit::button(crate::ui::kit::Kind::Secondary, "Undo")
+                        .show(ui)
+                        .clicked();
+                    close = ui.button("×").on_hover_text("Close undo").clicked();
+                });
+            });
+        });
+    (undo, close)
 }
 
 #[cfg(test)]

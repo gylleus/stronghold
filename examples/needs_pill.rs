@@ -92,6 +92,12 @@ fn clan() -> ClanSnapshot {
     ] {
         snapshot.nodes.push(node(handle, label, kind, state));
     }
+    snapshot.nodes.push(node(
+        "tarn",
+        "Tarn Gistforge",
+        NodeKind::Terminal,
+        NodeState::Idle,
+    ));
     snapshot.runs = vec![RunSummary {
         id: "run-checkout".into(),
         objective: Some("Revamp the checkout API".into()),
@@ -129,7 +135,7 @@ fn held_draft(now: i64) -> Draft {
         original_ask: "Tell Avery the notes are ready and the build is green.".into(),
         requester: "Tarn Gistforge".into(),
         why: "Avery is waiting on the release".into(),
-        agent: false,
+        agent: true,
         karl_asked: None,
     });
     draft.hold = Some("the Envoy did not request auto-send".into());
@@ -244,6 +250,7 @@ fn summary(f: &Fixtures, snapshot: &ClanSnapshot) -> NeedsSummary {
     let empty = BTreeSet::new();
     collect(
         &NeedsInputs {
+            dismissals: &Default::default(),
             drafts: &f.drafts,
             hidden_drafts: &empty,
             requests: &[],
@@ -274,7 +281,21 @@ fn shoot(gpu: &headless::Gpu, out: &str, shot: &str, width: u32, dark: bool) {
     });
     let snapshot = clan();
     let f = fixtures(shot);
-    let summary = summary(&f, &snapshot);
+    let mut summary = summary(&f, &snapshot);
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join(stronghold::attention::dismissals::FILE);
+    let mut dismissals = stronghold::attention::dismissals::Dismissals::default();
+    let mut undo = None;
+    if matches!(shot, "dismissed" | "undone") {
+        let item = summary.items[0].clone();
+        dismissals.dismiss(&path, &item).unwrap();
+        for i in &mut summary.items {
+            i.dismissed = dismissals.contains(i);
+        }
+        undo = Some(item);
+    }
+    let all = summary.clone();
+    summary = summary.visible();
     let mut farm = FarmView::new();
     farm.set_reduce_motion(false);
     let mut clan_view = ClanView::new();
@@ -288,8 +309,21 @@ fn shoot(gpu: &headless::Gpu, out: &str, shot: &str, width: u32, dark: bool) {
     let asks = EnvoyAsks::default();
     let size = [width, if width == 390 { 844 } else { 800 }];
     let mut capture = headless::Capture::new(gpu, &ctx, size);
+    let label = ui::needs_pill::label(summary.items.len(), summary.urgent);
     let mut draw = |ui: &mut egui::Ui| {
         top_bar(ui, &summary);
+        if let Some(item) = &undo {
+            let (restore, _) = ui::needs_panel::undo_notice(ui.ctx());
+            if restore {
+                dismissals.undo(&path, item).unwrap();
+                summary = all.clone();
+                for i in &mut summary.items {
+                    i.dismissed = dismissals.contains(i);
+                }
+                summary = summary.clone().visible();
+                undo = None;
+            }
+        }
         egui::CentralPanel::default().show(ui, |ui| farm.show(ui, &snapshot, &mut clan_view));
         panel.show(
             ui.ctx(),
@@ -308,8 +342,11 @@ fn shoot(gpu: &headless::Gpu, out: &str, shot: &str, width: u32, dark: bool) {
     };
     capture.idle(1.0, &mut draw);
     if shot == "popover" {
-        let label = ui::needs_pill::label(summary.items.len(), summary.urgent);
         capture.click(&label, &mut draw);
+        capture.idle(0.5, &mut draw);
+    }
+    if shot == "undone" {
+        capture.click("Undo", &mut draw);
         capture.idle(0.5, &mut draw);
     }
     let theme = if dark { "dark" } else { "light" };
@@ -323,12 +360,26 @@ fn main() {
         .position(|a| a == "--headless")
         .and_then(|i| args.get(i + 1))
         .expect("usage: needs_pill --headless OUT_DIR");
+    let only = args
+        .iter()
+        .position(|a| a == "--only")
+        .and_then(|i| args.get(i + 1));
     std::fs::create_dir_all(out).unwrap();
     let gpu = headless::Gpu::new();
     for dark in [true, false] {
         for width in [1200, 740, 390] {
-            for shot in ["bar-0", "bar-3", "bar-urgent", "popover", "panel"] {
-                shoot(&gpu, out, shot, width, dark);
+            for shot in [
+                "bar-0",
+                "bar-3",
+                "bar-urgent",
+                "popover",
+                "panel",
+                "dismissed",
+                "undone",
+            ] {
+                if only.is_none_or(|only| only == shot) {
+                    shoot(&gpu, out, shot, width, dark);
+                }
             }
         }
     }

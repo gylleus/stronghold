@@ -5,7 +5,6 @@ use crossbeam_channel::{Receiver, Sender};
 use eframe::egui;
 
 pub(super) struct Chronicle {
-    pub panel: crate::ui::chronicle::Panel,
     pub snapshot: Snapshot,
     pub away: crate::history::away::Away,
     pub error: Option<String>,
@@ -63,7 +62,6 @@ impl Chronicle {
             }
         });
         Self {
-            panel: Default::default(),
             snapshot: Default::default(),
             away: Default::default(),
             error: None,
@@ -95,23 +93,6 @@ impl Chronicle {
     }
 }
 impl StrongholdApp {
-    pub(super) fn chronicle_pane(&mut self, ui: &mut egui::Ui) {
-        if let Some(error) = &self.chronicle.error {
-            ui.colored_label(
-                ui.visuals().error_fg_color,
-                format!("History unavailable: {error}"),
-            );
-        }
-        if let Some(url) = self.chronicle.panel.show(ui, &self.chronicle.snapshot) {
-            self.report_actions(
-                ui.ctx(),
-                crate::ui::agent_reports::Response {
-                    open: Some(url),
-                    ..Default::default()
-                },
-            );
-        }
-    }
     /// The top bar's away pill, while there is an away window.
     pub(super) fn away_pill(&self, now_ms: i64) -> Option<crate::ui::chronicle::AwayPill> {
         Some(crate::ui::chronicle::AwayPill::new(

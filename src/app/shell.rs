@@ -35,7 +35,6 @@ impl StrongholdApp {
             TopBarAction::Whip => ActionId::WhipSettings,
             TopBarAction::Notifications => ActionId::ToggleNotifications,
             TopBarAction::Settings => ActionId::Settings,
-            TopBarAction::OpenChronicle => ActionId::OpenChronicle,
             TopBarAction::DismissAway => {
                 self.chronicle.away.dismiss();
                 return;

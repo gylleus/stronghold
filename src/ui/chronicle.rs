@@ -1,216 +1,11 @@
-//! Day-grouped durable history and the return-to-Stronghold summary.
-use crate::history::{Event, Kind, Snapshot};
+//! Return-to-Stronghold summary, backed by the durable history log.
+use crate::history::{Kind, Snapshot};
 use crate::ui::tokens::{self, Tone, Weight, radius, space, ty};
 use crate::ui::top_bar::TopBarAction;
 use crate::ui::{icons, kit};
 use eframe::egui::{self, Response, Sense, Stroke, StrokeKind, Ui, pos2, vec2};
 use jiff::tz::TimeZone;
 use std::collections::BTreeSet;
-
-#[derive(Default)]
-pub struct Panel {
-    repo: Option<String>,
-    dwarf: Option<String>,
-    detail: Option<Event>,
-}
-impl Panel {
-    pub fn show(&mut self, ui: &mut Ui, history: &Snapshot) -> Option<String> {
-        let mut open = None;
-        let t = tokens::of(ui);
-        kit::text_line(ui, "Clan chronicle", ty::TITLE, t.p.text);
-        kit::text(
-            ui,
-            "What the clan finished, reported and merged",
-            ty::SMALL,
-            t.p.text_tertiary,
-        );
-        ui.add_space(space::XS);
-        // ComboBoxes rather than kit::select: the dwarves list can be long, and only these scroll.
-        ui.horizontal_wrapped(|ui| {
-            let repos: BTreeSet<_> = history
-                .events
-                .iter()
-                .filter(|e| e.visible())
-                .map(|e| e.repo.as_deref().unwrap_or("Unknown repo").to_owned())
-                .collect();
-            filter(
-                ui,
-                "chronicle-repo",
-                "All repos",
-                &mut self.repo,
-                repos.into_iter().map(|r| (r.clone(), r)),
-            );
-            let dwarves: std::collections::BTreeMap<_, _> = history
-                .events
-                .iter()
-                .filter(|e| e.visible())
-                .map(|e| (e.dwarf.clone(), e.label.clone()))
-                .collect();
-            filter(
-                ui,
-                "chronicle-dwarf",
-                "All dwarves",
-                &mut self.dwarf,
-                dwarves.into_iter(),
-            );
-        });
-        if history.incomplete {
-            crate::ui::widgets::callout_text(
-                ui,
-                Tone::Warning,
-                "Some history records could not be read. Intact records are shown.",
-            );
-        }
-        ui.add_space(space::XS);
-        kit::hairline(ui);
-        egui::ScrollArea::vertical()
-            .id_salt("chronicle-entries")
-            .show(ui, |ui| {
-                let mut previous = String::new();
-                let mut shown = 0;
-                for event in history.events.iter().rev().filter(|e| {
-                    e.visible()
-                        && self
-                            .repo
-                            .as_deref()
-                            .is_none_or(|r| Some(r) == e.repo.as_deref().or(Some("Unknown repo")))
-                        && self.dwarf.as_deref().is_none_or(|d| d == e.dwarf)
-                }) {
-                    let zoned = jiff::Timestamp::from_millisecond(event.at_ms)
-                        .ok()
-                        .map(|t| t.to_zoned(jiff::tz::TimeZone::system()));
-                    let day = zoned
-                        .as_ref()
-                        .map(|z| z.strftime("%A, %e %B %Y").to_string())
-                        .unwrap_or_else(|| "Unknown date".into());
-                    if day != previous {
-                        ui.add_space(space::LG);
-                        kit::caption(ui, &day);
-                        ui.add_space(space::XS);
-                        previous = day;
-                    }
-                    ui.push_id(&event.id, |ui| {
-                        egui::Frame::new()
-                            .inner_margin(egui::Margin::symmetric(0, space::SM as i8))
-                            .show(ui, |ui| {
-                                ui.spacing_mut().item_spacing = vec2(space::SM, space::XS);
-                                ui.horizontal_wrapped(|ui| {
-                                    kit::text_line(
-                                        ui,
-                                        &zoned
-                                            .as_ref()
-                                            .map(|z| z.strftime("%H:%M").to_string())
-                                            .unwrap_or_default(),
-                                        ty::SMALL,
-                                        t.p.text_tertiary,
-                                    );
-                                    kit::pill(ui, kind_tone(event.kind), false, event.kind.label())
-                                        .on_hover_text(if event.observed {
-                                            "Time first observed by Stronghold"
-                                        } else {
-                                            "Time recorded by the source"
-                                        });
-                                    kit::text(ui, &event.label, ty::LABEL, t.p.text);
-                                    kit::text_line(
-                                        ui,
-                                        event.repo.as_deref().unwrap_or("Unknown repo"),
-                                        ty::SMALL,
-                                        t.p.text_tertiary,
-                                    );
-                                });
-                                if ui.link(&event.summary).clicked() {
-                                    if let Some(url) = &event.url {
-                                        open = Some(url.clone());
-                                    } else {
-                                        self.detail = Some(event.clone());
-                                    }
-                                }
-                                if event.url.is_some()
-                                    && event.report.is_some()
-                                    && kit::button(kit::Kind::Ghost, "Read report")
-                                        .small()
-                                        .show(ui)
-                                        .clicked()
-                                {
-                                    self.detail = Some(event.clone());
-                                }
-                            });
-                    });
-                    shown += 1;
-                }
-                if shown == 0 {
-                    kit::text(
-                        ui,
-                        "No history matches these filters yet.",
-                        ty::UI,
-                        t.p.text_tertiary,
-                    );
-                }
-            });
-        if let Some(event) = &self.detail {
-            let mut visible = true;
-            egui::Window::new("Chronicle entry")
-                .id(egui::Id::new("chronicle-detail"))
-                .open(&mut visible)
-                .default_width(460.0)
-                .show(ui.ctx(), |ui| {
-                    ui.spacing_mut().item_spacing.y = space::SM;
-                    kit::text(
-                        ui,
-                        &format!("{} · {}", event.kind.label(), event.label),
-                        ty::LABEL.weight(Weight::Semibold),
-                        t.p.text,
-                    );
-                    if let Some(report) = &event.report {
-                        kit::text_line(ui, &report.kind, ty::SMALL, t.p.text_tertiary);
-                    }
-                    kit::text(ui, &event.summary, ty::BODY, t.p.text);
-                    if let Some(url) = &event.url
-                        && ui.link("Open linked PR or report").clicked()
-                    {
-                        open = Some(url.clone());
-                    }
-                });
-            if !visible {
-                self.detail = None;
-            }
-        }
-        open
-    }
-}
-/// How an event kind reads at a glance.
-fn kind_tone(kind: Kind) -> Tone {
-    match kind {
-        Kind::Merge | Kind::Finish | Kind::WrappedUp => Tone::Success,
-        Kind::FailedRun => Tone::Danger,
-        Kind::Report => Tone::Info,
-        Kind::Summoned | Kind::Raised => Tone::Accent,
-        Kind::Acknowledged => Tone::Neutral,
-    }
-}
-
-fn filter(
-    ui: &mut Ui,
-    id: &str,
-    all: &str,
-    selected: &mut Option<String>,
-    choices: impl Iterator<Item = (String, String)>,
-) {
-    let choices: Vec<_> = choices.collect();
-    let label = selected
-        .as_ref()
-        .and_then(|s| choices.iter().find(|(id, _)| id == s))
-        .map(|(_, label)| label.as_str())
-        .unwrap_or(all);
-    egui::ComboBox::from_id_salt(id)
-        .selected_text(label)
-        .show_ui(ui, |ui| {
-            ui.selectable_value(selected, None, all);
-            for (id, label) in choices {
-                ui.selectable_value(selected, Some(id), label);
-            }
-        });
-}
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct Summary {
@@ -477,7 +272,7 @@ fn away_details(ui: &mut Ui, away: &AwayPill, width: f32) -> Option<TopBarAction
             });
     }
     for (words, tone, glyph) in parts {
-        let row = kit::row(
+        kit::row(
             ui,
             kit::Row {
                 title: &words,
@@ -491,9 +286,6 @@ fn away_details(ui: &mut Ui, away: &AwayPill, width: f32) -> Option<TopBarAction
             },
             |_| {},
         );
-        if row.on_hover_text("Open Chronicle").clicked() {
-            action = Some(TopBarAction::OpenChronicle);
-        }
     }
     if let Some(error) = &away.error {
         ui.add_space(space::XS);
@@ -506,13 +298,6 @@ fn away_details(ui: &mut Ui, away: &AwayPill, width: f32) -> Option<TopBarAction
     ui.add_space(space::SM);
     ui.horizontal(|ui| {
         ui.add_space(space::XS);
-        if kit::button(kit::Kind::Secondary, "Open Chronicle")
-            .small()
-            .show(ui)
-            .clicked()
-        {
-            action = Some(TopBarAction::OpenChronicle);
-        }
         if kit::button(kit::Kind::Ghost, "Dismiss")
             .small()
             .show(ui)

@@ -28,7 +28,9 @@ const MESSAGE_HISTORY_MS: i64 = 30 * 86_400_000;
 #[derive(Debug, PartialEq, Eq)]
 pub enum DraftAction {
     TurnOffAutoReply,
+    DismissNeeds(String),
     OpenProposer(crate::model::NodeId),
+    OpenDwarf(String),
     ApproveLedger {
         id: String,
         revision: u64,
@@ -148,6 +150,7 @@ impl View<'_> {
 
 #[derive(Default)]
 pub struct DraftsPanel {
+    needs_dismissals: crate::attention::dismissals::Dismissals,
     expansion: HashMap<String, ItemExpansion>,
     edits: HashMap<String, String>,
     /// Drafts whose message box shows the editor.
@@ -174,6 +177,9 @@ pub struct DraftsPanel {
 }
 
 impl DraftsPanel {
+    pub fn set_needs_dismissals(&mut self, value: crate::attention::dismissals::Dismissals) {
+        self.needs_dismissals = value;
+    }
     pub fn set_auto_replies(
         &mut self,
         records: &[crate::envoy::auto_reply::Record],
@@ -250,6 +256,9 @@ impl DraftsPanel {
             });
     }
     fn draft_tab(&self, draft: &Draft) -> Tab {
+        if self.needs_dismissals.contains(&needs::draft_item(draft)) {
+            return Tab::Waiting;
+        }
         if needs::draft_needs_karl(draft)
             || needs::failed_send_needs_karl(draft, self.dismissed_failures.contains(&draft.id))
             || (draft.status == DraftStatus::DryRunSent
@@ -265,6 +274,12 @@ impl DraftsPanel {
 
     /// A request whose only reason is an unsent turn with a draft leaves Needs you to that draft.
     fn request_tab(&self, request: &Request, draft_ids: &HashSet<&str>) -> Tab {
+        if self
+            .needs_dismissals
+            .contains(&needs::request_item(request))
+        {
+            return Tab::Waiting;
+        }
         let live = request_live(request, &self.dismissed_requests);
         if (!self.dismissed_requests.contains(&request.id)
             && needs::request_needs_karl(request, draft_ids))
@@ -576,9 +591,15 @@ impl DraftsPanel {
         let mut drafts: Vec<_> = view.drafts().collect();
         drafts.sort_by_key(|d| !matches!(d.status, DraftStatus::Pending | DraftStatus::Failed));
         for draft in drafts {
+            if self.tab == Tab::NeedsYou && ui.small_button("Dismiss").clicked() {
+                action = Some(DraftAction::DismissNeeds(format!("draft:{}", draft.id)));
+            }
             action = self.draft_card(ui, view, draft).or(action);
         }
         for request in view.requests() {
+            if ui.small_button("Dismiss").clicked() {
+                action = Some(DraftAction::DismissNeeds(format!("request:{}", request.id)));
+            }
             action = self.request_card(ui, view, request).or(action);
         }
         if view.counts[Tab::NeedsYou as usize] == 0 {
@@ -742,7 +763,13 @@ impl DraftsPanel {
                     action = self.pending_card(ui, draft, view.inbox, view.dry_run, view.ready);
                     return;
                 }
-                decided_card(ui, draft, view.inbox, !live);
+                action = decided_card(
+                    ui,
+                    draft,
+                    view.inbox,
+                    !live,
+                    needs::draft_dwarf(draft, &self.requests),
+                );
                 if let Some(error) = self.errors.get(&draft.id) {
                     ui.colored_label(ui.visuals().error_fg_color, error);
                 }
@@ -853,12 +880,18 @@ impl DraftsPanel {
                     let (created, updated) = request_times(request, view.drafts);
                     header(ui, title, created, updated);
                 }
-                ui.label(format!(
-                    "Asked by {}",
-                    request
-                        .bound_requester()
-                        .map_or("unknown", |r| r.label.as_str())
-                ));
+                if let Some(requester) = &request.requester {
+                    ui.horizontal(|ui| {
+                        ui.weak("Asked by");
+                        if ui.link(&requester.label).clicked() {
+                            action = Some(DraftAction::OpenProposer(
+                                crate::model::NodeId::terminal(requester.handle()),
+                            ));
+                        }
+                    });
+                } else {
+                    ui.label("Asked by unknown");
+                }
                 if let Some(error) = self.errors.get(&request.id) {
                     ui.colored_label(ui.visuals().error_fg_color, error);
                 }
@@ -948,7 +981,7 @@ impl DraftsPanel {
         ui.scope(|ui| {
             ui.set_max_width(ui.available_width().min(CARD_WIDTH));
             card_header(ui, &card, inbox);
-            let selected = context(ui, &card, inbox);
+            let selected = context(ui, &card, inbox, needs::draft_dwarf(draft, &self.requests));
             history(ui, &card, inbox);
             let text = self
                 .edits
@@ -1311,14 +1344,23 @@ fn field(ui: &mut Ui, label: &str, value: impl FnOnce(&mut Ui)) {
 }
 
 fn recipient_fields(ui: &mut Ui, draft: &Draft, inbox: &Inbox) {
-    for (label, value) in approval::recipient_lines(draft, inbox) {
+    // The requester has a navigable link in the context above the message preview.
+    for (label, value) in approval::recipient_lines(draft, inbox)
+        .into_iter()
+        .filter(|(label, _)| label != "Asked by")
+    {
         field(ui, &label, |ui| {
             ui.add(egui::Label::new(value).wrap());
         });
     }
 }
 
-fn context(ui: &mut Ui, card: &Card, inbox: &Inbox) -> Option<DraftAction> {
+fn context(
+    ui: &mut Ui,
+    card: &Card,
+    inbox: &Inbox,
+    requester: Option<(String, String)>,
+) -> Option<DraftAction> {
     let mut selected = None;
     if let Some(proposer) = &card.draft.proposer {
         field(ui, "Proposed by", |ui| {
@@ -1337,6 +1379,16 @@ fn context(ui: &mut Ui, card: &Card, inbox: &Inbox) -> Option<DraftAction> {
                 ui.hyperlink_to(url, url);
             });
         }
+    }
+    if card.draft.proposer.is_none()
+        && card.draft.request.is_some()
+        && let Some((id, label)) = requester
+    {
+        field(ui, "Asked by", |ui| {
+            if ui.link(label).clicked() {
+                selected = Some(DraftAction::OpenDwarf(id));
+            }
+        });
     }
     let (draft, anchor) = (card.draft, card.anchor);
     widgets::section_label(ui, "What this is about");
@@ -1964,15 +2016,31 @@ fn revision_history(ui: &mut Ui, draft: &Draft) {
     }
 }
 
-fn decided_card(ui: &mut Ui, draft: &Draft, inbox: &Inbox, show_time: bool) {
+fn decided_card(
+    ui: &mut Ui,
+    draft: &Draft,
+    inbox: &Inbox,
+    show_time: bool,
+    requester: Option<(String, String)>,
+) -> Option<DraftAction> {
+    let mut selected = None;
     let title = format!("{} · {}", status_label(draft.status), draft.id);
     if show_time {
         header(ui, title, Some(draft.created_ms), Some(draft.updated_ms));
     } else {
         ui.strong(title);
     }
-    if let Some(link) = &draft.request {
+    if let Some((id, label)) = requester {
+        ui.horizontal(|ui| {
+            ui.weak("Asked by");
+            if ui.link(label).clicked() {
+                selected = Some(DraftAction::OpenDwarf(id));
+            }
+        });
+    } else if let Some(link) = &draft.request {
         ui.strong(format!("Asked by {}", link.requester));
+    }
+    if let Some(link) = &draft.request {
         instruction(ui, link.karl_asked.as_deref());
     }
     approval(ui, draft);
@@ -1997,6 +2065,7 @@ fn decided_card(ui: &mut Ui, draft: &Draft, inbox: &Inbox, show_time: bool) {
     if let Some(error) = &draft.error {
         ui.colored_label(ui.visuals().error_fg_color, error);
     }
+    selected
 }
 
 fn instruction(ui: &mut Ui, quote: Option<&str>) {
@@ -2251,6 +2320,35 @@ mod tests {
     use crate::envoy::drafts::{ReplyTo, RequestLink};
     use crate::envoy::requests::attention::needs_attention as request_needs_attention;
     use crate::ui::test_util::{click_label, text_center};
+
+    #[test]
+    fn dismissed_drafts_and_requests_leave_needs_you_without_resolving() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut hidden = crate::attention::dismissals::Dismissals::default();
+        let mut draft = Draft::reply(
+            ReplyTo {
+                conversation: "C123".into(),
+                ts: "1.000001".into(),
+            },
+            None,
+            "Reply".into(),
+            "Why".into(),
+            1,
+        );
+        let request = crate::envoy::requests::attention::fixture("request");
+        let file = dir.path().join(crate::attention::dismissals::FILE);
+        hidden.dismiss(&file, &needs::draft_item(&draft)).unwrap();
+        hidden
+            .dismiss(&file, &needs::request_item(&request))
+            .unwrap();
+        let mut panel = DraftsPanel::default();
+        panel.set_needs_dismissals(hidden);
+        assert_eq!(panel.draft_tab(&draft), Tab::Waiting);
+        assert_eq!(panel.request_tab(&request, &HashSet::new()), Tab::Waiting);
+        assert_eq!(draft.status, DraftStatus::Pending);
+        draft.revision += 1;
+        assert_eq!(panel.draft_tab(&draft), Tab::NeedsYou);
+    }
 
     #[test]
     fn ledger_card_displays_full_entry_and_revision_bound_approval() {
@@ -3221,6 +3319,7 @@ mod tests {
         assert_eq!(h.panel.counts(&tabs, &h.drafts), [3, 5, 3]);
         let pill = needs::collect(
             &needs::NeedsInputs {
+                dismissals: &Default::default(),
                 drafts: &h.drafts,
                 hidden_drafts: &BTreeSet::from(["hidden-failed".into()]),
                 requests: &h.panel.requests,
