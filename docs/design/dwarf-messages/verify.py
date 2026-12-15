@@ -55,20 +55,135 @@ with sync_playwright() as pw:
     page.on('console', lambda message: errors.append(message.text) if message.type in ['error','warning'] else None)
     page.on('request', lambda request: network.append(request.url) if request.url.startswith(('http:', 'https:')) else None)
     if not args.shots_only:
+        # C: quiet fields, real card-level picture paste/drop, and visit-scoped rows.
+        for width,height in [(1440,900),(390,844)]:
+            page.set_viewport_size({'width':width,'height':height})
+            go(page,design='c',dwarf='dvalin',theme='dark')
+            refund=page.locator('#card-refund')
+            expect(refund).to_have_class('thread-row with-row')
+            expect(refund.locator('.preview')).to_have_text('The discount is missing from the total. Fixing it now.')
+            assert refund.locator('time').inner_text()=='15:33'
+            assert page.locator('[data-compose=refund]').count()==0
+            refund.focus();refund.press('Enter')
+            assert page.locator('#card-refund .message').count()==3
+            assert page.locator('[data-compose=refund]').is_visible()
+            if width==1440: page.locator('[data-action=dwarf][data-value=orrin]').click()
+            else: page.locator('#dwarf-picker').select_option('orrin')
+            if width==1440: page.locator('[data-action=dwarf][data-value=dvalin]').click()
+            else: page.locator('#dwarf-picker').select_option('dvalin')
+            assert page.locator('[data-compose=refund]').count()==0
+            page.locator('#card-refund').click()
+            assert page.locator('[data-compose=refund]').count()==1
+            box=page.locator('[data-compose=round]')
+            field=box.locator('textarea')
+            box.scroll_into_view_if_needed();page.mouse.move(0,0)
+            assert field.get_attribute('placeholder')=='Reply…'
+            assert box.evaluate("e=>getComputedStyle(e).borderTopColor")=='rgba(0, 0, 0, 0)'
+            assert box.locator('[data-action=attach]').evaluate('e=>getComputedStyle(e).opacity')=='0'
+            before=box.bounding_box()
+            box.hover()
+            assert box.locator('[data-action=attach]').evaluate('e=>getComputedStyle(e).opacity')=='1'
+            assert box.bounding_box()==before
+            field.click()
+            assert box.locator('[data-action=send]').evaluate('e=>getComputedStyle(e).opacity')=='0.42'
+            assert box.bounding_box()==before
+            field.fill('A short reply');page.locator('#card-round').focus();page.mouse.move(0,0)
+            assert box.locator('[data-action=attach]').evaluate('e=>getComputedStyle(e).opacity')=='1'
+            assert box.bounding_box()==before
+            field.fill('');page.locator('#card-round').focus();page.mouse.move(0,0)
+            assert box.locator('[data-action=attach]').evaluate('e=>getComputedStyle(e).opacity')=='0'
+            for event in ['paste','drop']:
+                page.locator('#card-round').evaluate("""(el,event)=>{const bytes=Uint8Array.from(atob('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aA1cAAAAASUVORK5CYII='),c=>c.charCodeAt(0));const dt=new DataTransfer();dt.items.add(new File([bytes],'refund-receipt.png',{type:'image/png'}));el.dispatchEvent(event==='paste'?new ClipboardEvent(event,{clipboardData:dt,bubbles:true,cancelable:true}):new DragEvent(event,{dataTransfer:dt,bubbles:true,cancelable:true}));}""",event)
+                expect(box.locator('.attachment')).to_have_count(1)
+                page.locator('#card-round').focus();page.mouse.move(0,0)
+                assert box.locator('[data-action=attach]').evaluate('e=>getComputedStyle(e).opacity')=='1'
+                act(page,'remove-file','round')
+            act(page,'option','round')
+            assert page.locator('[data-compose=round]').count()==1
+            assert 'Dvalin reads it at the next step' in page.locator('#card-round').inner_text()
+            assert page.locator('.now-status time').inner_text()=='16:12 · just now'
+            assert '0 min ago' not in page.locator('.pane').inner_text()
+            assert 'Tax module nearly done. Two things need you.' in ' '.join(page.locator('.history-status').all_inner_texts())
+            page.clock.fast_forward(5100)
+            wait_model(page,"model.dvalin.threads[0].messages.at(-1).who==='dwarf'")
+            assert 'Per order it is.' in page.locator('#card-round').inner_text()
+            if width==1440:
+                page.locator('[data-action=dwarf][data-value=orrin]').click()
+                page.locator('[data-action=dwarf][data-value=dvalin]').click()
+            else:
+                page.locator('#dwarf-picker').select_option('orrin')
+                page.locator('#dwarf-picker').select_option('dvalin')
+            assert page.locator('[data-compose=round]').count()==0
+            expect(page.locator('#card-round')).to_have_class('thread-row with-row')
+            assert page.locator('#card-login.card.waiting').count()==1
+            checks.append(f'C {width}px: compact rows, click/Enter expand, answer stays open until leaving, quiet field geometry, card picture paste/drop, just now')
+            print(checks[-1],flush=True)
+        # True touch has no hover: tapping the quiet line reveals the controls.
+        touch_context=browser.new_context(viewport={'width':390,'height':844},has_touch=True,is_mobile=True)
+        touch=touch_context.new_page()
+        touch.on('pageerror',lambda error: errors.append(str(error)))
+        touch.on('console',lambda message: errors.append(message.text) if message.type in ['error','warning'] else None)
+        touch.on('request',lambda request: network.append(request.url) if request.url.startswith(('http:', 'https:')) else None)
+        go(touch,design='c',dwarf='dvalin',theme='dark')
+        touch_field=touch.locator('[data-compose=round] textarea')
+        touch_field.scroll_into_view_if_needed()
+        touch_box=touch.locator('[data-compose=round]')
+        assert touch_box.locator('[data-action=attach]').evaluate('e=>getComputedStyle(e).opacity')=='0'
+        size_before=touch_box.bounding_box()
+        touch_field.tap()
+        expect(touch_field).to_be_focused()
+        assert touch_box.locator('[data-action=attach]').evaluate('e=>getComputedStyle(e).opacity')=='1'
+        assert touch_box.bounding_box()==size_before
+        touch_context.close()
+        checks.append('C touch: tapping quiet reply reveals the field without changing its size')
+        # Unread dots reflect arrivals while away, never outstanding action counts.
+        for design in 'abc':
+            page.set_viewport_size({'width':1440,'height':900})
+            go(page,design=design,dwarf='dvalin',theme='dark')
+            assert page.locator('[data-count=tab]').count()==0
+            assert page.locator('[data-unread=tab]').count()==0
+            assert page.locator('[data-action=tab][data-value=messages]').inner_text()=='Messages'
+            assert page.locator('textarea[data-draft=""]').get_attribute('placeholder')=='New message to Dvalin…'
+            assert 'New thread' not in page.locator('.pane').inner_text()
+            open_round(page,design);act(page,'option','round')
+            page.locator('[data-action=tab][data-value=chat]').click()
+            page.clock.fast_forward(5100)
+            expect(page.locator('[data-unread=tab]')).to_have_count(1)
+            assert page.locator('[data-unread=tab]').inner_text()==''
+            assert page.locator('[data-action=needs]').inner_text()=='1 need you'
+            assert page.locator('[data-count=sidebar]').inner_text()=='1'
+            page.locator('[data-action=tab][data-value=messages]').click()
+            assert page.locator('[data-unread=tab]').count()==0
+            assert page.evaluate('model.dvalin.statuses[0][1]')=='Tax module nearly done. One thing needs you.'
+            if design=='a': act(page,'back')
+            field=page.locator('textarea[data-draft=""]')
+            field.fill('Another check');field.press('Enter')
+            page.locator('[data-action=dwarf][data-value=orrin]').click()
+            page.clock.fast_forward(5100)
+            assert page.evaluate('model.dvalin.unread') is True
+            assert page.locator('[data-unread=tab]').count()==0
+            page.locator('[data-action=tab][data-value=chat]').click()
+            page.locator('[data-action=dwarf][data-value=dvalin]').click()
+            assert page.locator('[data-unread=tab]').count()==1
+            page.locator('[data-action=tab][data-value=messages]').click()
+            assert page.locator('[data-unread=tab]').count()==0
+            assert page.evaluate('model.dvalin.unread') is False
+            checks.append(f'{design.upper()}: unread dot on arrivals in another tab/dwarf, cleared on Messages, needs counts independent, new-message placeholder')
+            print(checks[-1],flush=True)
         for design in 'abc':
             for theme in ['dark', 'light']:
                 for width,height in [(1440,900),(390,844)]:
                     page.set_viewport_size({'width':width,'height':height})
                     go(page,design=design,dwarf='dvalin',theme=theme)
                     overflow(page)
-                    assert page.locator('[data-count=tab]').inner_text()=='2'
+                    assert page.locator('[data-unread=tab]').count()==0
                     assert page.locator('[data-count=sidebar]').inner_text()=='2'
                     assert page.locator('[data-action=needs]').inner_text()=='2 need you'
                     open_round(page,design)
                     card=page.locator('[data-card=round]').first
                     card.focus()
                     page.keyboard.press('1')
-                    assert page.locator('[data-count=tab]').inner_text()=='1'
+                    assert page.locator('[data-unread=tab]').count()==0
                     assert page.locator('[data-count=sidebar]').inner_text()=='1'
                     if design=='a': assert page.locator('.next').is_visible()
                     page.clock.fast_forward(5100)
@@ -104,7 +219,7 @@ with sync_playwright() as pw:
                     assert 'New detail' in page.locator('.pane').inner_text()
                     overflow(page)
                     act(page,'reset')
-                    assert page.locator('[data-count=tab]').inner_text()=='2'
+                    assert page.locator('[data-unread=tab]').count()==0
                     checks.append(f'{design.upper()} {theme} {width}px: options, counts, keyboard, attachments, shared state, reset, no overflow')
                     print(checks[-1],flush=True)
         # Rich attachment plumbing and a modal that closes with Escape.
@@ -131,13 +246,13 @@ with sync_playwright() as pw:
             act(page,'run','login')
             assert page.locator('#toast').inner_text()=='Would open the command review.'
             act(page,'done','login')
-            assert page.locator('[data-count=tab]').count()==0
+            assert page.locator('[data-unread=tab]').count()==0
             assert page.locator('[data-action=needs]').inner_text()=='Nothing needs you'
             assert page.evaluate('model.dvalin.statuses[0][1]')=='Finishing the tax module and testing refunds.'
             wait_model(page,"model.dvalin.threads.find(t=>t.id==='login').state==='finished'",timeout=7000)
             # Graveyard never contributes to needs; ghost remains gone, revival works.
             go(page,design=design,dwarf='tova',theme='light')
-            assert page.locator('[data-count=tab]').count()==0
+            assert page.locator('[data-unread=tab]').count()==0
             assert page.locator('textarea').count()==0
             assert 'never answered' in page.locator('.pane').inner_text().lower()
             act(page,'ghost')

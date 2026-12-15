@@ -1,5 +1,11 @@
 {
   "checks": [
+    "C 1440px: compact rows, click/Enter expand, answer stays open until leaving, quiet field geometry, card picture paste/drop, just now",
+    "C 390px: compact rows, click/Enter expand, answer stays open until leaving, quiet field geometry, card picture paste/drop, just now",
+    "C touch: tapping quiet reply reveals the field without changing its size",
+    "A: unread dot on arrivals in another tab/dwarf, cleared on Messages, needs counts independent, new-message placeholder",
+    "B: unread dot on arrivals in another tab/dwarf, cleared on Messages, needs counts independent, new-message placeholder",
+    "C: unread dot on arrivals in another tab/dwarf, cleared on Messages, needs counts independent, new-message placeholder",
     "A dark 1440px: options, counts, keyboard, attachments, shared state, reset, no overflow",
     "A dark 390px: options, counts, keyboard, attachments, shared state, reset, no overflow",
     "A light 1440px: options, counts, keyboard, attachments, shared state, reset, no overflow",
@@ -15,9 +21,7 @@
     "A: paste/drop, image modal, copy/run/done, graveyard memory/revival, idle and working delivery timers",
     "B: paste/drop, image modal, copy/run/done, graveyard memory/revival, idle and working delivery timers",
     "C: paste/drop, image modal, copy/run/done, graveyard memory/revival, idle and working delivery timers",
-    "URL demos, stream quote isolation and return, Chat/Screen tabs",
-    "Final visual corrections: finished Inbox history has no Next prompt, answered question retains Next, graveyard actions retain normal contrast",
-    "Finished Stream thread uses Replying and Reply; waiting question uses Answering"
+    "URL demos, stream quote isolation and return, Chat/Screen tabs"
   ],
   "console_errors_and_warnings": [],
   "external_network_requests": [],
