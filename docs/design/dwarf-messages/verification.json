@@ -1,0 +1,27 @@
+{
+  "checks": [
+    "A dark 1440px: options, counts, keyboard, attachments, shared state, reset, no overflow",
+    "A dark 390px: options, counts, keyboard, attachments, shared state, reset, no overflow",
+    "A light 1440px: options, counts, keyboard, attachments, shared state, reset, no overflow",
+    "A light 390px: options, counts, keyboard, attachments, shared state, reset, no overflow",
+    "B dark 1440px: options, counts, keyboard, attachments, shared state, reset, no overflow",
+    "B dark 390px: options, counts, keyboard, attachments, shared state, reset, no overflow",
+    "B light 1440px: options, counts, keyboard, attachments, shared state, reset, no overflow",
+    "B light 390px: options, counts, keyboard, attachments, shared state, reset, no overflow",
+    "C dark 1440px: options, counts, keyboard, attachments, shared state, reset, no overflow",
+    "C dark 390px: options, counts, keyboard, attachments, shared state, reset, no overflow",
+    "C light 1440px: options, counts, keyboard, attachments, shared state, reset, no overflow",
+    "C light 390px: options, counts, keyboard, attachments, shared state, reset, no overflow",
+    "A: paste/drop, image modal, copy/run/done, graveyard memory/revival, idle and working delivery timers",
+    "B: paste/drop, image modal, copy/run/done, graveyard memory/revival, idle and working delivery timers",
+    "C: paste/drop, image modal, copy/run/done, graveyard memory/revival, idle and working delivery timers",
+    "URL demos, stream quote isolation and return, Chat/Screen tabs",
+    "Final visual corrections: finished Inbox history has no Next prompt, answered question retains Next, graveyard actions retain normal contrast",
+    "Finished Stream thread uses Replying and Reply; waiting question uses Answering"
+  ],
+  "console_errors_and_warnings": [],
+  "external_network_requests": [],
+  "capture": "Headless Chromium, file://, device scale factor 2",
+  "browser_screenshots": 22,
+  "overview": "shots/overview.png (composed separately at 2x)"
+}

@@ -1,0 +1,213 @@
+"""Headless interaction checks and 2x captures, all from file:// with no server."""
+import argparse
+import json
+import os
+import time
+from pathlib import Path
+from urllib.parse import urlencode
+from playwright.sync_api import sync_playwright, expect
+
+HERE = Path(__file__).resolve().parent
+parser = argparse.ArgumentParser()
+parser.add_argument('--shots-only', action='store_true')
+args = parser.parse_args()
+errors, network, checks = [], [], []
+
+def url(**kw):
+    return (HERE / 'mockups.html').as_uri() + '#' + urlencode(kw)
+
+def go(page, **kw):
+    page.goto('about:blank')
+    page.goto(url(**kw))
+    page.evaluate('document.fonts.ready')
+    page.mouse.move(0,0)
+
+def act(page, action, id=None):
+    selector = f'[data-action="{action}"]' + (f'[data-id="{id}"]' if id is not None else '')
+    page.locator(selector).first.click()
+
+def overflow(page):
+    assert page.evaluate('document.documentElement.scrollWidth <= innerWidth'), 'Horizontal viewport overflow'
+    assert page.evaluate('document.documentElement.scrollHeight <= innerHeight'), 'Vertical viewport overflow'
+    assert page.locator('.pane').evaluate('(p)=>p.scrollWidth<=p.clientWidth'), 'Pane overflow'
+
+def wait_model(page, expression, timeout=7000):
+    end=time.monotonic()+timeout/1000
+    while not page.evaluate(expression):
+        assert time.monotonic()<end, expression
+        page.wait_for_timeout(50)
+
+def open_round(page, design):
+    if design == 'a': act(page, 'thread', 'round')
+    if design == 'b':
+        act(page, 'reply', 'round')
+        expect(page.locator('textarea[data-draft=round]')).to_be_focused()
+
+with sync_playwright() as pw:
+    launch = {'headless': True}
+    if os.environ.get('PLAYWRIGHT_CHROMIUM_EXECUTABLE'):
+        launch['executable_path'] = os.environ['PLAYWRIGHT_CHROMIUM_EXECUTABLE']
+    browser = pw.chromium.launch(**launch)
+    context = browser.new_context(viewport={'width':1440,'height':900},device_scale_factor=2)
+    page = context.new_page()
+    page.clock.install()
+    page.on('pageerror', lambda error: errors.append(str(error)))
+    page.on('console', lambda message: errors.append(message.text) if message.type in ['error','warning'] else None)
+    page.on('request', lambda request: network.append(request.url) if request.url.startswith(('http:', 'https:')) else None)
+    if not args.shots_only:
+        for design in 'abc':
+            for theme in ['dark', 'light']:
+                for width,height in [(1440,900),(390,844)]:
+                    page.set_viewport_size({'width':width,'height':height})
+                    go(page,design=design,dwarf='dvalin',theme=theme)
+                    overflow(page)
+                    assert page.locator('[data-count=tab]').inner_text()=='2'
+                    assert page.locator('[data-count=sidebar]').inner_text()=='2'
+                    assert page.locator('[data-action=needs]').inner_text()=='2 need you'
+                    open_round(page,design)
+                    card=page.locator('[data-card=round]').first
+                    card.focus()
+                    page.keyboard.press('1')
+                    assert page.locator('[data-count=tab]').inner_text()=='1'
+                    assert page.locator('[data-count=sidebar]').inner_text()=='1'
+                    if design=='a': assert page.locator('.next').is_visible()
+                    page.clock.fast_forward(5100)
+                    wait_model(page,"model.dvalin.threads[0].messages.at(-1).who==='dwarf'",timeout=7000)
+                    assert 'Per order it is.' in page.locator('.pane').inner_text()
+                    # Keyboard, draft attachments, and one shared action/model across renderers.
+                    if design=='a': act(page,'back')
+                    if design=='b': act(page,'cancel-reply') if page.locator('[data-action=cancel-reply]').count() else None
+                    if design=='c': field=page.locator('textarea[data-draft=""]')
+                    else: field=page.locator('textarea[data-draft=""]')
+                    field.fill('New detail')
+                    field.press('Shift+Enter')
+                    field.type('Second line')
+                    assert '\n' in field.input_value()
+                    field.press('1')
+                    assert field.input_value().endswith('1')
+                    act(page,'attach','')
+                    act(page,'screenshot','')
+                    assert page.locator('[data-compose=""] .attachments img').count()==1
+                    act(page,'remove-file','')
+                    assert page.locator('[data-compose=""] .attachments').count()==0
+                    act(page,'attach','')
+                    act(page,'choose-file','')
+                    page.locator('#file-picker').set_input_files({'name':'note.txt','mimeType':'text/plain','buffer':b'Notes'})
+                    page.wait_for_selector('[data-compose=""] .attachment')
+                    page.locator('textarea[data-draft=""]').press('Enter')
+                    page.clock.fast_forward(5100)
+                    wait_model(page,"model.dvalin.threads.at(-1).messages.length===2",timeout=7000)
+                    assert 'note.txt' in page.locator('.pane').inner_text()
+                    # Switching design retains the sent message.
+                    other='c' if design!='c' else 'b'
+                    page.locator(f'[data-action=design][data-value={other}]').click()
+                    assert 'New detail' in page.locator('.pane').inner_text()
+                    overflow(page)
+                    act(page,'reset')
+                    assert page.locator('[data-count=tab]').inner_text()=='2'
+                    checks.append(f'{design.upper()} {theme} {width}px: options, counts, keyboard, attachments, shared state, reset, no overflow')
+                    print(checks[-1],flush=True)
+        # Rich attachment plumbing and a modal that closes with Escape.
+        for design in 'abc':
+            page.set_viewport_size({'width':390,'height':844})
+            go(page,design=design,dwarf='dvalin',theme='dark')
+            open_round(page,design)
+            box=page.locator('[data-compose=round]')
+            for event in ['paste','drop']:
+                box.locator('textarea').evaluate('''(el,event)=>{const dt=new DataTransfer();dt.items.add(new File(['hello'],'pasted.txt',{type:'text/plain'}));const e=event==='paste'?new ClipboardEvent(event,{clipboardData:dt,bubbles:true,cancelable:true}):new DragEvent(event,{dataTransfer:dt,bubbles:true,cancelable:true});el.dispatchEvent(e)}''',event)
+            assert box.locator('.attachment').count()==2
+            act(page,'attach','round');act(page,'screenshot','round')
+            page.locator('textarea[data-draft=round]').fill('Here is the receipt.')
+            page.locator('textarea[data-draft=round]').press('Enter')
+            page.locator('.sent-image').last.click()
+            assert page.locator('dialog').is_visible()
+            page.keyboard.press('Escape')
+            assert not page.locator('dialog').is_visible()
+            # Todo actions keep all counters in agreement.
+            if design=='a': act(page,'thread','login')
+            if design=='b': act(page,'reply','login')
+            act(page,'copy','login')
+            expect(page.locator('#toast')).to_have_text('Command copied.')
+            act(page,'run','login')
+            assert page.locator('#toast').inner_text()=='Would open the command review.'
+            act(page,'done','login')
+            assert page.locator('[data-count=tab]').count()==0
+            assert page.locator('[data-action=needs]').inner_text()=='Nothing needs you'
+            assert page.evaluate('model.dvalin.statuses[0][1]')=='Finishing the tax module and testing refunds.'
+            wait_model(page,"model.dvalin.threads.find(t=>t.id==='login').state==='finished'",timeout=7000)
+            # Graveyard never contributes to needs; ghost remains gone, revival works.
+            go(page,design=design,dwarf='tova',theme='light')
+            assert page.locator('[data-count=tab]').count()==0
+            assert page.locator('textarea').count()==0
+            assert 'never answered' in page.locator('.pane').inner_text().lower()
+            act(page,'ghost')
+            assert page.locator('textarea').count()==1
+            page.locator('textarea').fill('Why was it kept?');page.locator('textarea').press('Enter')
+            wait_model(page,"model.tova.threads[0].messages.some(m=>m.memory)")
+            assert "From Tova's memory" in page.locator('.pane').inner_text()
+            assert 'in the graveyard' in page.locator('.header-actions').inner_text()
+            act(page,'revive')
+            assert page.locator('textarea').count()==1
+            page.locator('textarea').fill('Check the old index');page.locator('textarea').press('Enter')
+            assert page.locator('.header-actions .pill').inner_text()=='working'
+            # Empty, idle read receipt and working read timing.
+            for who in ['orrin','dagny']:
+                go(page,design=design,dwarf=who,theme='dark')
+                if who=='orrin': assert 'Nothing from Orrin yet.' in page.locator('.pane').inner_text()
+                page.locator('textarea[data-draft=""]').fill('Please check this')
+                page.locator('textarea[data-draft=""]').press('Enter')
+                if who=='orrin': assert 'Read 16:12' in page.locator('.pane').inner_text()
+                else:
+                    assert 'Dagny reads it at the next step' in page.locator('.pane').inner_text()
+                    wait_model(page,"model.dagny.threads.at(-1).messages[0].delivery==='Read 16:12'",timeout=4500)
+                wait_model(page,f"model.{who}.threads.at(-1).messages.length===2",timeout=7000)
+                assert "Got it. I'll take it from here." in page.locator('.pane').inner_text()
+            checks.append(f'{design.upper()}: paste/drop, image modal, copy/run/done, graveyard memory/revival, idle and working delivery timers')
+            print(checks[-1],flush=True)
+        # Stream quoting and thread isolation.
+        go(page,design='b',dwarf='dvalin',theme='dark')
+        page.locator('[data-action=filter][data-id=refund]').last.click()
+        assert page.locator('[data-action=everything]').is_visible()
+        assert page.locator('#message-round-0').count()==0
+        act(page,'everything')
+        assert page.locator('#message-round-0').count()==1
+        # All named URL states and tabs.
+        for design in 'abc':
+            for state in ['replying','answered','history']:
+                go(page,design=design,dwarf='dvalin',theme='dark',show=state)
+                if state=='replying': assert page.locator('[data-compose=round] .attachments img').count()==1
+                if state=='answered': assert 'Per order it is.' in page.locator('.pane').inner_text()
+                if state=='history':
+                    assert 'Looks good.' in page.locator('.pane').inner_text()
+                    if design=='a': assert page.locator('.next').count()==0
+            page.locator('[data-action=tab][data-value=chat]').click()
+            assert 'Clan event:' in page.locator('.pane').inner_text()
+            page.locator('[data-action=tab][data-value=screen]').click()
+            assert 'Screen preview appears here.' in page.locator('.pane').inner_text()
+        checks.append('URL demos, stream quote isolation and return, Chat/Screen tabs')
+    shots=HERE/'shots';shots.mkdir(exist_ok=True)
+    for design in 'abc':
+        for state in ['dvalin','replying','answered','history','tova','orrin']:
+            page.set_viewport_size({'width':560,'height':1280})
+            params={'design':design,'dwarf':state if state in ['tova','orrin'] else 'dvalin','theme':'dark','frame':'pane'}
+            if state in ['replying','answered','history']:params['show']=state
+            go(page,**params)
+            if state=='history' and design=='c': page.locator('.history-expanded').scroll_into_view_if_needed()
+            overflow(page)
+            page.screenshot(path=str(shots/f'{design}-{state}.png'))
+    for name,params,dimensions in [
+        ('c-dagny',{'dwarf':'dagny','frame':'pane'},(560,1280)),
+        ('c-dvalin-light',{'theme':'light','frame':'pane'},(560,1280)),
+        ('c-window',{},(1440,900)),
+        ('c-mobile',{},(390,844))]:
+        page.set_viewport_size({'width':dimensions[0],'height':dimensions[1]})
+        go(page,**({'design':'c','dwarf':'dvalin','theme':'dark'}|params))
+        overflow(page)
+        page.screenshot(path=str(shots/f'{name}.png'))
+    assert not errors,errors
+    assert not network,network
+    report={'checks':checks,'console_errors_and_warnings':errors,'external_network_requests':network,'capture':'Headless Chromium, file://, device scale factor 2','browser_screenshots':22,'overview':'shots/overview.png (composed separately at 2x)'}
+    if not args.shots_only:
+        (HERE/'verification.json').write_text(json.dumps(report,indent=2)+'\n')
+    print(json.dumps(report,indent=2),flush=True)
+    browser.close()
