@@ -343,6 +343,11 @@ Delivery is at least once and survives a restart of Stronghold, as B-3 describes
   unless it asks something. There are no unread counters; a dot on the tile marks a new message
   since you last opened the card.
 - **The King** comments only when you ask it to, and its comments show the crown.
+- **One flat list:** a card's thread is all its messages in time order. A reply shows a one-line
+  quote of the message it answers.
+- **Other dwarves** may comment on a card, for example to note something they found. Only your
+  comments and the King's are delivered to the owner; the others wait in the thread for the owner
+  to read with `read_messages {card}`.
 
 ### Attachments on a card
 
