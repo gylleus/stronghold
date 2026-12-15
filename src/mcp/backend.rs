@@ -205,7 +205,40 @@ impl HeadlessControl {
         screens: Arc<dyn crate::control::ScreenReader>,
         path: PathBuf,
     ) -> Self {
-        view.set_attention_queue(&crate::attention::AttentionQueue::load(path));
+        let queue = crate::attention::AttentionQueue::load(path.clone());
+        view.set_attention_queue(&queue);
+        // Read source files without DraftQueue::load, which can migrate and write old drafts.
+        #[derive(Default, serde::Deserialize)]
+        struct SavedDrafts {
+            #[serde(default)]
+            drafts: Vec<crate::envoy::drafts::Draft>,
+        }
+        #[derive(Default, serde::Deserialize)]
+        struct SavedRequests {
+            #[serde(default)]
+            requests: Vec<crate::envoy::requests::Request>,
+        }
+        let drafts: SavedDrafts =
+            crate::envoy::inbox::load(&path.with_file_name(crate::envoy::drafts::DRAFTS_FILE))
+                .unwrap_or_default();
+        let requests: SavedRequests =
+            crate::envoy::inbox::load(&path.with_file_name(crate::envoy::requests::REQUESTS_FILE))
+                .unwrap_or_default();
+        view.attention_queue.needs = crate::attention::needs::collect(
+            &crate::attention::needs::NeedsInputs {
+                dismissals: &queue.dismissals(),
+                drafts: &drafts.drafts,
+                hidden_drafts: &Default::default(),
+                requests: &requests.requests,
+                dismissed_requests: &Default::default(),
+                reports: queue.ordered_entries(),
+                asks: queue.asks(),
+                snapshot: &Default::default(),
+                gates: Vec::new(),
+            },
+            view.published_at_ms,
+        )
+        .items;
         Self::from_view(view, screens)
     }
 

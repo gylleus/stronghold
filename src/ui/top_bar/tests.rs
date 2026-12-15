@@ -41,6 +41,9 @@ fn target() -> NeedsTarget {
 fn needs() -> NeedsSummary {
     NeedsSummary {
         items: vec![NeedsItem {
+            revision: String::new(),
+            dismissed: false,
+            dwarf: None,
             key: "report:w-tax".into(),
             group: Group::Dwarf,
             kind: NeedsKind::Question,
@@ -77,12 +80,18 @@ fn frame(width: f32, bar: &TopBar) -> egui::FullOutput {
 #[test]
 fn each_control_reports_its_action() {
     let bar = fixture();
+    assert_eq!(
+        click_labels(
+            &["1 needs you", "Tax rounding: line or order?"],
+            draw(1200.0, &bar)
+        ),
+        Some(TopBarAction::Needs(target()))
+    );
     for (label, action) in [
         (icons::ARROW_LEFT.to_string(), TopBarAction::Back),
         (icons::ARROW_RIGHT.to_string(), TopBarAction::Forward),
         ("Files".into(), TopBarAction::Files),
         (SEARCH_PLACEHOLDER.into(), TopBarAction::Search),
-        ("1 needs you".into(), TopBarAction::Needs(target())),
         (icons::MEGAPHONE.to_string(), TopBarAction::Broadcast),
         (icons::LIGHTNING.to_string(), TopBarAction::Whip),
         (icons::BELL_SIMPLE.to_string(), TopBarAction::Notifications),
@@ -230,6 +239,9 @@ fn urgent_needs() -> NeedsSummary {
     let first = summary.items[0].clone();
     for (i, key) in ["report:w-ci", "draft:d1"].into_iter().enumerate() {
         summary.items.push(NeedsItem {
+            revision: String::new(),
+            dismissed: false,
+            dwarf: None,
             key: key.into(),
             urgent: i == 0,
             ..first.clone()
@@ -410,19 +422,15 @@ fn the_away_pill_opens_its_popover_and_reports_its_actions() {
         "1 run failed",
         "2 finished",
         "History may be incomplete: history.jsonl: permission denied",
-        "Open Chronicle",
         "Dismiss",
     ] {
         assert!(has(&open, shown), "the popover shows {shown}");
     }
-    for (label, action) in [
-        ("Dismiss", TopBarAction::DismissAway),
-        ("Open Chronicle", TopBarAction::OpenChronicle),
-        ("1 question", TopBarAction::OpenChronicle),
-    ] {
-        let clicked = click_labels(&[&pill, label], draw(1200.0, &bar));
-        assert_eq!(clicked, Some(action), "{label}");
-    }
+    assert!(!has(&open, "Open Chronicle"));
+    assert_eq!(
+        click_labels(&[&pill, "Dismiss"], draw(1200.0, &bar)),
+        Some(TopBarAction::DismissAway)
+    );
 }
 
 #[test]
@@ -469,9 +477,9 @@ fn the_away_popover_closes_on_escape_a_click_outside_or_the_pill() {
         frame(vec![egui::Event::PointerMoved(pill)]);
         frame(click(pill).to_vec());
         frame(vec![]);
-        assert!(has(&frame(vec![]), "Open Chronicle"), "the pill opens it");
+        assert!(has(&frame(vec![]), "Dismiss"), "the pill opens it");
         frame(closing);
-        assert!(!has(&frame(vec![]), "Open Chronicle"), "{how} closes it");
+        assert!(!has(&frame(vec![]), "Dismiss"), "{how} closes it");
     }
 }
 
@@ -494,7 +502,7 @@ fn the_away_pill_and_its_popover_take_no_height() {
     };
     let (without, _) = central_top(&fixture(), &[]);
     let (with, output) = central_top(&with_away(away()), &[AWAY]);
-    assert!(has(&output, "Open Chronicle"), "the popover is open");
+    assert!(has(&output, "Dismiss"), "the popover is open");
     assert_eq!(with, without);
     assert_eq!(with, height::TOP_BAR);
 }
@@ -526,7 +534,7 @@ fn the_away_pill_folds_into_the_overflow_menu_below_640() {
     let open = after_clicks(&[&dots, item], |ui| {
         narrow(ui);
     });
-    assert!(has(&open, "Open Chronicle"));
+    assert!(has(&open, "Dismiss"));
     assert_eq!(
         click_labels(&[&dots, item, "Dismiss"], draw(390.0, &bar)),
         Some(TopBarAction::DismissAway)

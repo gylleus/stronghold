@@ -1,6 +1,8 @@
 //! Outstanding agent reports followed by the user's saved priority slots.
 
+pub mod dismissals;
 mod failures;
+pub mod navigation;
 pub mod needs;
 pub mod restores;
 
@@ -90,6 +92,13 @@ pub struct AttentionQueue {
 }
 
 impl AttentionQueue {
+    pub fn dismissals(&self) -> dismissals::Dismissals {
+        self.path
+            .as_ref()
+            .and_then(|p| dismissals::Dismissals::load(&p.with_file_name(dismissals::FILE)).ok())
+            .unwrap_or_default()
+    }
+
     pub fn default_path() -> PathBuf {
         crate::claude::hook::data_dir().join(FILE)
     }

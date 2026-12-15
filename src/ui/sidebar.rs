@@ -623,6 +623,22 @@ fn needs_row(ui: &mut Ui, item: &NeedsItem, now: i64, response: &mut SidebarResp
     if clicked {
         response.needs = Some(item.target.clone());
     }
+    ui.push_id((&item.key, "needs-actions"), |ui| {
+        ui.horizontal_wrapped(|ui| {
+            if let Some((id, label)) = &item.dwarf
+                && ui.link(label).clicked()
+            {
+                response.needs = Some(NeedsTarget::Dwarf(id.clone()));
+            }
+            if kit::button(kit::Kind::Ghost, "Dismiss")
+                .small()
+                .show(ui)
+                .clicked()
+            {
+                response.needs = Some(NeedsTarget::Dismiss(item.key.clone()));
+            }
+        });
+    });
 }
 
 /// A needs item's avatar: its kind's glyph, Danger when urgent.

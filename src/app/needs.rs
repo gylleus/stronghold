@@ -6,18 +6,62 @@ use crate::model::ClanSnapshot;
 use crate::ui::needs_panel::NeedsPanel;
 use eframe::egui;
 
-#[derive(Default)]
 pub(super) struct AppNeeds {
     pub summary: NeedsSummary,
+    pub all: NeedsSummary,
+    pub dismissals: crate::attention::dismissals::Dismissals,
+    error: Option<String>,
+    undo: Vec<needs::NeedsItem>,
     pub panel: NeedsPanel,
 }
 
+impl Default for AppNeeds {
+    fn default() -> Self {
+        let (dismissals, error) =
+            match crate::attention::dismissals::Dismissals::load(&dismissal_path()) {
+                Ok(value) => (value, None),
+                Err(e) => (
+                    Default::default(),
+                    Some(format!("Cannot read dismissed items: {e}")),
+                ),
+            };
+        Self {
+            summary: Default::default(),
+            all: Default::default(),
+            panel: Default::default(),
+            dismissals,
+            error,
+            undo: Vec::new(),
+        }
+    }
+}
+
+fn dismissal_path() -> std::path::PathBuf {
+    crate::claude::hook::data_dir().join(crate::attention::dismissals::FILE)
+}
+
 impl StrongholdApp {
+    pub(super) fn open_attention_dwarf(&mut self, target: &str) {
+        use crate::attention::navigation::{Destination, destination};
+        match destination(self.snapshot.as_ref(), self.graveyard.poll(), target) {
+            Destination::Live(id) => {
+                self.select_and_focus(id);
+                self.bring_forward = Some(crate::ui::dock::Pane::Conversation);
+            }
+            Destination::Grave(id) => self.graveyard_panel.request(Some(id)),
+            Destination::Missing => self.result_notice(
+                "Dwarf unavailable",
+                Err("This dwarf is no longer live and has no Graveyard entry.".into()),
+            ),
+        }
+    }
+
     pub(super) fn refresh_needs(&mut self, now_ms: i64) {
         let default = ClanSnapshot::default();
         let dismissed = self.envoy_core.dismissed_requests();
-        self.needs.summary = needs::collect(
+        let all = needs::collect(
             &NeedsInputs {
+                dismissals: &self.needs.dismissals,
                 drafts: self.envoy_core.drafts(),
                 hidden_drafts: self.envoy_core.hidden_drafts(),
                 requests: self.envoy_core.requests(),
@@ -33,10 +77,52 @@ impl StrongholdApp {
             },
             now_ms,
         );
+        if self.needs.all != all {
+            self.control.invalidate();
+        }
+        self.needs.summary = all.clone().visible();
+        self.needs.all = all;
+        self.envoy_panel
+            .set_needs_dismissals(self.needs.dismissals.clone());
+    }
+
+    pub(super) fn dismiss_need(&mut self, key: &str) {
+        if self.needs.error.is_some() {
+            return;
+        }
+        let item = self
+            .needs
+            .all
+            .items
+            .iter()
+            .find(|i| i.key == key)
+            .cloned()
+            .or_else(|| {
+                key.strip_prefix("draft:")
+                    .and_then(|id| self.envoy_core.drafts().iter().find(|d| d.id == id))
+                    .map(needs::draft_item)
+            })
+            .or_else(|| {
+                key.strip_prefix("request:")
+                    .and_then(|id| self.envoy_core.requests().iter().find(|r| r.id == id))
+                    .map(needs::request_item)
+            });
+        let Some(item) = item else {
+            return;
+        };
+        match self.needs.dismissals.dismiss(&dismissal_path(), &item) {
+            Ok(()) => {
+                self.needs.undo.push(item);
+                self.refresh_needs(super::now_ms());
+            }
+            Err(e) => self.result_notice("Dismiss", Err(e.to_string())),
+        }
     }
 
     pub(super) fn open_needs(&mut self, target: NeedsTarget) {
         match target {
+            NeedsTarget::Dismiss(key) => self.dismiss_need(&key),
+            NeedsTarget::Dwarf(id) => self.open_attention_dwarf(&id),
             NeedsTarget::EnvoyDraft(ref id) => {
                 let pending = self
                     .needs
@@ -55,15 +141,33 @@ impl StrongholdApp {
                 }
             }
             NeedsTarget::Node(id) => {
-                self.select_and_focus(id);
-                self.bring_forward = Some(crate::ui::dock::Pane::Conversation);
+                self.open_attention_dwarf(id.as_str());
             }
-            NeedsTarget::Gate(owner) => self.select_and_focus(owner),
+            NeedsTarget::Gate(owner) => self.open_attention_dwarf(owner.as_str()),
             NeedsTarget::EnvoyPane => self.envoy_core.open_request = true,
         }
     }
 
     pub(super) fn needs_panel(&mut self, ctx: &egui::Context) {
+        if let Some(error) = &self.needs.error {
+            egui::Window::new("Needs you storage").show(ctx, |ui| {
+                ui.label(error);
+            });
+        }
+        if let Some(item) = self.needs.undo.last().cloned() {
+            let (undo, close) = crate::ui::needs_panel::undo_notice(ctx);
+            if undo {
+                match self.needs.dismissals.undo(&dismissal_path(), &item) {
+                    Ok(()) => {
+                        self.needs.undo.pop();
+                        self.refresh_needs(super::now_ms());
+                    }
+                    Err(e) => self.result_notice("Undo dismiss", Err(e.to_string())),
+                }
+            } else if close {
+                self.needs.undo.clear();
+            }
+        }
         if !self.needs.panel.is_open() {
             return;
         }

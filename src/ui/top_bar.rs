@@ -84,7 +84,6 @@ pub enum TopBarAction {
     Notifications,
     Settings,
     King,
-    OpenChronicle,
     DismissAway,
 }
 

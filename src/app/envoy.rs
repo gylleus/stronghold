@@ -1527,7 +1527,9 @@ impl AppEnvoy {
                 "auto-reply".into(),
                 Err("Settings action requires the application".into()),
             ),
-            crate::ui::envoy::DraftAction::OpenProposer(_)
+            crate::ui::envoy::DraftAction::OpenDwarf(_)
+            | crate::ui::envoy::DraftAction::DismissNeeds(_)
+            | crate::ui::envoy::DraftAction::OpenProposer(_)
             | crate::ui::envoy::DraftAction::ShowFiltered(_)
             | crate::ui::envoy::DraftAction::AllowSender(_) => (
                 "filtered".into(),
@@ -1835,13 +1837,21 @@ impl StrongholdApp {
     }
 
     pub(super) fn apply_envoy_panel_action(&mut self, action: crate::ui::envoy::DraftAction) {
+        if let crate::ui::envoy::DraftAction::OpenDwarf(id) = &action {
+            self.open_attention_dwarf(id);
+            return;
+        }
+        if let crate::ui::envoy::DraftAction::DismissNeeds(key) = &action {
+            self.dismiss_need(key);
+            return;
+        }
         if action == crate::ui::envoy::DraftAction::TurnOffAutoReply {
             let settings = self.whip_window.turn_off_auto_reply();
             self.apply_envoy_settings(&settings);
             return;
         }
         if let crate::ui::envoy::DraftAction::OpenProposer(node) = &action {
-            self.select_and_focus(node.clone());
+            self.open_attention_dwarf(node.as_str());
             return;
         }
         if let crate::ui::envoy::DraftAction::StartDwarf(kickoff) = action {

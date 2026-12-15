@@ -21,6 +21,7 @@ pub enum Pane {
     /// The selected node's attributes and actions, or the King's summary.
     Details,
     Reviews,
+    /// Legacy saved tab, removed on load.
     Chronicle,
     Files,
     Board,
@@ -127,7 +128,7 @@ pub fn default_dock() -> DockState<Pane> {
     tree.split_right(
         farm,
         1.0 - DETAILS_SHARE_OF_MIDDLE,
-        vec![Pane::Details, Pane::Reviews, Pane::Chronicle],
+        vec![Pane::Details, Pane::Reviews],
     );
     dock
 }
@@ -170,12 +171,27 @@ impl PaneLayout {
         Self::decode_with_windows(saved, Vec::new())
     }
 
-    pub fn decode_with_windows(saved: &str, windows: Vec<PaneWindow>) -> Option<Self> {
+    pub fn decode_with_windows(saved: &str, mut windows: Vec<PaneWindow>) -> Option<Self> {
         let mut dock: DockState<Pane> = ron::from_str(saved)
             .inspect_err(|err| log::warn!("dock: ignoring the saved layout: {err}"))
             .ok()?;
-        if let Some(path) = dock.find_tab(&Pane::Ledger) {
-            dock.remove_tab(path);
+        for retired in [Pane::Ledger, Pane::Chronicle] {
+            while let Some(path) = dock.find_tab(&retired) {
+                dock.remove_tab(path);
+            }
+        }
+        windows.retain(|w| !matches!(w.pane, Pane::Chronicle | Pane::Ledger));
+        for window in &mut windows {
+            if let Some(saved) = &window.return_layout
+                && let Ok(mut previous) = ron::from_str::<DockState<Pane>>(saved)
+            {
+                for retired in [Pane::Chronicle, Pane::Ledger] {
+                    while let Some(path) = previous.find_tab(&retired) {
+                        previous.remove_tab(path);
+                    }
+                }
+                window.return_layout = ron::to_string(&previous).ok();
+            }
         }
         if !valid(&dock, &windows) {
             return None;
@@ -282,11 +298,6 @@ impl PaneLayout {
                     .split_right(NodeIndex::root(), 0.65, vec![pane]);
             }
         }
-    }
-
-    pub fn open_chronicle(&mut self) {
-        self.ensure_beside(Pane::Details, Pane::Chronicle);
-        self.activate(Pane::Chronicle);
     }
 
     pub fn open_reviews(&mut self) {
@@ -668,6 +679,21 @@ mod tests {
         place(dock.main_surface(), NodeIndex::root(), rect, &mut out);
         out.sort_by(|a, b| a.1.total_cmp(&b.1));
         out
+    }
+
+    #[test]
+    fn legacy_chronicle_docked_and_popped_layouts_load_without_the_tab() {
+        let mut layout = PaneLayout::default();
+        layout.ensure_beside(Pane::Details, Pane::Chronicle);
+        let restored = PaneLayout::decode(&layout.encode().unwrap()).unwrap();
+        assert!(!restored.contains(Pane::Chronicle));
+        assert!(restored.contains(Pane::Details));
+        assert!(layout.pop_out(Pane::Chronicle));
+        let restored =
+            PaneLayout::decode_with_windows(&layout.encode().unwrap(), layout.windows.clone())
+                .unwrap();
+        assert!(!restored.contains(Pane::Chronicle));
+        assert!(restored.contains(Pane::Conversation));
     }
 
     #[test]

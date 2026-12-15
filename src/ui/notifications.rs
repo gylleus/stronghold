@@ -80,6 +80,7 @@ fn toast_lifetime_s(severity: Severity) -> Option<f64> {
 /// What the user did with a toast or inbox entry.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NoticeAction {
+    SelectAgent(u64),
     /// Select the entry's node; with `open_url` also open its link.
     Activate {
         id: u64,
@@ -217,8 +218,10 @@ fn toast_ui(ui: &mut Ui, toast: &Toast) -> Option<NoticeAction> {
                 });
             }
         });
-        if let Some(agent) = &toast.agent {
-            ui.label(RichText::new(agent).small().weak());
+        if let Some(agent) = &toast.agent
+            && ui.link(agent).clicked()
+        {
+            action = Some(NoticeAction::SelectAgent(toast.id));
         }
         if !toast.message.is_empty() {
             crate::ui::file_links::text(ui, &toast.message, false);
@@ -518,8 +521,8 @@ fn entry_row(ui: &mut Ui, entry: &Entry, expanded: bool, now_ms: i64, dark: bool
         let header = ui.scope_builder(egui::UiBuilder::new().sense(egui::Sense::click()), |ui| {
             entry_header(ui, entry, expanded, now_ms, color)
         });
-        if header.inner {
-            action = Some(NoticeAction::Remove(entry.id));
+        if header.inner.is_some() {
+            action = header.inner;
         }
         let header = header.response;
         if expanded {
@@ -580,7 +583,14 @@ fn entry_row(ui: &mut Ui, entry: &Entry, expanded: bool, now_ms: i64, dark: bool
 }
 
 /// Returns whether its X (remove) was clicked.
-fn entry_header(ui: &mut Ui, entry: &Entry, expanded: bool, now_ms: i64, color: Color32) -> bool {
+fn entry_header(
+    ui: &mut Ui,
+    entry: &Entry,
+    expanded: bool,
+    now_ms: i64,
+    color: Color32,
+) -> Option<NoticeAction> {
+    let mut action = None;
     let visuals = ui.visuals().clone();
     let mut removed = false;
     ui.horizontal(|ui| {
@@ -649,22 +659,26 @@ fn entry_header(ui: &mut Ui, entry: &Entry, expanded: bool, now_ms: i64, color: 
         });
     });
     let mut meta = Vec::new();
-    meta.push(
-        entry
-            .agent_label
-            .clone()
-            .or_else(|| entry.sender.clone())
-            .unwrap_or_else(|| "Stronghold".to_owned()),
-    );
     meta.extend(source_label(entry));
     if entry.url.is_some() {
         meta.push("link".into());
     }
-    ui.add(
-        egui::Label::new(RichText::new(meta.join(" · ")).small().weak())
-            .truncate()
-            .selectable(false),
-    );
+    ui.horizontal_wrapped(|ui| {
+        if let Some(name) = entry.agent_label.as_deref().or(entry.sender.as_deref())
+            && ui.link(name).clicked()
+        {
+            action = Some(NoticeAction::SelectAgent(entry.id));
+        } else {
+            ui.weak("Stronghold");
+        }
+        if !meta.is_empty() {
+            ui.add(
+                egui::Label::new(RichText::new(meta.join(" · ")).small().weak())
+                    .truncate()
+                    .selectable(false),
+            );
+        }
+    });
     if !expanded && !entry.message.is_empty() {
         let first_line = entry.message.lines().next().unwrap_or_default();
         ui.add(
@@ -673,7 +687,11 @@ fn entry_header(ui: &mut Ui, entry: &Entry, expanded: bool, now_ms: i64, color: 
                 .selectable(false),
         );
     }
-    removed
+    if removed {
+        Some(NoticeAction::Remove(entry.id))
+    } else {
+        action
+    }
 }
 
 fn entry_details(ui: &mut Ui, entry: &Entry, now_ms: i64) -> Option<NoticeAction> {
@@ -709,10 +727,7 @@ fn entry_details(ui: &mut Ui, entry: &Entry, now_ms: i64) -> Option<NoticeAction
             .on_hover_text("Select the agent's node")
             .clicked()
         {
-            action = Some(NoticeAction::Activate {
-                id: entry.id,
-                open_url: false,
-            });
+            action = Some(NoticeAction::SelectAgent(entry.id));
         }
     }
     action
@@ -766,6 +781,20 @@ mod tests {
             }
         });
         last
+    }
+
+    #[test]
+    fn dwarf_names_navigate_without_activating_the_notification() {
+        assert_eq!(
+            toast_click("fix-login", entry(7, Severity::Warn)),
+            Some(NoticeAction::SelectAgent(7))
+        );
+        let e = entry(7, Severity::Warn);
+        let mut action = None;
+        click_label("fix-login", |ui| {
+            action = entry_row(ui, &e, false, 100, true).action.or(action);
+        });
+        assert_eq!(action, Some(NoticeAction::SelectAgent(7)));
     }
 
     #[test]
@@ -833,13 +862,13 @@ mod tests {
     fn expanding_an_unread_entry_marks_it_read() {
         let mut panel = NotificationsPanel::default();
         assert_eq!(
-            panel_click("fix-login · link", &mut panel, entry(3, Severity::Warn)),
+            panel_click("link", &mut panel, entry(3, Severity::Warn)),
             Some(PanelAction::Notice(NoticeAction::MarkRead(3)))
         );
         assert!(panel.expanded.contains(&3));
         let mut read = entry(3, Severity::Warn);
         read.read = true;
-        assert_eq!(panel_click("fix-login · link", &mut panel, read), None);
+        assert_eq!(panel_click("link", &mut panel, read), None);
         assert!(!panel.expanded.contains(&3), "a second click collapses it");
     }
 
@@ -853,10 +882,7 @@ mod tests {
         );
         assert_eq!(
             panel_click("Show agent", &mut panel, entry(5, Severity::Info)),
-            Some(PanelAction::Notice(NoticeAction::Activate {
-                id: 5,
-                open_url: false
-            }))
+            Some(PanelAction::Notice(NoticeAction::SelectAgent(5)))
         );
         assert_eq!(
             panel_click("details", &mut panel, entry(5, Severity::Info)),
@@ -885,7 +911,7 @@ mod tests {
         e.agent_label = None;
         e.sender = None;
         assert_eq!(
-            panel_click("Stronghold · needs input · link", &mut panel, e),
+            panel_click("needs input · link", &mut panel, e),
             Some(PanelAction::Notice(NoticeAction::MarkRead(1)))
         );
     }

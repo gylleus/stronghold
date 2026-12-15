@@ -4,6 +4,9 @@ use crate::ui::test_util::{text_center, texts};
 
 fn item(key: &str, group: Group, kind: NeedsKind, urgent: bool) -> NeedsItem {
     NeedsItem {
+        revision: String::new(),
+        dismissed: false,
+        dwarf: None,
         key: key.into(),
         group,
         kind,
@@ -204,7 +207,7 @@ fn clicking_opens_the_pane_one_item_or_the_popover() {
     let one = item("only", Group::Dwarf, NeedsKind::Gate, false);
     assert_eq!(
         Harness::new(summary(vec![one.clone()])).click("1 needs you"),
-        Some(one.target)
+        None
     );
 
     let mut h = Harness::new(three());
@@ -250,4 +253,21 @@ fn the_pulse_starts_only_when_the_count_rises() {
     assert_eq!(pulse_start(Some(3), 3, 1.0), None);
     assert_eq!(pulse_start(Some(3), 2, 1.0), None);
     assert_eq!(pulse_start(Some(2), 3, 1.5), Some(1.5));
+}
+
+#[test]
+fn single_item_can_be_dismissed_or_its_dwarf_opened() {
+    let mut i = item("only", Group::Dwarf, NeedsKind::Gate, false);
+    i.dwarf = Some(("term:worker".into(), "Vigdis".into()));
+    let mut h = Harness::new(summary(vec![i]));
+    h.click("1 needs you");
+    assert_eq!(
+        h.click("Vigdis"),
+        Some(NeedsTarget::Dwarf("term:worker".into()))
+    );
+    h.click("1 needs you");
+    assert_eq!(
+        h.click("Dismiss"),
+        Some(NeedsTarget::Dismiss("only".into()))
+    );
 }

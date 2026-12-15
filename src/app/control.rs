@@ -84,6 +84,9 @@ struct Fingerprint {
 }
 
 impl AppControl {
+    pub(super) fn invalidate(&mut self) {
+        self.published = None;
+    }
     /// Starts the server on `<data dir>/control.sock`; logs and carries on without it on error.
     pub(super) fn start(ctx: &egui::Context) -> Self {
         let status = SharedStatus::new();
@@ -199,6 +202,7 @@ impl StrongholdApp {
         }
         view.quotas.spawn_guidance = Some(self.whip_window.spawn().quota_guidance(&self.quotas));
         view.set_attention_queue(&self.attention);
+        view.attention_queue.needs = self.needs.all.items.clone();
         view.king_auto = self.chat.auto_mode();
         view.health = self.health.report.clone();
         self.control.status.publish(view);
