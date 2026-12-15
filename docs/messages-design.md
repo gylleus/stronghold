@@ -95,11 +95,12 @@ read_messages {message: "M-12"}`, and that tool returns the full text and the pa
 
 ## No second inbox
 
-- **Needs you** lists the messages that wait on Karl. Answering, in either place, clears the item.
+- **Needs you** lists the messages that wait on Karl. Answering, in either place, clears the item. Dismissing
+  one there only hides it there: the thread still waits in Messages, as Dismiss works since B-2.
 - **Notifications** open the dwarf on Messages, at that message. A dwarf's plain reply notifies quietly
   and doesn't enter Needs you, unless it asks something.
-- **No list of all threads** and no unread counter. Messages belong to a dwarf or a card.
-- B-2 (Vigdis Clearpath) is changing Needs you and notifications now. This builds on the result.
+- **No list of all threads** and no unread counter, only a dot on the tab when something new has come.
+  Messages belong to a dwarf or a card.
 
 ## First version
 
