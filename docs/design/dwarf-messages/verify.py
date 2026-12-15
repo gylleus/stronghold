@@ -31,6 +31,22 @@ def overflow(page):
     assert page.evaluate('document.documentElement.scrollHeight <= innerHeight'), 'Vertical viewport overflow'
     assert page.locator('.pane').evaluate('(p)=>p.scrollWidth<=p.clientWidth'), 'Pane overflow'
 
+def reply_alignment(box):
+    edges=box.evaluate("""box=>{
+        const field=box.querySelector('textarea'),style=getComputedStyle(field);
+        const message=box.parentElement.querySelector(':scope>.message:not(.own)');
+        const clip=box.querySelector('[data-action=attach]'),send=box.querySelector('[data-action=send]');
+        return {text:field.getBoundingClientRect().left+parseFloat(style.borderLeftWidth)+parseFloat(style.paddingLeft),
+            message:message.getBoundingClientRect().left,box:box.getBoundingClientRect().left,
+            fieldRight:field.getBoundingClientRect().right,clipLeft:clip.getBoundingClientRect().left,
+            clipRight:clip.getBoundingClientRect().right,sendLeft:send.getBoundingClientRect().left,
+            order:[...box.querySelector('.compose-row').children].map(el=>el.tagName==='TEXTAREA'?'text':el.dataset.action)};
+    }""")
+    assert abs(edges['text']-edges['message'])<0.01, edges
+    assert edges['box']<edges['message'], edges
+    assert edges['fieldRight']<edges['clipLeft']<edges['clipRight']<edges['sendLeft'], edges
+    assert edges['order']==['text','attach','send'], edges
+
 def wait_model(page, expression, timeout=7000):
     end=time.monotonic()+timeout/1000
     while not page.evaluate(expression):
@@ -55,6 +71,30 @@ with sync_playwright() as pw:
     page.on('console', lambda message: errors.append(message.text) if message.type in ['error','warning'] else None)
     page.on('request', lambda request: network.append(request.url) if request.url.startswith(('http:', 'https:')) else None)
     if not args.shots_only:
+        for theme in ['dark','light']:
+            for width,height in [(1440,900),(390,844)]:
+                page.set_viewport_size({'width':width,'height':height})
+                go(page,design='c',dwarf='dvalin',theme=theme)
+                act(page,'expand','refund');act(page,'expand','preview')
+                for id in ['round','login','refund','preview']:
+                    box=page.locator(f'[data-compose={id}]')
+                    field=box.locator('textarea')
+                    box.scroll_into_view_if_needed();field.evaluate('el=>el.blur()');page.mouse.move(0,0)
+                    before=box.bounding_box()
+                    reply_alignment(box)
+                    box.hover();reply_alignment(box)
+                    assert box.bounding_box()==before
+                    field.click();reply_alignment(box)
+                    assert box.bounding_box()==before
+                    field.fill('Aligned reply');reply_alignment(box)
+                    assert box.bounding_box()==before
+                    field.fill('');field.evaluate('el=>el.blur()')
+                # The bottom composer retains its left paperclip and normal inset.
+                bottom=page.locator('.bottom-write .compose-row')
+                assert bottom.evaluate("e=>[...e.children].map(c=>c.tagName==='TEXTAREA'?'text':c.dataset.action)")==['attach','text','send']
+                overflow(page)
+                checks.append(f'C {theme} {width}px: card and expanded-thread reply text aligned at rest/hover/focus/typing, right-side tools, unchanged bottom field')
+                print(checks[-1],flush=True)
         # C: quiet fields, real card-level picture paste/drop, and visit-scoped rows.
         for width,height in [(1440,900),(390,844)]:
             page.set_viewport_size({'width':width,'height':height})
@@ -130,10 +170,12 @@ with sync_playwright() as pw:
         touch_box=touch.locator('[data-compose=round]')
         assert touch_box.locator('[data-action=attach]').evaluate('e=>getComputedStyle(e).opacity')=='0'
         size_before=touch_box.bounding_box()
+        reply_alignment(touch_box)
         touch_field.tap()
         expect(touch_field).to_be_focused()
         assert touch_box.locator('[data-action=attach]').evaluate('e=>getComputedStyle(e).opacity')=='1'
         assert touch_box.bounding_box()==size_before
+        reply_alignment(touch_box)
         touch_context.close()
         checks.append('C touch: tapping quiet reply reveals the field without changing its size')
         # Unread dots reflect arrivals while away, never outstanding action counts.

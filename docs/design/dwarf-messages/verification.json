@@ -1,5 +1,9 @@
 {
   "checks": [
+    "C dark 1440px: card and expanded-thread reply text aligned at rest/hover/focus/typing, right-side tools, unchanged bottom field",
+    "C dark 390px: card and expanded-thread reply text aligned at rest/hover/focus/typing, right-side tools, unchanged bottom field",
+    "C light 1440px: card and expanded-thread reply text aligned at rest/hover/focus/typing, right-side tools, unchanged bottom field",
+    "C light 390px: card and expanded-thread reply text aligned at rest/hover/focus/typing, right-side tools, unchanged bottom field",
     "C 1440px: compact rows, click/Enter expand, answer stays open until leaving, quiet field geometry, card picture paste/drop, just now",
     "C 390px: compact rows, click/Enter expand, answer stays open until leaving, quiet field geometry, card picture paste/drop, just now",
     "C touch: tapping quiet reply reveals the field without changing its size",
