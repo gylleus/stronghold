@@ -1,7 +1,7 @@
 # The opened Board card: two directions
 
 Cards B-4 (comments and attachments) and B-5 (a cleaner card with an assignee), 2026-12-15.
-These are mockups to choose from. Nothing is built. Written by Ulf Lanewright, Karl's AI agent.
+Karl chose B on 2026-12-16. Nothing is built yet. Written by Ulf Lanewright, Karl's AI agent.
 The design behind them is in [board-design.md](../../board-design.md#the-opened-card-assignee-comments-and-attachments).
 
 Every image here is drawn by egui itself, headless, with the app's own tokens and kit
@@ -13,7 +13,7 @@ once.
 
 ![Today](today-dark.png)
 
-## A: one reading column (recommended)
+## A: one reading column
 
 The id, lane, title and assignee, the brief's first lines, then the thread. Labels, tags, who
 made the card, files and history fold into one Details line. The pencil opens the form.
@@ -22,7 +22,7 @@ made the card, files and history fold into one Details line. The pencil opens th
 |---|---|---|
 | ![A, B-4](card-a-b4-dark.png) | ![A, B-4, details open](card-a-b4-details-dark.png) | ![A, B-1](card-a-b1-dark.png) |
 
-## B: a conversation with a side panel
+## B: a conversation with a side panel (chosen)
 
 The title across the top. The brief and the thread as a chat on the left, and the assignee,
 the lane and folded "More details" on the right.
@@ -31,15 +31,13 @@ the lane and folded "More details" on the right.
 |---|---|---|
 | ![B, B-4](card-b-b4-dark.png) | ![B, B-4, details open](card-b-b4-details-dark.png) | ![B, B-1](card-b-b1-dark.png) |
 
-## Why A
+## Why B
 
-- It reads top to bottom, with nothing beside it.
-- It keeps today's dialog width, and fits a popped-out window.
-- It has the least chrome, so the brief and the thread get the space.
-- Details are one click away, and their summary line says what's inside.
-
-B keeps the assignee and the lane in view, but adds a second column of chrome for two facts that A
-already shows at the top.
+Karl's choice: B shows the chat and the brief as soon as the card opens. The name, labels and
+other facts are secondary, so they sit on the right, and you never scroll past them to reach the
+conversation. Ulf had recommended A for its narrower dialog. B handles narrow windows by turning
+the side panel into one row under the title. See
+[board-design.md](../../board-design.md#the-opened-card).
 
 ## The assignee
 

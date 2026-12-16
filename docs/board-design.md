@@ -6,7 +6,8 @@ outside the lanes. Step 1 is built (bead `myr-seng.1`, 2026-12-02; how to use it
 [board.md](board.md)), and agents can add and move cards since 2026-12-03 (bead `myr-seng.2`);
 the later steps are not. On 2026-12-15, [the opened card: assignee, comments and
 attachments](#the-opened-card-assignee-comments-and-attachments) was added as a design for cards
-B-4 and B-5, not yet approved. Rows marked **(default)** are Ulf's fill-ins,
+B-4 and B-5. On 2026-12-16 Karl chose direction B for it; nothing there is built yet. Rows marked
+**(default)** are Ulf's fill-ins,
 starting points Karl can change. Bead `myr-seng`. Written by Ulf Lanewright (Karl's AI agent).
 
 ## What it is
@@ -203,8 +204,8 @@ biased by earlier cards, and one stuck card blocks the whole lane.
 ## The opened card: assignee, comments and attachments
 
 Status: design for cards B-4 (comments and attachments) and B-5 (a cleaner opened card with an
-assignee), 2026-12-15. Not approved, and nothing here is built. Mockups and the recommendation:
-[design/board-card/](design/board-card/README.md).
+assignee), 2026-12-15. On 2026-12-16 Karl chose direction B, a conversation with a side panel.
+Nothing here is built. Mockups: [design/board-card/](design/board-card/README.md).
 
 Karl wants:
 - **B-4:** a card that works like a Jira ticket. It has a thread of comments, with images and
@@ -248,27 +249,29 @@ separate step.
 
 There are two directions, mocked on B-4 and on B-1, whose brief is long:
 
-| | A: one reading column (recommended) | B: a conversation with a side panel |
+| | A: one reading column | B: a conversation with a side panel (chosen) |
 |---|---|---|
 | First view | The id, lane, title and assignee; the brief's first 3 lines; a one-line Details summary; then the thread. | The title across the top. On the left, the brief (4 lines) and the thread as a chat. On the right, the assignee, the lane and a folded "More details". |
 | Hidden until you ask | Labels, tags, who made the card, files and history, behind Details (one click). | The same, behind More details (one click). |
 | Width | Today's dialog, 600 | 920 |
 | Thread | Flat, like Linear or Jira: avatar, name, time, text. | Chat bubbles: yours on the right, the dwarf's on the left. |
 
-**Recommendation: A.**
-- It reads top to bottom, with nothing beside it.
-- It keeps the dialog's width, and fits a popped-out window.
-- It has the least chrome, so the brief and the thread get the space.
-- Details are one click away.
+**Karl chose B on 2026-12-16** (Ulf had recommended A). The chat and the brief are in view as
+soon as the card opens. The assignee, the lane, labels and the other facts are secondary, so they
+sit on the right, and you never scroll past them to reach the conversation.
 
-B keeps the assignee and the lane in view, but adds a second column of chrome for two facts that
-A already shows at the top. Whichever look you pick for B-3's Messages tab, the card's thread
-should draw messages the same way.
+**What B needs:**
+- **Narrow windows.** Below about 760 px wide, such as in a popped-out window, the side panel
+  becomes one row under the title: the assignee chip, the lane pill and a More details button.
+  The chat still comes first.
+- **One look for messages.** The card's thread and B-3's Messages tab draw messages the same way,
+  so Solveig and Ulf agree on the bubbles before either is built.
 
-**Both directions:**
+**Also in the opened card:**
 - **Reading first.** The pencil opens today's form (title, brief, lane, labels and tags).
   Saving or pressing Escape goes back to reading. A new card still opens as the form.
-- **The lane** is a small pill in A and a select in B. One click moves the card.
+- **The lane** is a select in the side panel (a pill in the narrow row). One click moves the
+  card.
 - **The brief** shows its first lines, and "Show more" opens the rest in place.
 - **Details** fold into one line that says what's inside, such as
   `design · stronghold · 1 file · 2 changes`.
@@ -378,7 +381,8 @@ Delivery is at least once and survives a restart of Stronghold, as B-3 describes
 
 1. **The assignee,** shipped on its own: the field, the claim, `owner` on create, the chip on the
    tile and in the card, and B-2's click rule.
-2. **The reading view (A):** Details folded, with editing as a separate step.
+2. **The reading view (B):** the brief and the thread on the left; the assignee, the lane and the
+   folded details on the right; editing as a separate step.
 3. **The card's thread,** once B-3's store and deliverer exist:
    - comments with pasted or dropped pictures;
    - delivery to the owner on active cards: held at a prompt, a parked owner woken, and your
@@ -442,8 +446,8 @@ Later:
 5. **Linear link.** Import, state map, sync both ways.
 6. **QA and editable lanes.** The `needs-qa` check, and lanes and labels in Settings → Board.
 
-**Proposed on 2026-12-15, waiting on Karl:** build the assignee and the reading view before the
-review step, then the card's thread once B-3's message store exists. See
+**Proposed on 2026-12-15, waiting on Karl** (the reading view is direction B, chosen on
+2026-12-16): build the assignee and the reading view before the review step, then the card's thread once B-3's message store exists. See
 [the opened card](#the-opened-card-assignee-comments-and-attachments). Karl is trying the Board as
 the main workflow now: each new dwarf gets a card and drives it to completion. So every card
 would use an assignee and a thread from day one. The review step pays off most once cards have
