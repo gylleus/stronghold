@@ -38,7 +38,7 @@ Karl's answers, recorded by Mr. Gravekeeper:
 | Question | Decision |
 |---|---|
 | Where ghosts live | `~/Documents/agents/graveyard`, next to the Ledger, archive and notes |
-| Retention | Souls are kept 180 days within a 10 GB cap. Manifests and epitaphs are kept forever. Pinned ghosts are never pruned. |
+| Retention | Updated 2026-12-17. After 14 days eligible dwarves enter the [Catacombs](design/graveyard-archive/README.md) and lose their transcripts. Manifests, epitaphs, eulogies and stats stay. A pin keeps the dwarf in the graveyard. |
 | How a dwarf comes back | Always as a **new session**: Claude `--resume <id> --fork-session`, Codex `codex fork <id>`. The ghost stays a clean snapshot. |
 | How a risen dwarf looks | Visibly undead, a **zombie dwarf**, with flies, stink lines, dust and grave smoke coming off it ([section 4.6](#46-risen-dwarves-look-undead)) |
 | Where the graveyard is in the hold | **At the top**, on the surface, with gravestones. Clicking it lists the dead dwarves with their eulogies ([section 4.7](#47-the-graveyard-on-the-surface)). |
@@ -318,9 +318,17 @@ cause or archive. It never duplicates. A summoned dwarf that dies again becomes 
 - **Volume:** about 130 finishes and 430 worktree removals a month. With a median soul of 0.6 MB
   and gzip at 4.2×, that is roughly **50–150 MB a month**, with rare outliers of about 45 MB each
   compressed. That's 1–2 GB a year.
-- **Retention (decided):** manifests and epitaphs are kept forever (KBs). Souls are kept 180
-  days, after which the oldest are pruned down to a 10 GB cap. Pinned ghosts are never pruned.
-  Pruning removes `soul/` and leaves a tombstone, so séance still works.
+- **Retention (2026-12-17)**. At 14 days from death, Stronghold saves token counts, estimated
+  cost and tool calls and marks the ghost archived in the manifest and index before deleting
+  only its graveyard `soul/`. The id, folder, epitaph, eulogy and stats stay. A séance still
+  works. A pin, parking, a live or risen dwarf, an open PR of its own, unsaved work, uncertain
+  checks or a summon or consultation in progress keep it out of the run. There is no size cap.
+  A later burial cannot recapture an archived session. A remaining soul under an archive
+  mark is retried using the saved stats.
+- **Activation**. Run `stronghold graveyard archive --dry-run` and review its list. Deletion
+  is final. Only after Karl approves that exact list, use
+  `stronghold graveyard archive --plan-digest <plan_digest>`. A changed list requires new
+  approval. Only a successful nonempty run enables the daily pass for that graveyard.
 - **Secrets:** transcripts hold raw tool output, which can include environment dumps, tokens and
   customer data. So:
   - Everything stays local: mode 0700/0600, `.metadata_never_index`, never inside the Ledger,
@@ -392,7 +400,7 @@ transcript.
 
 | Tool | Acts? | Arguments | Returns |
 |---|---|---|---|
-| `graveyard` | read | `{query?, repo?, since?, cause?, limit?=20}` | Ghost lines: name, label, repo, died, cause, branch, PR, one-line summary, `ghost_id`, soul kept or pruned |
+| `graveyard` | read | `{scope?, query?, repo?, since?, cause?, limit?=20}` | Ghost lines: name, label, repo, died, cause, branch, PR, one-line summary, `ghost_id`, soul kept or pruned |
 | `get_ghost` | read | `{ghost_id}` | The manifest (without raw paths to secrets) and `epitaph.md` |
 | `consult_ghost` | read (costs tokens) | `{ghost_id, question, model?}` | The ghost's answer. Nothing is spawned or persisted. |
 | `summon_ghost` | **acts** (like `close_agents`) | `{ghost_id, mode: "resurrect"\|"seance", worktree: "original"\|"new"\|<path>, prompt?, model?, dry_run?=true}` | The plan: restore steps, worktree steps, exact launch command, warnings (dirty path, branch missing, soul pruned, live copy newer than the ghost). With `dry_run=false`: the new node id. |

@@ -16,7 +16,9 @@ fn main() -> eframe::Result {
     if let Some(code) = stronghold::mcp_auth::run_cli(&args) {
         std::process::exit(code);
     }
-    stronghold::legacy::carry_over_data_dir();
+    if !args.starts_with(&["graveyard".into(), "archive".into()]) {
+        stronghold::legacy::carry_over_data_dir();
+    }
     let cli = stronghold::claude::hook::run_cli(&args)
         .or_else(|| stronghold::mail::hook::run_cli(&args))
         .or_else(|| stronghold::control::client::run_cli(&args))

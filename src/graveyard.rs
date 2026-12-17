@@ -47,15 +47,15 @@ use std::path::{Component, Path, PathBuf};
 use anyhow::{Context, Result, bail};
 use sha2::Digest;
 
-pub use browse::{Filter, GhostDetail, GhostLine, GhostView, SessionView, cause_names};
+pub use browse::{Filter, GhostDetail, GhostLine, GhostView, Scope, SessionView, cause_names};
 pub use certify::{Evidence, certify};
 pub use cli::run_cli;
 pub use consult::{Consultation, Runner};
+pub use manifest::ArchiveStats;
 pub use manifest::{
     Agent, Cause, DeathCertificate, EulogyState, FinishInfo, IndexEntry, Manifest, Rising, Role,
     SessionEntry, SoulFile,
 };
-pub use retention::{Pruned, RetentionPolicy};
 
 use capture::{Finding, Found};
 use manifest::{Death, OrcaInfo, WorktreeInfo};
@@ -126,6 +126,10 @@ pub struct AlreadyBuried {
 #[derive(Debug, thiserror::Error)]
 #[error("only helper sessions (claude -p) were found; nothing to bury")]
 pub struct OnlyHelpers;
+#[derive(Debug, thiserror::Error)]
+#[error("dedicated home sessions are excluded from burial")]
+struct DedicatedHome;
+
 /// No living ghost has this id.
 #[derive(Debug, thiserror::Error)]
 #[error("no ghost {ghost_id}")]
@@ -324,6 +328,21 @@ impl Graveyard {
 
     /// Matches what capture found to a ghost and picks the session to resume, without writing.
     pub(crate) fn resolve(&self, cert: &DeathCertificate, finding: Finding) -> Result<Burial> {
+        if [
+            cert.worktree.as_deref(),
+            cert.branch.as_deref(),
+            cert.orca_worktree_id.as_deref(),
+        ]
+        .into_iter()
+        .flatten()
+        .any(certify::is_home)
+            || finding
+                .found
+                .iter()
+                .any(|f| f.facts.cwd.as_deref().is_some_and(certify::is_home))
+        {
+            return Err(DedicatedHome.into());
+        }
         let Finding {
             mut found,
             mut warnings,
@@ -414,6 +433,15 @@ impl Graveyard {
             ),
             None => self.new_dir(cert, &found, &ghost_id, &all)?,
         };
+        // The session ids remain owned even if Codex can still supply its original.
+        // Check both records in case the previous archive stopped between writes.
+        if target.is_some_and(|e| e.archived_at_ms.is_some())
+            || existing
+                .as_ref()
+                .is_some_and(|m| m.archived_at_ms.is_some())
+        {
+            return Err(AlreadyBuried { ghost_id }.into());
+        }
         Ok(Burial {
             ghost_id,
             rel_dir,
@@ -870,6 +898,8 @@ fn build_manifest(
             .previous_ghost
             .clone()
             .or_else(|| existing.and_then(|m| m.previous_ghost.clone())),
+        archived_at_ms: None,
+        stats: None,
         pinned: existing.is_some_and(|m| m.pinned),
         soul_kept: false,
         soul_bytes: 0,

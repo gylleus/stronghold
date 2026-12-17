@@ -93,7 +93,7 @@ Every tool returns a compact, chat-ready text block. Most also return `structure
 | `board_claim_card` | `id` (`B-12`), `owner` (the King only: a dwarf's name or terminal handle) | `board_claim_card` (refused while the app is down) | not destructive, idempotent |
 | `run_automation` | `id` | – (runs Orca directly) | destructive, not idempotent |
 | `create_automation` | `name`, `trigger`, `prompt`, `provider`, exactly one of `repo` / `workspace`, `precheck?` | – (runs Orca directly) | destructive, not idempotent |
-| `graveyard` | `query`, `repo`, `since` (`YYYY-MM-DD`, RFC 3339, or `12h` / `7d` / `2w`), `cause`, `limit` (default 20, max 200) | – (reads the graveyard itself; `graveyard_list` runs the same code) | read-only |
+| `graveyard` | `scope` (`recent` by default, `archive` or `all`), `query`, `repo`, `since` (`YYYY-MM-DD`, RFC 3339, or `12h` / `7d` / `2w`), `cause`, `limit` (default 20, max 200) | – (reads the graveyard itself; `graveyard_list` runs the same code) | read-only |
 | `get_ghost` | `ghost_id` | – (`graveyard_get`) | read-only |
 | `consult_ghost` | `ghost_id`, `question`, `model?` | – (`graveyard_consult`) | not destructive, not idempotent |
 | `pin_ghost` | `ghost_id`, `pinned` | – (`graveyard_pin`) | destructive |
@@ -360,6 +360,20 @@ output.
 
 `stronghold graveyard eulogy <ghost_id> [--dry-run]` rewrites one by hand (`--dry-run` prints the
 prompt and input instead).
+
+`graveyard` searches recent ghosts by default. Use `scope: "archive"` for the Catacombs or
+`scope: "all"` for both. Every query word must occur somewhere in the name, label, repo,
+branch, ending, summary or eulogy, ignoring case. Filters combine. Recent results count
+matching archived ghosts before the limit in `more_in_archive` and show a one-line hint
+even when no recent ghost matches.
+
+After the [first approved cleanup](graveyard-design.md#43-size-retention-secrets), the daily
+pass archives eligible ghosts 14 days after death. Pin before then to keep a transcript.
+The folder and id stay the same. `get_ghost` includes `archived_at_ms` and `stats` in
+`ghost`. Stats include token counts by category, `estimated_usd_micros` at API list prices
+and `tool_calls`. Missing measurements are null. Deletion of the graveyard copy is final.
+`consult_ghost` returns the epitaph and `summon_ghost` allows only `mode: "seance"`.
+Pinning an archived ghost cannot restore its transcript.
 
 The graveyard tools read and write `$STRONGHOLD_GRAVEYARD_DIR` (else `<agents dir>/graveyard`)
 themselves, so they work while the app is down (except a real `summon_ghost`); the

@@ -37,6 +37,7 @@ const ROW_HEIGHT: f32 = 48.0;
 #[derive(Debug, Clone)]
 struct Detail {
     ghost_id: String,
+    cards: Vec<(&'static str, String)>,
     facts: Vec<(&'static str, String)>,
     eulogy: Option<String>,
 }
@@ -78,6 +79,7 @@ fn load(graveyard: &Graveyard, ghost_id: &str) -> anyhow::Result<Option<Detail>>
     Ok(Some(Detail {
         ghost_id: ghost_id.to_owned(),
         eulogy: watch::eulogy(&ghost.dir),
+        cards: cards(&ghost.manifest),
         facts: facts(&ghost.manifest),
     }))
 }
@@ -440,11 +442,48 @@ fn task(kickoff: &str) -> Option<&str> {
     )
 }
 
+fn cards(m: &Manifest) -> Vec<(&'static str, String)> {
+    if m.archived_at_ms.is_none() {
+        return vec![];
+    }
+    let stats = m.stats.unwrap_or_default();
+    vec![
+        ("lived", lifetime(m).unwrap_or_else(|| "—".into())),
+        (
+            "tokens out",
+            stats.tokens.map_or_else(
+                || "—".into(),
+                |t| {
+                    crate::claude::format_tokens(t.output)
+                        .trim_end_matches(" tok")
+                        .into()
+                },
+            ),
+        ),
+        ("est. cost", stats.cost_label()),
+        (
+            "tool calls",
+            stats
+                .tool_calls
+                .map_or_else(|| "—".into(), |n| n.to_string()),
+        ),
+        ("PRs", m.links.prs.len().to_string()),
+    ]
+}
+
 /// The epitaph facts under the eulogy, as (label, value) lines; empty values are left out.
 fn facts(manifest: &Manifest) -> Vec<(&'static str, String)> {
     let mut out = Vec::new();
     if let Some(task) = manifest.kickoff.as_deref().and_then(task) {
         out.push(("Task", crate::finish::clip(task, TASK_CHARS)));
+    }
+    if let Some(model) = &manifest.model {
+        let effort = manifest
+            .effort
+            .as_ref()
+            .map(|e| format!(" · {e}"))
+            .unwrap_or_default();
+        out.push(("Model", format!("{model}{effort}")));
     }
     if let Some(branch) = &manifest.worktree.branch {
         out.push(("Branch", branch.clone()));
@@ -464,7 +503,9 @@ fn facts(manifest: &Manifest) -> Vec<(&'static str, String)> {
     {
         out.push(("Finish", finish.summary.clone()));
     }
-    if let Some(lived) = lifetime(manifest) {
+    if manifest.archived_at_ms.is_none()
+        && let Some(lived) = lifetime(manifest)
+    {
         out.push(("Lived", lived));
     }
     out
@@ -476,6 +517,7 @@ pub struct GraveyardModal {
     requested: Option<Option<String>>,
     open: bool,
     previous_focus: Option<egui::Id>,
+    archive: bool,
     query: String,
     repo: Option<String>,
     selected: Option<String>,
@@ -514,6 +556,7 @@ impl GraveyardModal {
             requested: None,
             open: false,
             previous_focus: None,
+            archive: false,
             query: String::new(),
             repo: None,
             selected: None,
@@ -578,8 +621,11 @@ impl GraveyardModal {
             return;
         }
         self.receive();
+        if let Some(grave) = self.selected.as_deref().and_then(|id| plot.get(id)) {
+            self.tab(grave.entry.archived_at_ms.is_some());
+        }
         if self.selected.is_none()
-            && let Some(first) = plot.graves.first()
+            && let Some(first) = self.graves(plot).first()
         {
             self.select(first.entry.ghost_id.clone());
         }
@@ -593,15 +639,17 @@ impl GraveyardModal {
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = space::MD;
                 kit::text_line(ui, "Graveyard", ty::DISPLAY, t.p.text);
-                kit::text_line(
-                    ui,
-                    &match plot.graves.len() {
-                        1 => "1 dwarf rests here".to_owned(),
-                        n => format!("{n} dwarves rest here"),
-                    },
-                    ty::UI,
-                    t.p.text_tertiary,
-                );
+                let recent = format!("Recent  {}", plot.graves.len());
+                let archive = format!("Catacombs  {}", plot.archive.len());
+                if let Some(selected) =
+                    kit::segmented(ui, &[&recent, &archive], usize::from(self.archive))
+                {
+                    self.tab(selected == 1);
+                    self.selected = self.graves(plot).first().map(|g| g.entry.ghost_id.clone());
+                }
+                if self.archive && ui.available_width() > 290.0 {
+                    kit::text_line(ui, "Eulogies and stats", ty::SMALL, t.p.text_tertiary);
+                }
                 if close_button(ui, "Close (Esc)") {
                     ui.close();
                 }
@@ -613,6 +661,25 @@ impl GraveyardModal {
         });
         if modal.should_close() {
             self.close(ctx);
+        }
+    }
+
+    fn tab(&mut self, archive: bool) {
+        if self.archive != archive {
+            self.archive = archive;
+            self.rows = None;
+            self.query.clear();
+            self.repo = None;
+            self.notice = None;
+            self.forgetting = None;
+        }
+    }
+
+    fn graves<'a>(&self, plot: &'a Plot) -> &'a [Grave] {
+        if self.archive {
+            &plot.archive
+        } else {
+            &plot.graves
         }
     }
 
@@ -660,15 +727,23 @@ impl GraveyardModal {
     /// The search, the repo filter and the dead; returns a ghost clicked this frame.
     fn list(&mut self, ui: &mut Ui, plot: &Arc<Plot>) -> Option<String> {
         ui.spacing_mut().item_spacing.y = space::SM;
-        kit::field(&mut self.query, "Search the dead").show(ui);
+        kit::field(
+            &mut self.query,
+            if self.archive {
+                "Search the Catacombs"
+            } else {
+                "Search the dead"
+            },
+        )
+        .show(ui);
         if self
             .rows
             .as_ref()
             .is_none_or(|(of, _, _)| !Arc::ptr_eq(of, plot))
         {
-            let rows = plot.graves.iter().map(Row::of).collect();
-            let repos = plot
-                .graves
+            let rows = self.graves(plot).iter().map(Row::of).collect();
+            let repos = self
+                .graves(plot)
                 .iter()
                 .filter_map(|g| g.entry.repo.clone())
                 .collect();
@@ -685,7 +760,11 @@ impl GraveyardModal {
         if rows.is_empty() {
             note(
                 ui,
-                "No one is buried here yet. A dwarf is buried when it is closed.",
+                if self.archive {
+                    "No dwarves in the Catacombs yet."
+                } else {
+                    "No one is buried here yet. A dwarf is buried when it is closed."
+                },
             );
         } else if shown.is_empty() {
             note(ui, "No one matches.");
@@ -693,7 +772,7 @@ impl GraveyardModal {
         // `show_rows` paces rows by the spacing outside it.
         ui.spacing_mut().item_spacing.y = 0.0;
         egui::ScrollArea::vertical()
-            .id_salt("graveyard-list")
+            .id_salt(("graveyard-list", self.archive))
             .auto_shrink([false, false])
             .show_rows(ui, ROW_HEIGHT, shown.len(), |ui, range| {
                 for row in &shown[range] {
@@ -719,7 +798,14 @@ impl GraveyardModal {
             .show(ui, |ui| {
                 ui.spacing_mut().item_spacing.y = space::SM;
                 kit::text(ui, grave.name(), ty::DISPLAY, t.p.text);
-                kit::text(ui, &row_line(grave), ty::SMALL, t.p.text_tertiary);
+                let mut line = row_line(grave);
+                if let Some(at) = grave.entry.archived_at_ms {
+                    line.push_str(&format!(
+                        " · in the Catacombs since {}",
+                        local_time(at, "%-d %b %Y")
+                    ));
+                }
+                kit::text(ui, &line, ty::SMALL, t.p.text_tertiary);
                 ui.add_space(space::MD);
                 let detail = self
                     .detail
@@ -745,6 +831,30 @@ impl GraveyardModal {
                 ui.add_space(space::MD);
                 match detail {
                     Some(detail) => {
+                        if !detail.cards.is_empty() {
+                            ui.horizontal_wrapped(|ui| {
+                                ui.spacing_mut().item_spacing = vec2(space::SM, space::SM);
+                                for (label, value) in &detail.cards {
+                                    egui::Frame::new()
+                                        .stroke(t.hairline())
+                                        .inner_margin(8)
+                                        .corner_radius(6)
+                                        .show(ui, |ui| {
+                                            ui.vertical(|ui| {
+                                                ui.set_width(88.);
+                                                kit::text_line(ui, value, ty::LABEL, t.p.text);
+                                                kit::text_line(
+                                                    ui,
+                                                    label,
+                                                    ty::SMALL,
+                                                    t.p.text_tertiary,
+                                                );
+                                            });
+                                        });
+                                }
+                            });
+                            ui.add_space(space::MD);
+                        }
                         egui::Grid::new("graveyard-facts")
                             .num_columns(2)
                             .spacing([space::LG, space::SM])
@@ -795,6 +905,7 @@ impl GraveyardModal {
         // One summon at a time; a real run holds it until the app's spawn answers.
         let summoning = self.recovery_busy || self.is_summoning();
         let summoning_this = running(Act::Summon);
+        let archived = grave.entry.archived_at_ms.is_some();
         let mut asked = None;
         let mut cancelled = false;
         let mut summon = None;
@@ -814,16 +925,23 @@ impl GraveyardModal {
                 ),
             ] {
                 if ui
-                    .add_enabled(!summoning, kit::button(Kind::Secondary, label))
+                    .add_enabled(
+                        !summoning && (!archived || mode == Mode::Seance),
+                        kit::button(Kind::Secondary, label),
+                    )
                     .on_hover_text(hover)
-                    .on_disabled_hover_text("A summon is under way")
+                    .on_disabled_hover_text(if archived && mode == Mode::Resurrect {
+                        "No transcript remains"
+                    } else {
+                        "A summon is under way"
+                    })
                     .clicked()
                 {
                     summon = Some(mode);
                 }
             }
-            if kit::button(Kind::Secondary, "Consult…")
-                .show(ui)
+            if ui
+                .add_enabled(!archived, kit::button(Kind::Secondary, "Consult…"))
                 .on_hover_text("Ask the ghost a question from its own memory; nothing is spawned")
                 .clicked()
             {
@@ -832,13 +950,16 @@ impl GraveyardModal {
                     ..Consulting::default()
                 });
             }
+            if archived {
+                return;
+            }
             let pinned = grave.entry.pinned;
             if ui
                 .add_enabled(
                     !pinning,
                     kit::button(Kind::Ghost, if pinned { "Unpin" } else { "Pin" }),
                 )
-                .on_hover_text("A pinned ghost's soul is never pruned")
+                .on_hover_text("Keep this ghost and its transcript past 14 days")
                 .clicked()
             {
                 asked = Some((
@@ -860,6 +981,12 @@ impl GraveyardModal {
                 self.forgetting = Some((id.clone(), true));
             }
         });
+        if archived {
+            note(
+                ui,
+                "No transcript remains. A séance starts a fresh dwarf from the eulogy and epitaph.",
+            );
+        }
         if let Some((ghost, keep_epitaph)) = self.forgetting.as_mut().filter(|(g, _)| *g == id) {
             ui.add_space(space::SM);
             kit::callout(ui, Tone::Danger, icons::WARNING_CIRCLE, |ui| {
@@ -1448,6 +1575,8 @@ mod tests {
     fn grave(id: &str, repo: &str, summary: &str) -> Grave {
         Grave {
             entry: IndexEntry {
+                archived_at_ms: None,
+                stats: None,
                 ghost_id: id.into(),
                 name: Some(format!("Sir {id}")),
                 label: format!("{id}-task"),

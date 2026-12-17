@@ -52,7 +52,7 @@ impl RawTokenUsage {
 }
 
 #[derive(Debug, Default)]
-struct FileState {
+pub(crate) struct FileState {
     tail: Tail,
     model: Option<String>,
     last: Option<TokenCounts>,
@@ -95,9 +95,17 @@ impl CodexUsageTracker {
             // Truncated or replaced: start over.
             *state = FileState::default();
         }
-        let (model, last, usage) = (&mut state.model, &mut state.last, &mut state.usage);
-        let tail = &mut state.tail;
-        tail_file(path, tail, |line| match parse_line(line) {
+        let mut tail = std::mem::take(&mut state.tail);
+        tail_file(path, &mut tail, |line| state.record(line));
+        state.tail = tail;
+        state.finish()
+    }
+}
+
+impl FileState {
+    pub(crate) fn record(&mut self, line: &str) {
+        let (model, last, usage) = (&mut self.model, &mut self.last, &mut self.usage);
+        match parse_line(line) {
             Some(Event::Model(m)) => *model = Some(m),
             Some(Event::Total(total)) => {
                 let counts = total.counts();
@@ -115,8 +123,10 @@ impl CodexUsageTracker {
                 *last = Some(counts);
             }
             None => {}
-        });
-        state.last.map(|_| state.usage.clone())
+        }
+    }
+    pub(crate) fn finish(&self) -> Option<Usage> {
+        self.last.map(|_| self.usage.clone())
     }
 }
 
