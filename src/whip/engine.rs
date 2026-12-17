@@ -501,7 +501,7 @@ impl WhipEngine {
 }
 
 fn last_output_ms(data: &ClanData, handle: &str) -> Option<i64> {
-    data.terminal(handle)?.last_output_at.as_ref()?.epoch_ms()
+    data.terminal(handle)?.activity_ms()
 }
 
 /// The terminal (last output `output_ms`, nudge echoes excluded) has printed nothing since the
