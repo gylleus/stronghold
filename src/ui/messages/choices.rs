@@ -46,3 +46,24 @@ pub fn parse(text: &str) -> Option<Choices> {
         options,
     })
 }
+
+/// Recommendation is UI metadata, never part of Karl's answer.
+pub fn clean(option: &str) -> (&str, bool) {
+    let option = option.trim();
+    let lower = option.to_lowercase();
+    for suffix in ["(recommended)", " recommended"] {
+        if lower.ends_with(suffix) {
+            return (option[..option.len() - suffix.len()].trim_end(), true);
+        }
+    }
+    (option, false)
+}
+
+pub fn display_reply<'a>(text: &'a str, choices: Option<&Choices>) -> &'a str {
+    let clean = clean(text).0;
+    if choices.is_some_and(|c| c.options.iter().any(|o| self::clean(o).0 == clean)) {
+        clean.split_once(". ").map_or(clean, |(_, label)| label)
+    } else {
+        text
+    }
+}

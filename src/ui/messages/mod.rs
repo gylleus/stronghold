@@ -1,4 +1,6 @@
 //! Messages UI. All data and decoded images arrive from the app's reader thread.
+mod bubble;
+pub use bubble::karl_bubble;
 mod choices;
 pub mod model;
 #[cfg(test)]
@@ -47,7 +49,10 @@ pub enum Command {
         dwarf: String,
         command: String,
     },
-    Grave(String),
+    Grave {
+        dwarf: String,
+        ask: bool,
+    },
 }
 
 pub struct Panel {

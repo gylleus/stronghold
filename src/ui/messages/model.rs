@@ -239,6 +239,9 @@ pub fn merge_needs(
         .retain(|i| i.report_id().is_none_or(|id| !model.reports.contains(id)));
     for message in &model.open {
         let dwarf = model.latest(message.dwarf());
+        if snapshot.is_some_and(|s| !s.nodes.iter().any(|n| n.id.as_str() == dwarf && n.live)) {
+            continue;
+        }
         let name = snapshot
             .and_then(|s| s.nodes.iter().find(|n| n.id.as_str() == dwarf))
             .map(|n| n.label.as_str())
@@ -319,13 +322,13 @@ pub fn delivery(delivery: Option<&Delivery>, name: &str) -> String {
         Some(Stage::Lost) => format!("Waits until {name} is raised"),
         Some(Stage::Dead) => format!("{name} is gone"),
         Some(Stage::Waking) => format!("Wakes {name}"),
-        Some(Stage::Unverified) => "Stronghold cannot confirm this session.".into(),
-        Some(Stage::NoReceipt) => "Sent once. No session has confirmed receipt.".into(),
+        Some(Stage::Unverified) => format!("Can't confirm this is still {name}'s session."),
+        Some(Stage::NoReceipt) => format!("Sent, but {name} hasn't picked it up."),
         Some(Stage::MultipleReceipts) => {
-            "More than one session received this. The answer cannot be confirmed.".into()
+            "Two sessions show this, so check Chat for the answer.".into()
         }
         Some(Stage::ClosedBeforeAnswer) => {
-            format!("{name} read this, then closed before answering.")
+            format!("{name} read this and closed before answering.")
         }
         Some(Stage::Retry) => "Could not deliver yet. Will try again.".into(),
         Some(Stage::Interrupted) => {

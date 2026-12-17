@@ -665,7 +665,11 @@ pub fn terminal_panel(
         crate::status_summary::show_chat(ui, node, now_ms, &mut state.summary_collapsed);
     }
     tab_strip(ui, &header, state, review_rows, &mut response);
-    ui.add_space(space::XS);
+    ui.add_space(if messages_active(state, node) {
+        space::XXL
+    } else {
+        space::XS
+    });
 
     if messages_active(state, node) {
         if let Some(panel) = state.messages.as_mut() {
@@ -1088,7 +1092,12 @@ fn pane_header(
     response: &mut TerminalPanelResponse,
 ) {
     let Header { node, handle, .. } = *header;
-    let tone = kit::state_tone(node.state);
+    let in_graveyard = messages_node(node) && !node.live;
+    let tone = if in_graveyard {
+        Tone::Neutral
+    } else {
+        kit::state_tone(node.state)
+    };
     let narrow = ui.available_width() < ACTIONS_INLINE_MIN_WIDTH;
     // Right to left, so a cluster reads pill, Open in Orca, ···, ×.
     let cluster = |ui: &mut egui::Ui, height: f32| {
@@ -1115,7 +1124,16 @@ fn pane_header(
     let actions = below.as_mut().unwrap_or(&mut trailing);
     overflow_menu(actions, header, state, response);
     open_in_orca(actions, node, handle, response);
-    kit::pill(&mut trailing, tone, true, state_label(node.state));
+    kit::pill(
+        &mut trailing,
+        tone,
+        true,
+        if in_graveyard {
+            "in the graveyard"
+        } else {
+            state_label(node.state)
+        },
+    );
     let identity_right = (trailing.min_rect().left() - space::LG).max(rect.left());
     let mut identity = ui.new_child(
         egui::UiBuilder::new()
@@ -1325,15 +1343,19 @@ fn tab_strip(
         && let Some(panel) = state.messages.as_mut()
     {
         let unread = panel.unread(node.id.as_str());
-        strip.horizontal(|ui| {
-            if kit::tabs(ui, &[("Messages", None)], if messages { 0 } else { 1 }).is_some() {
-                panel.active = true;
-                panel.mark_seen(node.id.as_str());
-            }
-            if unread {
-                kit::dot(ui, Tone::Accent);
-            }
-        });
+        if kit::tabs(
+            &mut strip,
+            &[("Messages", None)],
+            if messages { 0 } else { 1 },
+        )
+        .is_some()
+        {
+            panel.active = true;
+            panel.mark_seen(node.id.as_str());
+        }
+        if unread {
+            kit::dot(&mut strip, Tone::Accent);
+        }
     }
     let chat = !messages && has_chat && !state.show_screen && !state.show_scrollback;
     let screen = !messages && (state.show_screen || !has_chat) && !state.show_scrollback;

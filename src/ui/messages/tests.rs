@@ -165,7 +165,7 @@ fn delivery_words_and_zero_age_are_explicit() {
         ("prompt", "Waits for the prompt above"),
         ("lost", "Waits until Dagny is raised"),
         ("dead", "Dagny is gone"),
-        ("unverified", "Stronghold cannot confirm this session."),
+        ("unverified", "Can't confirm this is still Dagny's session."),
     ] {
         let d = serde_json::from_value(serde_json::json!({"id":"r", "at_ms":1,"stage":stage,"attempts":1,"retry_at_ms":0,"read_at_ms":null})).unwrap();
         assert_eq!(model::delivery(Some(&d), "Dagny"), words);
@@ -503,7 +503,7 @@ fn removing_a_picture_keeps_the_reply_text() {
             pictures: vec![path],
         },
     );
-    click(&mut panel, &ctx, "Remove");
+    click(&mut panel, &ctx, &crate::ui::icons::X.to_string());
     assert_eq!(panel.drafts["q"].text, "Keep the words");
     assert!(panel.drafts["q"].pictures.is_empty());
 }
@@ -521,5 +521,128 @@ fn a_long_answer_expands_in_place() {
     assert!(text_position(&before, text).is_none());
     click(&mut panel, &ctx, "Read more…");
     let after = frame(&mut panel, &ctx, false, vec![]);
-    assert!(text_position(&after, text).is_some());
+    assert!(
+        crate::ui::test_util::texts(&after)
+            .iter()
+            .any(|s| s.contains("Last detail"))
+    );
+}
+
+#[test]
+fn recommended_choice_is_outlined_inline_and_sends_only_the_answer() {
+    let ctx = egui::Context::default();
+    crate::ui::theme::install(&ctx);
+    let mut panel = Panel::default();
+    let question = message("q", "Which?\n1. Per order (recommended)\n2. Per line");
+    panel.update(model(vec![question.clone()]));
+    panel.open("term:dvalin", "q");
+    let output = frame(&mut panel, &ctx, false, vec![]);
+    let a = text_position(&output, "1. Per order recommended").unwrap();
+    let b = text_position(&output, "2. Per line").unwrap();
+    assert!((a.y - b.y).abs() < 1.0, "options share a row");
+    click(&mut panel, &ctx, "1. Per order recommended");
+    assert!(
+        matches!(panel.outbox.last(), Some(Command::Send { draft, .. }) if draft.text == "1. Per order")
+    );
+    let mut reply = message("r", "1. Per order");
+    reply.from = "Karl".into();
+    reply.to = "term:dvalin".into();
+    reply.kind = "reply".into();
+    reply.reply_to = Some("q".into());
+    panel.update(model(vec![question, reply]));
+    panel.saved("q", Ok(()));
+    let output = frame(&mut panel, &ctx, false, vec![]);
+    let texts = crate::ui::test_util::texts(&output);
+    assert!(texts.iter().any(|t| t == "Per order"));
+    assert!(
+        !texts
+            .iter()
+            .any(|t| t.contains("recommended") || t.contains("Per line"))
+    );
+}
+
+#[test]
+fn single_line_rows_align_title_icon_and_time_and_preview_the_latest_reply() {
+    let ctx = egui::Context::default();
+    crate::ui::theme::install(&ctx);
+    let mut panel = Panel::default();
+    panel.update(model(vec![message("q", "Question?")]));
+    let output = frame(&mut panel, &ctx, false, vec![]);
+    let title = text_position(&output, "Question?").unwrap();
+    let time = text_position(&output, "just now").unwrap();
+    let icon = text_position(&output, &crate::ui::icons::QUESTION.to_string()).unwrap();
+    assert!((title.y - time.y).abs() < 1.0);
+    assert!((title.y - icon.y).abs() < 1.0);
+    let mut reply = message(
+        "r",
+        "The discount is missing from the total. Fixing it now.",
+    );
+    reply.kind = "reply".into();
+    reply.reply_to = Some("q".into());
+    panel.update(model(vec![message("q", "Question?"), reply]));
+    assert_eq!(
+        panel.model.thread("q").unwrap().preview,
+        "The discount is missing from the total. Fixing it now."
+    );
+}
+
+#[test]
+fn dead_questions_are_uncounted_history_and_never_enter_needs() {
+    let ctx = egui::Context::default();
+    crate::ui::theme::install(&ctx);
+    let mut panel = Panel::default();
+    panel.update(model(vec![message("q", "Keep this?")]));
+    let mut needs = NeedsSummary::default();
+    model::merge_needs(
+        &mut needs,
+        &panel.model,
+        Some(&crate::model::ClanSnapshot::default()),
+        &Dismissals::default(),
+    );
+    assert!(needs.items.is_empty());
+    let output = frame(&mut panel, &ctx, true, vec![]);
+    let texts = crate::ui::test_util::texts(&output);
+    assert!(texts.iter().any(|s| s == "NEVER ANSWERED"));
+    assert!(
+        !texts
+            .iter()
+            .any(|s| s == "WAITING ON YOU" || s == "1" || s == "Reply…")
+    );
+    assert!(texts.iter().any(|s| s == "Dvalin is gone."));
+    assert!(texts.iter().any(|s| s == "Ask the ghost"));
+    assert!(texts.iter().any(|s| s == "Bring Dvalin back"));
+}
+
+#[test]
+fn picture_is_above_the_centered_text_and_has_a_remove_icon() {
+    let ctx = egui::Context::default();
+    crate::ui::theme::install(&ctx);
+    let mut panel = Panel::default();
+    panel.update(model(vec![message("q", "Question?")]));
+    panel.open("term:dvalin", "q");
+    let path = PathBuf::from("receipt.png");
+    panel.image_ready(
+        &ctx,
+        path.clone(),
+        Ok(egui::ColorImage::filled([32, 24], egui::Color32::WHITE)),
+    );
+    panel.drafts.insert(
+        "q".into(),
+        Draft {
+            text: "Keep the words".into(),
+            pictures: vec![path],
+        },
+    );
+    let _ = frame(&mut panel, &ctx, false, vec![]);
+    let output = frame(&mut panel, &ctx, false, vec![]);
+    let text = text_position(&output, "Keep the words").unwrap();
+    let clip = text_position(&output, &crate::ui::icons::PAPERCLIP.to_string()).unwrap();
+    let file = text_position(&output, "receipt.png").unwrap();
+    assert!(file.y < text.y);
+    assert!(
+        (text.y - clip.y).abs() < 1.0,
+        "text={text:?}, clip={clip:?}"
+    );
+    assert!(text_position(&output, &crate::ui::icons::X.to_string()).is_some());
+    assert!(text_position(&output, "Remove").is_none());
 }

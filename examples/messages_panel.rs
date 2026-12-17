@@ -61,7 +61,7 @@ fn fixture(state: &str) -> Snapshot {
             "receipt",
             "Karl",
             "message",
-            "The refund receipt shows the wrong total. Fix it here or separately?",
+            "The refund receipt shows the wrong total. Fix it here or separately?\nThe discount is missing from the total. Fixing it now.",
             None,
             39,
         ),
@@ -113,7 +113,7 @@ fn fixture(state: &str) -> Snapshot {
             "reply",
             "Karl",
             "reply",
-            "1. Per order (recommended)",
+            "1. Per order",
             Some("q"),
             0,
         ));
@@ -124,18 +124,56 @@ fn fixture(state: &str) -> Snapshot {
             "lost" => "lost",
             "unverified" => "unverified",
             "read" => "read",
+            "answered" => "answered",
             "no-receipt" => "no_receipt",
             "multiple-receipts" => "multiple_receipts",
             "closed" => "closed_before_answer",
             _ => "sent",
         };
-        snapshot.deliveries.insert("reply".into(), serde_json::from_value(serde_json::json!({"id":"reply","at_ms":NOW,"stage":stage,"attempts":1,"retry_at_ms":0,"read_at_ms":if stage == "read" || stage == "closed_before_answer" { Some(NOW) } else { None },"anyway": if state == "unverified" { Some(serde_json::json!({"target":{"handle":"dvalin","agent":"codex","incarnation_id":"fixture"},"worktree":"/tmp/messages-fixture","started":NOW,"approved_at":null,"attempted_at":null})) } else { None }})).unwrap());
+        snapshot.deliveries.insert("reply".into(), serde_json::from_value(serde_json::json!({"id":"reply","at_ms":NOW,"stage":stage,"attempts":1,"retry_at_ms":0,"read_at_ms":if stage == "read" || stage == "answered" || stage == "closed_before_answer" { Some(NOW) } else { None },"anyway": if state == "unverified" { Some(serde_json::json!({"target":{"handle":"dvalin","agent":"codex","incarnation_id":"fixture"},"worktree":"/tmp/messages-fixture","started":NOW,"approved_at":null,"attempted_at":null})) } else { None }})).unwrap());
+    }
+    if state == "answered" {
+        snapshot.messages.push(message(
+            "answer",
+            "term:dvalin",
+            "reply",
+            "Per order it is. I'll finish the tax module with that rule.",
+            Some("reply"),
+            0,
+        ));
     }
     if state == "orrin" {
         snapshot.messages.clear();
         snapshot.statuses.clear();
     }
+    if state == "tova" {
+        snapshot.messages.retain(|m| m.id.starts_with("done"));
+        snapshot.messages.push(message(
+            "never",
+            "term:dvalin",
+            "question",
+            "Delete the old search index? I kept it for now.",
+            None,
+            1440,
+        ));
+        snapshot.statuses = vec![Status {
+            dwarf: "term:dvalin".into(),
+            at_ms: NOW - 86_400_000,
+            text: "Search index merged.".into(),
+            automatic: false,
+        }];
+    }
     snapshot
+}
+fn conversation() -> stronghold::ui::chat::TranscriptView {
+    use stronghold::chat::history::{HistoryChunk, HistoryRecord};
+    let path = std::path::PathBuf::from("/synthetic/messages-chat.jsonl");
+    let mut view = stronghold::ui::chat::TranscriptView::new(path.clone());
+    view.apply(&HistoryChunk { path, reset: true, start: 0, end: 1, records: vec![
+        HistoryRecord::Prompt("Please check tax rounding and refunds.".into()),
+        HistoryRecord::Message(stronghold::chat::protocol::parse_line(r#"{"type":"assistant","message":{"id":"fixture","content":[{"type":"text","text":"The rounding tests pass. I am checking the refund receipt next."}]}}"#).unwrap())
+    ] });
+    view
 }
 fn node(name: &str, dead: bool) -> Node {
     Node {
@@ -171,6 +209,7 @@ fn draw(
     node: &Node,
     state: &mut InputPanelState,
     screen: Option<&stronghold::poller::ScreenUpdate>,
+    conversation: &mut stronghold::ui::chat::TranscriptView,
 ) {
     egui::Frame::new()
         .fill(stronghold::ui::tokens::of(ui).p.panel)
@@ -188,7 +227,7 @@ fn draw(
                     sampled_prompt: None,
                     sampled_pending: None,
                     prompt_transcript: None,
-                    conversation: None,
+                    conversation: Some(conversation),
                     names: &|_| None,
                 },
                 NOW,
@@ -242,6 +281,7 @@ fn main() {
             "mobile",
             "popout",
             "todo",
+            "chat",
             "prompt",
             "lost",
             "unverified",
@@ -258,10 +298,14 @@ fn main() {
             let ctx = egui::Context::default();
             stronghold::ui::theme::install(&ctx);
             ctx.set_theme(theme);
+            let mut conversation = conversation();
             let mut state = InputPanelState::with_messages();
             let panel = state.messages.as_mut().unwrap();
             panel.update(Arc::new(Model::from_snapshot(fixture(scenario))));
             panel.select("term:dvalin");
+            if scenario == "chat" {
+                panel.active = false;
+            }
             if matches!(
                 scenario,
                 "replying"
@@ -329,7 +373,7 @@ fn main() {
             let mut capture = headless::Capture::new(&gpu, &ctx, size).with_scale(2.0);
             for f in 0..4 {
                 capture.frame(headless::input(size, f as f64, vec![]), |ui| {
-                    draw(ui, &node, &mut state, screen.as_ref())
+                    draw(ui, &node, &mut state, screen.as_ref(), &mut conversation)
                 });
             }
             let path = format!(
@@ -362,12 +406,13 @@ fn main() {
     let build = start.elapsed();
     let ctx = egui::Context::default();
     stronghold::ui::theme::install(&ctx);
+    let mut conversation = conversation();
     let mut state = InputPanelState::with_messages();
     state.messages.as_mut().unwrap().update(model.clone());
     let node = node("Dvalin Copperkey", false);
     for _ in 0..5 {
         let mut output = ctx.run_ui(headless::input([560, 800], 0.0, vec![]), |ui| {
-            draw(ui, &node, &mut state, None)
+            draw(ui, &node, &mut state, None, &mut conversation)
         });
         output.textures_delta.clear();
     }
@@ -375,7 +420,7 @@ fn main() {
     for f in 0..200 {
         let start = Instant::now();
         let mut output = ctx.run_ui(headless::input([560, 800], f as f64, vec![]), |ui| {
-            draw(ui, &node, &mut state, None)
+            draw(ui, &node, &mut state, None, &mut conversation)
         });
         output.textures_delta.clear();
         timings.push(start.elapsed().as_secs_f64() * 1000.0);

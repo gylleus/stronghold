@@ -316,13 +316,21 @@ impl StrongholdApp {
                     dwarf.strip_prefix("term:").unwrap_or(&dwarf).into(),
                     command,
                 ),
-                Command::Grave(dwarf) => {
+                Command::Grave { dwarf, ask } => {
                     let destination = crate::attention::navigation::destination(
                         self.snapshot.as_ref(),
                         self.graveyard.poll(),
                         &dwarf,
                     );
-                    self.open_dwarf_at(destination);
+                    if let crate::attention::navigation::Destination::Grave(id) = destination {
+                        if ask {
+                            self.graveyard_panel.request_consult(id);
+                        } else {
+                            self.graveyard_panel.request_resurrect(id);
+                        }
+                    } else {
+                        self.open_dwarf_at(destination);
+                    }
                 }
                 command => {
                     let _ = self.messages.commands.send(Some(command));

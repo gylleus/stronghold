@@ -40,28 +40,34 @@ pub(super) fn show(
     if model.incomplete {
         ui.label("Some messages could not be read. The saved history is unchanged.");
     }
-    if dead {
-        ui.horizontal_wrapped(|ui| {
-            kit::text(
-                ui,
-                &format!("{name} is gone. This is the history."),
-                ty::SMALL,
-                tokens::of(ui).p.text_secondary,
-            );
-            if kit::button(Kind::Secondary, "Ask ghost or bring back…")
-                .show(ui)
-                .clicked()
-            {
-                panel.outbox.push(Command::Grave(dwarf.into()));
-            }
-        });
-    }
     egui::Panel::bottom(egui::Id::new(("messages-composer", dwarf)))
         .resizable(false)
         .show_separator_line(false)
         .frame(egui::Frame::new().inner_margin(egui::Margin::symmetric(0, space::MD as i8)))
         .show(ui, |ui| {
-            if !dead {
+            if dead {
+                kit::hairline(ui);
+                ui.add_space(space::LG);
+                kit::text(
+                    ui,
+                    &format!("{name} is gone."),
+                    ty::SMALL,
+                    tokens::of(ui).p.text_tertiary,
+                );
+                ui.horizontal_wrapped(|ui| {
+                    for (label, ask) in [
+                        ("Ask the ghost".to_owned(), true),
+                        (format!("Bring {name} back"), false),
+                    ] {
+                        if kit::button(Kind::Secondary, &label).show(ui).clicked() {
+                            panel.outbox.push(Command::Grave {
+                                dwarf: dwarf.into(),
+                                ask,
+                            });
+                        }
+                    }
+                });
+            } else {
                 let key = thread.map_or_else(|| format!("new:{dwarf}"), |t| t.id.clone());
                 let parent = thread.map(|t| {
                     t.waiting
@@ -83,6 +89,10 @@ pub(super) fn show(
                 );
             }
         });
+    if let Some(d) = model.dwarf(dwarf) {
+        status_card(ui, panel, d, now);
+        ui.add_space(space::XL);
+    }
     if let Some(thread) = thread {
         ui.horizontal(|ui| {
             if kit::button(Kind::Ghost, "Back")
@@ -130,139 +140,7 @@ pub(super) fn show(
             .auto_shrink([false, false])
             .show(ui, |ui| {
                 for message in &thread.messages[end.saturating_sub(100)..end] {
-                    ui.add_space(space::MD);
-                    let t = tokens::of(ui);
-                    ui.horizontal(|ui| {
-                        kit::text(
-                            ui,
-                            if message.from == KARL { KARL } else { name },
-                            ty::LABEL,
-                            t.p.text,
-                        );
-                        kit::text(
-                            ui,
-                            &model::age(now, message.at_ms),
-                            ty::SMALL,
-                            t.p.text_tertiary,
-                        );
-                    });
-                    let choices = (!dead && thread.waiting.as_deref() == Some(&message.id))
-                        .then(|| model.choices.get(&message.id))
-                        .flatten();
-                    message_text(
-                        ui,
-                        &message.id,
-                        choices.map_or(&message.text, |c| &c.question),
-                        message.from != KARL && choices.is_none(),
-                    );
-                    if let Some(choices) = choices {
-                        for (i, option) in choices.options.iter().enumerate() {
-                            let key = [
-                                egui::Key::Num1,
-                                egui::Key::Num2,
-                                egui::Key::Num3,
-                                egui::Key::Num4,
-                                egui::Key::Num5,
-                                egui::Key::Num6,
-                                egui::Key::Num7,
-                                egui::Key::Num8,
-                                egui::Key::Num9,
-                            ][i];
-                            let enabled = !panel.pending.contains_key(&thread.id);
-                            let shortcut = enabled
-                                && !panel.shortcuts_blocked
-                                && !ui.ctx().text_edit_focused()
-                                && !egui::Popup::is_any_open(ui.ctx())
-                                && ui.ctx().memory(|m| m.top_modal_layer().is_none())
-                                && ui.input_mut(|input| {
-                                    input.consume_key(egui::Modifiers::NONE, key)
-                                });
-                            let lower = option.to_lowercase();
-                            let recommended =
-                                lower.contains("recommended") && !lower.contains("not recommended");
-                            let clicked = ui
-                                .add_enabled_ui(enabled, |ui| {
-                                    let t = tokens::of(ui);
-                                    ui.add(
-                                        egui::Button::new(RichText::new(option).color(
-                                            if recommended { t.p.on_accent } else { t.p.text },
-                                        ))
-                                        .wrap()
-                                        .fill(if recommended { t.p.accent } else { t.p.raised })
-                                        .corner_radius(tokens::radius::MD),
-                                    )
-                                })
-                                .inner
-                                .clicked();
-                            if clicked || shortcut {
-                                panel.drafts.entry(thread.id.clone()).or_default().text =
-                                    option.clone();
-                                panel.submit(dwarf, &thread.id, Some(message.id.clone()));
-                            }
-                        }
-                    }
-                    if let Some(url) = &message.url {
-                        ui.hyperlink(url);
-                    }
-                    if message.kind == "todo"
-                        && let Some(action) = &message.action
-                        && !message.text.contains(action)
-                        && message.url.as_ref() != Some(action)
-                    {
-                        if message.action_type.as_deref() == Some("link") {
-                            ui.hyperlink(action);
-                        } else {
-                            kit::text(ui, action, ty::SMALL, t.p.text_secondary);
-                        }
-                    }
-                    for path in &message.attachments {
-                        picture(ui, panel, path, false);
-                    }
-                    if message.from == KARL {
-                        let delivery = model.deliveries.get(&message.id);
-                        let line = model
-                            .delivery_lines
-                            .get(&message.id)
-                            .map(|s| s.replace("{dwarf}", name))
-                            .unwrap_or_else(|| "Saved. Waiting to deliver.".into());
-                        kit::text(ui, &line, ty::SMALL, t.p.text_secondary);
-                        if !dead
-                            && panel.delivery_override_allowed
-                            && delivery.is_some_and(|d| d.can_send_anyway())
-                            && ui
-                                .add_enabled_ui(!panel.approving.contains(&message.id), |ui| {
-                                    kit::button(Kind::Secondary, "Send anyway").show(ui)
-                                })
-                                .inner
-                                .clicked()
-                        {
-                            panel.approving.insert(message.id.clone());
-                            panel.outbox.push(Command::SendAnyway(message.id.clone()));
-                        }
-                    }
-                    if !dead
-                        && thread.waiting.as_deref() == Some(&message.id)
-                        && message.kind == "todo"
-                    {
-                        ui.horizontal_wrapped(|ui| {
-                            if kit::button(Kind::Primary, "Done").show(ui).clicked() {
-                                panel.drafts.entry(thread.id.clone()).or_default().text =
-                                    "Done".into();
-                                panel.submit(dwarf, &thread.id, Some(message.id.clone()));
-                            }
-                            if let Some(command) = &message.action
-                                && message.action_type.as_deref() == Some("command")
-                                && kit::button(Kind::Secondary, "Run in terminal")
-                                    .show(ui)
-                                    .clicked()
-                            {
-                                panel.outbox.push(Command::Run {
-                                    dwarf: dwarf.into(),
-                                    command: command.clone(),
-                                });
-                            }
-                        });
-                    }
+                    thread_message(ui, panel, thread, message, name, dead, now);
                 }
                 if thread.settled_in_chat {
                     kit::text(
@@ -297,68 +175,25 @@ pub(super) fn show(
             });
     } else {
         if let Some(d) = model.dwarf(dwarf) {
-            if let Some(status) = d.statuses.last() {
-                let response = kit::card_frame(ui.ctx())
-                    .show(ui, |ui| {
-                        ui.set_width(ui.available_width());
-                        ui.style_mut().interaction.selectable_labels = false;
-                        ui.horizontal(|ui| {
-                            kit::icon_text(ui, icons::SPARKLE, 16.0, tokens::of(ui).p.accent_text);
-                            kit::text(
-                                ui,
-                                &format!("Status · {}", model::age(now, status.at_ms)),
-                                ty::SMALL,
-                                tokens::of(ui).p.text_tertiary,
-                            );
-                            kit::icon_text(
-                                ui,
-                                if panel.statuses_open {
-                                    icons::CARET_DOWN
-                                } else {
-                                    icons::ARROW_RIGHT
-                                },
-                                16.0,
-                                tokens::of(ui).p.accent_text,
-                            );
-                        });
-                        kit::text(ui, &status.text, ty::BODY, tokens::of(ui).p.text);
-                    })
-                    .response;
-                if ui
-                    .interact(
-                        response.rect,
-                        ui.id().with("status-history"),
-                        egui::Sense::click(),
-                    )
-                    .clicked()
-                {
-                    panel.statuses_open = !panel.statuses_open;
-                }
-                if panel.statuses_open {
-                    egui::ScrollArea::vertical()
-                        .id_salt("statuses")
-                        .max_height(160.0)
-                        .show_rows(ui, 48.0, d.statuses.len().saturating_sub(1), |ui, rows| {
-                            for i in rows {
-                                let s = &d.statuses[d.statuses.len() - 2 - i];
-                                kit::text(ui, &s.text, ty::UI, tokens::of(ui).p.text_secondary);
-                                kit::text(
-                                    ui,
-                                    &model::age(now, s.at_ms),
-                                    ty::SMALL,
-                                    tokens::of(ui).p.text_tertiary,
-                                );
-                            }
-                        });
-                }
-            }
             ui.add_space(space::LG);
             let groups = [
-                (&d.waiting, "Waiting on you".to_owned()),
+                (
+                    &d.waiting,
+                    if dead {
+                        "Never answered"
+                    } else {
+                        "Waiting on you"
+                    }
+                    .to_owned(),
+                ),
                 (&d.with, format!("With {name}")),
                 (&d.finished, "Finished".to_owned()),
             ];
-            let total = 3
+            let total = groups
+                .iter()
+                .enumerate()
+                .filter(|(g, (ids, _))| *g == 2 || !ids.is_empty())
+                .count()
                 + d.waiting.len()
                 + d.with.len()
                 + if panel.finished_open {
@@ -373,6 +208,9 @@ pub(super) fn show(
                     for row in rows {
                         let mut index = row;
                         for (g, (ids, label)) in groups.iter().enumerate() {
+                            if g != 2 && ids.is_empty() {
+                                continue;
+                            }
                             let len = if g == 2 && !panel.finished_open {
                                 0
                             } else {
@@ -382,24 +220,15 @@ pub(super) fn show(
                                 ui.allocate_ui(egui::vec2(ui.available_width(), 52.0), |ui| {
                                     ui.add_space(space::MD);
                                     if g == 2 {
-                                        if kit::button(
-                                            Kind::Ghost,
-                                            &format!(
-                                                "{} Finished · {}",
-                                                if panel.finished_open { "⌄" } else { "›" },
-                                                ids.len()
-                                            ),
-                                        )
-                                        .show(ui)
-                                        .clicked()
-                                        {
+                                        if finished_row(ui, ids.len(), panel.finished_open) {
                                             panel.finished_open = !panel.finished_open;
                                         }
                                     } else {
+                                        let count = ids.len().to_string();
                                         kit::section_header(
                                             ui,
                                             label,
-                                            Some(&ids.len().to_string()),
+                                            if dead { None } else { Some(&count) },
                                             |_| {},
                                         );
                                     }
@@ -408,42 +237,7 @@ pub(super) fn show(
                             }
                             if index <= len {
                                 let thread = &model.threads[&ids[index - 1]];
-                                let r = kit::row(
-                                    ui,
-                                    kit::Row {
-                                        title: &thread.title,
-                                        subtitle: Some(&thread.preview),
-                                        selected: false,
-                                        hovered: false,
-                                        height: 52.0,
-                                    },
-                                    |ui| {
-                                        kit::dot(
-                                            ui,
-                                            if g == 0 {
-                                                Tone::Warning
-                                            } else if g == 1 {
-                                                Tone::Info
-                                            } else {
-                                                Tone::Success
-                                            },
-                                        );
-                                    },
-                                    |ui| {
-                                        kit::text_line(
-                                            ui,
-                                            "›",
-                                            ty::UI,
-                                            tokens::of(ui).p.text_tertiary,
-                                        );
-                                        kit::text_line(
-                                            ui,
-                                            &model::age(now, thread.messages.last().unwrap().at_ms),
-                                            ty::SMALL,
-                                            tokens::of(ui).p.text_tertiary,
-                                        );
-                                    },
-                                );
+                                let r = thread_row(ui, thread, g, dead, now);
                                 if r.clicked() {
                                     panel.thread = Some(thread.id.clone());
                                 }
@@ -497,17 +291,12 @@ fn message_text(ui: &mut egui::Ui, message: &str, text: &str, collapsible: bool)
                 .map_or(text.len(), |(i, _)| i),
         );
     if !collapsible || cut == text.len() {
-        kit::text(ui, text, ty::BODY, tokens::of(ui).p.text);
+        dwarf_text(ui, text);
         return;
     }
     let id = ui.id().with(("message-expanded", message));
     let expanded = ui.data_mut(|d| d.get_temp::<bool>(id)).unwrap_or(false);
-    kit::text(
-        ui,
-        if expanded { text } else { &text[..cut] },
-        ty::BODY,
-        tokens::of(ui).p.text,
-    );
+    dwarf_text(ui, if expanded { text } else { &text[..cut] });
     if kit::button(
         Kind::Ghost,
         if expanded {
@@ -539,6 +328,17 @@ fn composer(
         .inner_margin(egui::Margin::same(space::SM as i8))
         .show(ui, |ui| {
             let mut send = false;
+            let pictures = panel.drafts.entry(key.into()).or_default().pictures.clone();
+            for path in pictures {
+                if picture(ui, panel, &path, true) {
+                    panel
+                        .drafts
+                        .get_mut(key)
+                        .unwrap()
+                        .pictures
+                        .retain(|p| p != &path);
+                }
+            }
             ui.horizontal(|ui| {
                 if kit::icon_button(icons::PAPERCLIP)
                     .show(ui)
@@ -557,6 +357,7 @@ fn composer(
                         .desired_rows(1)
                         .desired_width(width)
                         .frame(egui::Frame::NONE)
+                        .vertical_align(egui::Align::Center)
                         .return_key(Some(egui::KeyboardShortcut::new(
                             egui::Modifiers::SHIFT,
                             egui::Key::Enter,
@@ -594,17 +395,6 @@ fn composer(
                     .inner
                     .clicked();
             });
-            let pictures = panel.drafts[key].pictures.clone();
-            for path in pictures {
-                if picture(ui, panel, &path, true) {
-                    panel
-                        .drafts
-                        .get_mut(key)
-                        .unwrap()
-                        .pictures
-                        .retain(|p| p != &path);
-                }
-            }
             if send {
                 panel.submit(dwarf, key, parent);
             }
@@ -636,9 +426,9 @@ fn picture(ui: &mut egui::Ui, panel: &mut Panel, path: &std::path::Path, removab
             ui.label(error);
         }
         if removable {
-            remove = kit::button(Kind::Ghost, "Remove")
-                .small()
+            remove = kit::icon_button(icons::X)
                 .show(ui)
+                .on_hover_text("Remove picture")
                 .clicked();
         }
     });
@@ -656,4 +446,411 @@ fn picture_name(path: &std::path::Path) -> String {
     } else {
         name.into_owned()
     }
+}
+
+fn status_card(ui: &mut egui::Ui, panel: &mut Panel, d: &model::Dwarf, now: i64) {
+    if let Some(status) = d.statuses.last() {
+        let response = kit::card_frame(ui.ctx())
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.style_mut().interaction.selectable_labels = false;
+                ui.horizontal(|ui| {
+                    kit::icon_text(ui, icons::SPARKLE, 16.0, tokens::of(ui).p.accent_text);
+                    kit::text(
+                        ui,
+                        &format!("Status · {}", model::age(now, status.at_ms)),
+                        ty::SMALL,
+                        tokens::of(ui).p.text_tertiary,
+                    );
+                    kit::icon_text(
+                        ui,
+                        if panel.statuses_open {
+                            icons::CARET_DOWN
+                        } else {
+                            icons::ARROW_RIGHT
+                        },
+                        16.0,
+                        tokens::of(ui).p.accent_text,
+                    );
+                });
+                kit::text(ui, &status.text, ty::BODY, tokens::of(ui).p.text);
+            })
+            .response;
+        if ui
+            .interact(
+                response.rect,
+                ui.id().with("status-history"),
+                egui::Sense::click(),
+            )
+            .clicked()
+        {
+            panel.statuses_open = !panel.statuses_open;
+        }
+        if panel.statuses_open {
+            egui::ScrollArea::vertical()
+                .id_salt("statuses")
+                .max_height(160.0)
+                .show_rows(ui, 28.0, d.statuses.len().saturating_sub(1), |ui, rows| {
+                    for i in rows {
+                        let s = &d.statuses[d.statuses.len() - 2 - i];
+                        status_history_row(ui, &s.text, &model::age(now, s.at_ms));
+                    }
+                });
+        }
+    }
+}
+
+fn dwarf_text(ui: &mut egui::Ui, text: &str) {
+    let (first, rest) = text.split_once('\n').unwrap_or((text, ""));
+    let t = tokens::of(ui);
+    kit::text(
+        ui,
+        first,
+        ty::BODY.weight(tokens::Weight::Semibold),
+        t.p.text,
+    );
+    if !rest.is_empty() {
+        kit::text(ui, rest, ty::BODY, t.p.text);
+    }
+}
+
+fn thread_message(
+    ui: &mut egui::Ui,
+    panel: &mut Panel,
+    thread: &model::Thread,
+    message: &crate::messages::Message,
+    name: &str,
+    dead: bool,
+    now: i64,
+) {
+    let model = panel.model.clone();
+    let t = tokens::of(ui);
+    ui.add_space(space::XL);
+    if message.from == KARL {
+        let parent_choices = message
+            .reply_to
+            .as_ref()
+            .and_then(|id| model.choices.get(id));
+        super::karl_bubble(ui, &model::age(now, message.at_ms), |ui| {
+            kit::text(
+                ui,
+                super::choices::display_reply(&message.text, parent_choices),
+                ty::BODY,
+                t.p.text,
+            );
+            for path in &message.attachments {
+                picture(ui, panel, path, false);
+            }
+            let line = model
+                .delivery_lines
+                .get(&message.id)
+                .map(|s| s.replace("{dwarf}", name))
+                .unwrap_or_else(|| "Saved. Waiting to deliver.".into());
+            kit::text(ui, &line, ty::SMALL, t.p.text_tertiary);
+            if !dead
+                && panel.delivery_override_allowed
+                && model
+                    .deliveries
+                    .get(&message.id)
+                    .is_some_and(|d| d.can_send_anyway())
+                && ui
+                    .add_enabled_ui(!panel.approving.contains(&message.id), |ui| {
+                        kit::button(Kind::Secondary, "Send anyway").show(ui)
+                    })
+                    .inner
+                    .clicked()
+            {
+                panel.approving.insert(message.id.clone());
+                panel.outbox.push(Command::SendAnyway(message.id.clone()));
+            }
+        });
+        return;
+    }
+    kit::text(
+        ui,
+        &format!("{name} {}", model::age(now, message.at_ms)),
+        ty::SMALL,
+        t.p.text_tertiary,
+    );
+    let choices = model.choices.get(&message.id);
+    let text = choices.map_or(message.text.as_str(), |c| c.question.as_str());
+    let command = message
+        .action
+        .as_deref()
+        .filter(|_| message.action_type.as_deref() == Some("command"));
+    let text = command
+        .and_then(|c| text.strip_suffix(c))
+        .unwrap_or(text)
+        .trim_end();
+    message_text(ui, &message.id, text, choices.is_none());
+    let waiting = !dead && thread.waiting.as_deref() == Some(&message.id);
+    if waiting && let Some(choices) = choices {
+        ui.add_space(space::SM);
+        ui.horizontal_wrapped(|ui| {
+            for (i, option) in choices.options.iter().enumerate() {
+                let (answer, recommended) = super::choices::clean(option);
+                let key = [
+                    egui::Key::Num1,
+                    egui::Key::Num2,
+                    egui::Key::Num3,
+                    egui::Key::Num4,
+                    egui::Key::Num5,
+                    egui::Key::Num6,
+                    egui::Key::Num7,
+                    egui::Key::Num8,
+                    egui::Key::Num9,
+                ][i];
+                let enabled = !panel.pending.contains_key(&thread.id);
+                let shortcut = enabled
+                    && !panel.shortcuts_blocked
+                    && !ui.ctx().text_edit_focused()
+                    && !egui::Popup::is_any_open(ui.ctx())
+                    && ui.ctx().memory(|m| m.top_modal_layer().is_none())
+                    && ui.input_mut(|input| input.consume_key(egui::Modifiers::NONE, key));
+                let mut job = kit::job(ui.ctx(), answer, ty::LABEL, t.p.text, f32::INFINITY);
+                if recommended {
+                    job.append(
+                        " recommended",
+                        0.0,
+                        egui::TextFormat {
+                            font_id: ty::SMALL.resolve(ui.ctx()),
+                            color: t.p.accent_text,
+                            ..Default::default()
+                        },
+                    );
+                }
+                let clicked = ui
+                    .add_enabled(
+                        enabled,
+                        egui::Button::new(job)
+                            .wrap()
+                            .fill(if recommended {
+                                t.tone_bg(Tone::Accent)
+                            } else {
+                                t.p.raised
+                            })
+                            .stroke(egui::Stroke::new(
+                                1.0,
+                                if recommended { t.p.accent } else { t.p.border },
+                            ))
+                            .corner_radius(tokens::radius::MD),
+                    )
+                    .clicked();
+                if clicked || shortcut {
+                    panel.drafts.entry(thread.id.clone()).or_default().text = answer.to_owned();
+                    panel.submit(&thread.dwarf, &thread.id, Some(message.id.clone()));
+                }
+            }
+        });
+    }
+    if let Some(url) = &message.url {
+        ui.hyperlink(url);
+    }
+    if let Some(action) = &message.action {
+        if command.is_some() {
+            command_box(ui, action);
+        } else if !message.text.contains(action) && message.url.as_ref() != Some(action) {
+            if message.action_type.as_deref() == Some("link") {
+                ui.hyperlink(action);
+            } else {
+                kit::text(ui, action, ty::SMALL, t.p.text_secondary);
+            }
+        }
+    }
+    for path in &message.attachments {
+        picture(ui, panel, path, false);
+    }
+    if waiting && message.kind == "todo" {
+        ui.horizontal_wrapped(|ui| {
+            if kit::button(Kind::Primary, "Done").show(ui).clicked() {
+                panel.drafts.entry(thread.id.clone()).or_default().text = "Done".into();
+                panel.submit(&thread.dwarf, &thread.id, Some(message.id.clone()));
+            }
+            if let Some(command) = command
+                && kit::button(Kind::Secondary, "Run in terminal")
+                    .show(ui)
+                    .clicked()
+            {
+                panel.outbox.push(Command::Run {
+                    dwarf: thread.dwarf.clone(),
+                    command: command.into(),
+                });
+            }
+        });
+    }
+}
+
+fn command_box(ui: &mut egui::Ui, command: &str) {
+    let t = tokens::of(ui);
+    egui::Frame::new()
+        .fill(t.p.sunken)
+        .stroke(t.hairline())
+        .corner_radius(tokens::radius::MD)
+        .inner_margin(egui::Margin::same(space::MD as i8))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal(|ui| {
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if kit::icon_button(icons::COPY)
+                        .show(ui)
+                        .on_hover_text("Copy command")
+                        .clicked()
+                    {
+                        ui.ctx().copy_text(command.into());
+                    }
+                    let width = ui.available_width();
+                    ui.allocate_ui_with_layout(
+                        egui::vec2(width, ty::MONO.line_height.unwrap_or(19.0)),
+                        egui::Layout::top_down(egui::Align::Min),
+                        |ui| {
+                            kit::text(ui, command, ty::MONO, t.p.text);
+                        },
+                    );
+                });
+            });
+        });
+}
+
+fn truncated(
+    ui: &egui::Ui,
+    text: &str,
+    font: tokens::Font,
+    color: egui::Color32,
+    width: f32,
+) -> std::sync::Arc<egui::Galley> {
+    let mut job = kit::job(ui.ctx(), text, font, color, width);
+    job.wrap = egui::text::TextWrapping::truncate_at_width(width.max(0.0));
+    ui.painter().layout_job(job)
+}
+
+fn thread_row(
+    ui: &mut egui::Ui,
+    thread: &model::Thread,
+    group: usize,
+    dead: bool,
+    now: i64,
+) -> egui::Response {
+    let t = tokens::of(ui);
+    let (rect, response) =
+        ui.allocate_exact_size(egui::vec2(ui.available_width(), 52.0), egui::Sense::click());
+    if response.hovered() {
+        ui.painter()
+            .rect_filled(rect, tokens::radius::SM, t.p.hover);
+    }
+    let time = kit::galley(
+        ui,
+        &model::age(now, thread.messages.last().unwrap().at_ms),
+        ty::SMALL,
+        t.p.text_tertiary,
+    );
+    let x = rect.left() + space::XXXL;
+    let width = rect.width() - space::XXXL - time.size().x - space::XL;
+    let title = truncated(ui, &thread.title, ty::LABEL, t.p.text, width);
+    let preview = if dead && group == 0 {
+        "Never answered"
+    } else {
+        &thread.preview
+    };
+    let y = if preview.is_empty() {
+        rect.center().y - title.size().y / 2.0
+    } else {
+        rect.top() + space::MD
+    };
+    let center = y + title.size().y / 2.0;
+    ui.painter().galley(egui::pos2(x, y), title, t.p.text);
+    ui.painter().galley(
+        egui::pos2(rect.right() - time.size().x, center - time.size().y / 2.0),
+        time,
+        t.p.text_tertiary,
+    );
+    let glyph = if group == 2 {
+        icons::CHECK
+    } else if thread.messages[0].kind == "todo" {
+        icons::KEY
+    } else {
+        icons::QUESTION
+    };
+    ui.painter().text(
+        egui::pos2(rect.left() + 8.0, center),
+        egui::Align2::CENTER_CENTER,
+        glyph,
+        egui::FontId::new(16.0, icons::regular_family(ui.ctx())),
+        if group == 0 && !dead {
+            t.p.accent_text
+        } else {
+            t.p.text_tertiary
+        },
+    );
+    if !preview.is_empty() {
+        let galley = truncated(
+            ui,
+            preview,
+            ty::SMALL,
+            t.p.text_tertiary,
+            rect.width() - space::XXXL,
+        );
+        ui.painter()
+            .galley(egui::pos2(x, y + 20.0), galley, t.p.text_tertiary);
+    }
+    response
+}
+
+fn status_history_row(ui: &mut egui::Ui, text: &str, age: &str) {
+    let t = tokens::of(ui);
+    let (rect, _) =
+        ui.allocate_exact_size(egui::vec2(ui.available_width(), 28.0), egui::Sense::hover());
+    let time = kit::galley(ui, age, ty::SMALL, t.p.text_tertiary);
+    let text = truncated(
+        ui,
+        text,
+        ty::SMALL,
+        t.p.text_secondary,
+        rect.width() - time.size().x - 44.0,
+    );
+    ui.painter().galley(
+        egui::pos2(rect.left() + 14.0, rect.center().y - text.size().y / 2.0),
+        text,
+        t.p.text_secondary,
+    );
+    ui.painter().galley(
+        egui::pos2(
+            rect.right() - 14.0 - time.size().x,
+            rect.center().y - time.size().y / 2.0,
+        ),
+        time,
+        t.p.text_tertiary,
+    );
+}
+
+fn finished_row(ui: &mut egui::Ui, count: usize, open: bool) -> bool {
+    let t = tokens::of(ui);
+    let (rect, response) =
+        ui.allocate_exact_size(egui::vec2(ui.available_width(), 28.0), egui::Sense::click());
+    let glyph = if open {
+        icons::CARET_DOWN
+    } else {
+        icons::ARROW_RIGHT
+    };
+    ui.painter().text(
+        egui::pos2(rect.left() + 8.0, rect.center().y),
+        egui::Align2::CENTER_CENTER,
+        glyph,
+        egui::FontId::new(16.0, icons::regular_family(ui.ctx())),
+        t.p.text_tertiary,
+    );
+    let text = kit::galley(
+        ui,
+        &format!("Finished {count}"),
+        ty::LABEL,
+        t.p.text_secondary,
+    );
+    ui.painter().galley(
+        egui::pos2(
+            rect.left() + space::XXXL,
+            rect.center().y - text.size().y / 2.0,
+        ),
+        text,
+        t.p.text_secondary,
+    );
+    response.clicked()
 }
