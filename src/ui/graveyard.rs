@@ -538,6 +538,7 @@ pub struct GraveyardModal {
     running: Vec<(String, Act)>,
     recovery_busy: bool,
     consulting: Option<Consulting>,
+    requested_resurrection: Option<String>,
     /// The ghost whose Forget waits for confirmation, and whether its epitaph is kept.
     forgetting: Option<(String, bool)>,
     /// How the last pin or forget went.
@@ -572,6 +573,7 @@ impl GraveyardModal {
             running: Vec::new(),
             recovery_busy: false,
             consulting: None,
+            requested_resurrection: None,
             forgetting: None,
             notice: None,
             acting,
@@ -588,6 +590,21 @@ impl GraveyardModal {
     /// Opens the window, at `ghost` when one is given.
     pub fn request(&mut self, ghost: Option<String>) {
         self.requested = Some(ghost);
+    }
+
+    /// Open the existing consultation form without sending a question.
+    pub fn request_consult(&mut self, ghost: String) {
+        self.request(Some(ghost.clone()));
+        self.consulting = Some(Consulting {
+            ghost_id: ghost,
+            ..Default::default()
+        });
+    }
+
+    /// Open the existing resurrection plan; the real summon still needs confirmation.
+    pub fn request_resurrect(&mut self, ghost: String) {
+        self.request(Some(ghost.clone()));
+        self.requested_resurrection = Some(ghost);
     }
 
     pub fn is_summoning(&self) -> bool {
@@ -908,7 +925,12 @@ impl GraveyardModal {
         let archived = grave.entry.archived_at_ms.is_some();
         let mut asked = None;
         let mut cancelled = false;
-        let mut summon = None;
+        let mut summon = if !summoning && self.requested_resurrection.as_ref() == Some(&id) {
+            self.requested_resurrection = None;
+            Some(Mode::Resurrect)
+        } else {
+            None
+        };
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing = vec2(space::SM, space::SM);
             for (mode, label, hover) in [

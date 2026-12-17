@@ -26,6 +26,7 @@ mod lifecycle;
 mod linear;
 mod lorekeeper;
 mod mail;
+mod messages;
 mod needs;
 mod notifications;
 mod palette;
@@ -212,6 +213,7 @@ pub struct StrongholdApp {
     whip_now: whip_now::WhipNowState,
     mail_wake: mail::MailWake,
     correspondence: correspondence::Correspondence,
+    messages: messages::Messages,
     /// "New dwarf…" dialog, spawns in flight and the new node to select.
     spawn: spawn::AppSpawn,
     /// ⌘E push-to-talk dictation.
@@ -322,7 +324,7 @@ impl StrongholdApp {
             king: ui::king::KingPanel::default(),
             gates: gates::AppGates::default(),
             actions,
-            input: ui::terminal::InputPanelState::default(),
+            input: ui::terminal::InputPanelState::with_messages(),
             whip,
             whip_status: WhipStatus::default(),
             whip_log: ui::whip_log::WhipLog::default(),
@@ -374,6 +376,7 @@ impl StrongholdApp {
             whip_now: whip_now::WhipNowState::default(),
             mail_wake: mail::MailWake::default(),
             correspondence: correspondence::Correspondence::new(crate::claude::hook::data_dir()),
+            messages: messages::Messages::new(crate::claude::hook::data_dir(), cc.egui_ctx.clone()),
             spawn: spawn::AppSpawn::start(ctx),
             dictation: dictation::AppDictation::new(ctx),
             talk,
@@ -1633,6 +1636,7 @@ impl eframe::App for StrongholdApp {
         self.poll_envoy();
         self.poll_mail();
         self.poll_correspondence();
+        self.poll_messages(ctx);
         self.linear.poll();
         self.poll_envoy_visuals(ctx);
         self.poll_lorekeeper(ctx);
@@ -1726,6 +1730,7 @@ impl eframe::App for StrongholdApp {
         if let Some(result) = self.graveyard_panel.take_summon_result() {
             self.graveyard_summon_result(result);
         }
+        self.messages_window(ui.ctx());
         self.talk_ui(ui.ctx());
         self.dictation_frame(ui.ctx());
         self.sync_voice_target(ui.ctx());

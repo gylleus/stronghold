@@ -721,6 +721,9 @@ fn actions(
         },
     );
     if clicked.open_screen {
+        if let Some(panel) = state.messages.as_mut() {
+            panel.active = false;
+        }
         state.show_screen = true;
         state.show_scrollback = false;
     }

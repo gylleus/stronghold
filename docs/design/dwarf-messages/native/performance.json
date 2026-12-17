@@ -1,0 +1,11 @@
+{
+  "messages": 2000,
+  "frames": 200,
+  "projection_ms": 21.601125,
+  "median_layout_ms": 0.6195,
+  "p95_layout_ms": 0.976792,
+  "max_layout_ms": 1.3473330000000001,
+  "p95_needs_projection_ms": 3.800166,
+  "renderer": "real terminal_panel, headless wgpu, 2x dark/light captures",
+  "live_data_used": false
+}

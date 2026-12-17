@@ -131,7 +131,8 @@ impl Store {
                 || w.view.deliveries.get(id) != Some(held)
                 || m.from != KARL
                 || m.kind == "chat"
-                || w.view.latest(m.dwarf()) != format!("term:{}", binding.target.handle)
+                || !held.still_addressed(self, m)
+                || w.view.latest(held.recipient(m)) != format!("term:{}", binding.target.handle)
             {
                 return Err(io::Error::other("message or terminal changed"));
             }

@@ -12,6 +12,7 @@
 //! includes that same message in each relevant thread. Message ids are permanent.
 mod anyway;
 mod attachments;
+mod cards;
 mod delivery;
 mod guard;
 mod turn;
@@ -42,7 +43,7 @@ pub struct Message {
     pub at_ms: i64,
     pub from: String,
     pub to: String,
-    /// question, blocked, todo, done, notify, finish, message, reply, chat or answer.
+    /// question, blocked, todo, done, notify, finish, message, comment, reply, chat or answer.
     pub kind: String,
     pub text: String,
     pub url: Option<String>,
@@ -88,6 +89,13 @@ pub struct Thread<'a> {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Stage {
+    /// A card note waiting for the lane to become active.
+    Backlog,
+    ToDo,
+    Done,
+    NoOwner,
+    /// Missing card, unreadable board or unknown lane.
+    CardUnavailable,
     Prompt,
     Draft,
     Waking,
@@ -123,6 +131,8 @@ pub struct Delivery {
     typed_into: Option<crate::prompt::PromptTarget>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     typed_started_ms: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    route: Option<Box<cards::Route>>,
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Settlement {
@@ -144,7 +154,15 @@ enum Record {
     Settled(Settlement),
     Imported,
     Link(Link),
-    Joined { id: String, reply_to: String },
+    NamedOwners {
+        matches: cards::NamedOwners,
+    },
+    Joined {
+        id: String,
+        reply_to: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        card: Option<String>,
+    },
 }
 
 #[derive(Default, Debug, Clone)]
@@ -158,6 +176,8 @@ pub struct Snapshot {
     ids: HashMap<String, usize>,
     sources: HashMap<String, String>,
     also_answers: HashMap<String, Vec<String>>,
+    comment_reserved_at: HashMap<String, i64>,
+    named_owners: cards::NamedOwners,
     next: u64,
     imported: bool,
 }
@@ -205,11 +225,21 @@ impl Snapshot {
                 self.settled.entry(s.id.clone()).or_insert(s);
             }
             Record::Delivery(d) => {
+                // Commit the recipient in the same log record as the first attempt.
+                if let Some(target) = &d.typed_into
+                    && let Some(i) = self.ids.get(&d.id)
+                    && self.messages[*i].kind == "comment"
+                    && self.messages[*i].to.is_empty()
+                {
+                    self.messages[*i].to = format!("term:{}", target.handle);
+                    self.comment_reserved_at.insert(d.id.clone(), d.at_ms);
+                }
                 self.deliveries.insert(d.id.clone(), d);
             }
             Record::Link(l) => self.links.push(l),
             Record::Status(s) => self.statuses.push(s),
-            Record::Joined { id, reply_to } => {
+            Record::NamedOwners { matches } => self.named_owners = matches,
+            Record::Joined { id, reply_to, card } => {
                 if let Some(i) = self.ids.get(&id) {
                     if let Some(first) = &self.messages[*i].reply_to {
                         if *first != reply_to {
@@ -217,6 +247,16 @@ impl Snapshot {
                         }
                     } else {
                         self.messages[*i].reply_to = Some(reply_to);
+                        if let Some(card) = card {
+                            self.messages[*i].card = Some(card.clone());
+                            // Karl can have answered before the turn scanner
+                            // linked this report to its initiating comment.
+                            for child in self.messages.iter_mut().skip(*i + 1) {
+                                if child.from == KARL && child.reply_to.as_ref() == Some(&id) {
+                                    child.card = Some(card.clone());
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -232,6 +272,17 @@ impl Snapshot {
                 .also_answers
                 .get(&message.id)
                 .is_some_and(|ids| ids.iter().any(|id| id == reply_id))
+    }
+    /// Parents of a closing message, including the other inputs from its turn.
+    /// Lets cached readers index shared answers without scanning every reply.
+    pub fn answer_ids<'a>(&'a self, message: &'a Message) -> impl Iterator<Item = &'a str> {
+        message.reply_to.as_deref().into_iter().chain(
+            self.also_answers
+                .get(&message.id)
+                .into_iter()
+                .flatten()
+                .map(String::as_str),
+        )
     }
     /// Only unanswered questions, blockers and todos belong in Needs you.
     pub fn is_open(&self, m: &Message) -> bool {
@@ -447,8 +498,15 @@ impl Store {
                     .view
                     .message(parent)
                     .ok_or_else(|| io::Error::other("unknown message"))?;
-                message.to = p.dwarf().into();
                 message.card = p.card.clone();
+                if p.kind == "comment" && p.to.is_empty() {
+                    // There is no dwarf to reply to yet. Resolve both notes
+                    // independently when the card becomes deliverable.
+                    message.kind = "comment".into();
+                    message.reply_to = None;
+                } else {
+                    message.to = p.dwarf().into();
+                }
             }
             let id = w.add(message)?;
             Ok(w.view.message(&id).unwrap().clone())

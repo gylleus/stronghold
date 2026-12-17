@@ -83,6 +83,22 @@ impl StrongholdApp {
             return;
         };
         let mut fleet = Fleet::capture(data, claude, now);
+        fleet.owners = self
+            .snapshot
+            .iter()
+            .flat_map(|s| &s.nodes)
+            .filter(|n| {
+                n.live
+                    && !n.is_history()
+                    && matches!(
+                        n.kind,
+                        crate::model::NodeKind::Terminal
+                            | crate::model::NodeKind::Coordinator
+                            | crate::model::NodeKind::Worker
+                    )
+            })
+            .filter_map(crate::board::Owner::of)
+            .collect();
         for t in &fleet.terminals {
             let h = &t.handle;
             if self.parking.is_parked(&NodeId::terminal(h)) {

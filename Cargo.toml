@@ -20,6 +20,7 @@ bytemuck = { version = "1", features = ["derive"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
 crossbeam-channel = "0.5"
+arboard = "3.6.1"
 notify = "8.2"
 thiserror = "2"
 anyhow = "1"
@@ -57,7 +58,7 @@ skrifa = "0.44"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "0.6"
-objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSScreen"] }
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSScreen", "NSEvent", "block2"] }
 block2 = "0.6"
 objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSBundle", "NSDictionary", "NSError", "NSObject", "NSString"] }
 objc2-user-notifications = { version = "0.3", default-features = false, features = ["std", "block2", "bitflags", "UNNotification", "UNNotificationContent", "UNNotificationRequest", "UNNotificationResponse", "UNNotificationSettings", "UNNotificationSound", "UNNotificationTrigger", "UNUserNotificationCenter"] }
@@ -68,3 +69,7 @@ debug = "line-tables-only"
 
 [profile.dev.package."*"]
 debug = false
+
+# The Messages reader recovers from panics without taking down the app.
+[profile.release]
+panic = "unwind"

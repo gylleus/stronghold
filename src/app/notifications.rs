@@ -422,7 +422,21 @@ impl StrongholdApp {
                     self.notifications.mark_opened(*id);
                 }
                 // A summary's link is not opened: it is one of several.
-                self.activate_notice(*first, rest.is_empty());
+                let message = self
+                    .notifications
+                    .center
+                    .history
+                    .get(*first)
+                    .is_some_and(|entry| {
+                        entry.target.as_deref().is_some_and(|target| {
+                            self.input.messages.as_ref().is_some_and(|p| {
+                                p.model
+                                    .notice_with_title(target, &entry.title, &entry.message)
+                                    .is_some()
+                            })
+                        })
+                    });
+                self.activate_notice(*first, rest.is_empty() && !message);
                 continue;
             }
             let select = self
@@ -468,6 +482,22 @@ impl StrongholdApp {
         if self.activate_envoy_notice(&entry) {
             return;
         }
+        if open_url && let Some(url) = &entry.url {
+            let node = self.report_link_node(entry.target.as_deref());
+            self.open_agent_link(node.as_ref(), url);
+            return;
+        }
+        if let Some((dwarf, message)) = entry.target.as_deref().and_then(|target| {
+            self.input
+                .messages
+                .as_ref()?
+                .model
+                .notice_with_title(target, &entry.title, &entry.message)
+                .map(|(dwarf, id)| (dwarf.to_owned(), id.to_owned()))
+        }) {
+            self.open_message(&dwarf, &message);
+            return;
+        }
         let target = entry.target.as_deref();
         let node = self.report_link_node(target);
         if open_url && let Some(url) = &entry.url {
@@ -489,6 +519,21 @@ impl StrongholdApp {
             }
             None => {}
         }
+    }
+
+    pub(super) fn clear_message_notices(
+        &mut self,
+        old: &crate::ui::messages::Model,
+        model: &crate::ui::messages::Model,
+    ) {
+        let changed = self.notifications.center.history.mark_read_where(|entry| {
+            entry
+                .target
+                .as_deref()
+                .and_then(|target| model.notice_with_title(target, &entry.title, &entry.message))
+                .is_some_and(|(_, id)| old.is_open(id) && !model.is_open(id))
+        });
+        self.notifications.dirty |= changed > 0;
     }
 
     fn apply_notice_action(&mut self, action: NoticeAction) {

@@ -158,12 +158,11 @@ impl Envelope {
         }
         let now = crate::control::server::now_ms();
         let check = || {
-            if view.latest(m.dwarf()) != format!("term:{}", self.target.handle)
+            if view.latest(self.delivery.recipient(m)) != format!("term:{}", self.target.handle)
                 || (self.delivery.approved().is_none()
-                    && self
-                        .cursor
-                        .as_ref()
-                        .is_none_or(|c| view.session(&view.latest(m.dwarf())) != Some(&c.session)))
+                    && self.cursor.as_ref().is_none_or(|c| {
+                        view.session(&view.latest(self.delivery.recipient(m))) != Some(&c.session)
+                    }))
                 || now >= self.delivery.at_ms + 15_000
             {
                 return Err(Stage::Unverified);
@@ -177,7 +176,7 @@ impl Envelope {
                 .delivery
                 .receipt(
                     // A previous ordinary attempt did not carry an override id.
-                    &view.payload(m).ok_or(Stage::Unverified)?,
+                    &view.payload(m, &self.delivery).ok_or(Stage::Unverified)?,
                     m.at_ms,
                     now,
                     self.cursor.as_ref().map(|c| c.path.as_path()),
@@ -282,17 +281,21 @@ impl Envelope {
                 .deliveries
                 .get(id)
                 .is_some_and(|d| d.attempts >= delivery::MAX_ATTEMPTS)
+                || !self.delivery.still_addressed(store, m)
                 || w.view.settled.contains_key(id)
                 || w.view.deliveries.get(id) != self.previous.as_ref()
-                || w.view.replaced(&w.view.latest(m.dwarf()), m)
-                || w.view.latest(m.dwarf()) != format!("term:{}", self.target.handle)
+                || w.view
+                    .replaced(&w.view.latest(self.delivery.recipient(m)), m)
+                || w.view.latest(self.delivery.recipient(m))
+                    != format!("term:{}", self.target.handle)
                 || now >= self.delivery.at_ms + 15_000
             {
                 return Ok(None);
             }
             let mut d = self.delivery.clone();
             if let Some(cursor) = &self.cursor {
-                if w.view.session(&w.view.latest(m.dwarf())) != Some(&cursor.session)
+                if w.view.session(&w.view.latest(self.delivery.recipient(m)))
+                    != Some(&cursor.session)
                     || d.approved().is_some()
                 {
                     return Ok(None);
