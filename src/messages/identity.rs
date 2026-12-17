@@ -13,6 +13,8 @@ pub struct Link {
     pub at_ms: i64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     hook: Option<Hook>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    replaced_at: Option<i64>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -26,6 +28,7 @@ pub(super) struct Hook {
 pub(super) struct Live {
     pub node: String,
     pub session: Option<String>,
+    started: Option<i64>,
     hook: Option<Hook>,
 }
 
@@ -45,6 +48,7 @@ impl Live {
         Self {
             node: format!("term:{}", t.handle),
             session,
+            started: t.agent_started_ms,
             hook,
         }
     }
@@ -77,6 +81,18 @@ impl Snapshot {
         let node = self.latest(dwarf);
         let handle = node.strip_prefix("term:")?;
         terminals.iter().find(|t| t.handle == handle)
+    }
+    /// Restarting the CLI in place can start a different dwarf. A fresh
+    /// conversation is addressable, but it never inherits the old outbox.
+    pub(super) fn replaced(&self, node: &str, m: &Message) -> bool {
+        let addressed = m
+            .reply_to
+            .as_deref()
+            .and_then(|id| self.message(id))
+            .unwrap_or(m);
+        self.links.iter().any(|l| {
+            l.replaced_at.is_some_and(|at| addressed.at_ms < at) && self.latest(&l.new) == node
+        })
     }
     pub fn session(&self, node: &str) -> Option<&str> {
         self.links.iter().rev().find_map(|l| {
@@ -113,6 +129,7 @@ impl Write<'_> {
                 .map(str::to_owned),
             at_ms,
             hook: None,
+            replaced_at: None,
         }))
     }
 }
@@ -178,23 +195,30 @@ impl Store {
                     continue;
                 }
                 let previous = w.view.session(node);
-                if let Some(hook) = &entry.hook {
-                    let prior = w
-                        .view
-                        .links
-                        .iter()
-                        .rev()
-                        .find(|l| l.new == *node && l.hook.is_some());
-                    if previous == Some(session)
-                        && prior.is_some_and(|l| l.hook.as_ref() == Some(hook))
-                    {
+                let prior = w.view.links.iter().rev().find(|l| l.new == *node);
+                let changed = previous.is_some_and(|old| old != session);
+                let same_cli = entry.hook.is_some() && prior.is_some_and(|l| l.hook == entry.hook);
+                if changed && !same_cli {
+                    // Only a proven new process can replace a pinned session.
+                    let Some(start) = entry
+                        .started
+                        .filter(|at| prior.is_some_and(|l| *at > l.at_ms))
+                    else {
                         continue;
-                    }
-                    // A change of session on the same CLI (/clear) is authoritative.
-                    // A replacement process is not a continuation of that dwarf.
-                    if previous.is_some_and(|old| old != session)
-                        && !prior.is_some_and(|l| l.hook.as_ref() == Some(hook))
-                    {
+                    };
+                    w.push(Record::Link(Link {
+                        old: node.clone(),
+                        new: node.clone(),
+                        old_session: previous.map(str::to_owned),
+                        new_session: entry.session.clone(),
+                        at_ms: now,
+                        hook: entry.hook.clone(),
+                        replaced_at: Some(start),
+                    }))?;
+                    continue;
+                }
+                if let Some(hook) = &entry.hook {
+                    if previous == Some(session) && same_cli {
                         continue;
                     }
                     if previous.is_none() {
@@ -222,6 +246,7 @@ impl Store {
                         new_session: Some(session.to_owned()),
                         at_ms: now,
                         hook: Some(hook.clone()),
+                        replaced_at: None,
                     }))?;
                 } else if previous.is_none() {
                     w.link(node, node, Some(session), now)?;

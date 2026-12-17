@@ -2,7 +2,7 @@
 //! Never infer identity from the screen, a display name or a node state.
 use super::*;
 use crate::{
-    claude::{HookMappings, hook},
+    claude::hook,
     orca::{
         AgentIdentity, OrcaClient, ReadSource, Terminal, TerminalRead, TerminalStatus,
         processes::AgentProcess,
@@ -40,39 +40,37 @@ impl Envelope {
             .terminals
             .iter()
             .find(|t| t.handle == self.target.handle)
-            .ok_or(Stage::Unverified)?;
+            .ok_or(Stage::Unverified)?
+            .clone();
+        list.terminals.retain(|other| {
+            other.handle == t.handle
+                || (self.target.agent == AgentIdentity::Codex
+                    && other.worktree_path == t.worktree_path
+                    && other.effective_identity() == Some(&AgentIdentity::Codex))
+        });
         if self.started_ms != t.agent_started_ms
             || (self.target.agent == AgentIdentity::Codex && t.agent_started_ms.is_none())
         {
             return Err(Stage::Unverified);
         }
         if let Some(binding) = self.delivery.approved() {
-            return (binding.target == self.target && binding.matches(t))
+            return (binding.target == self.target && binding.matches(&t))
                 .then_some(())
                 .ok_or(Stage::Unverified);
         }
-        let session = match self.target.agent {
-            AgentIdentity::Claude => {
-                let hooks = hook::load_hook_mappings(&dir.join(hook::SESSION_MAP_FILE));
-                let pane = HookMappings::pane_key(t).ok_or(Stage::Unverified)?;
-                hooks.by_pane_key.get(&pane).cloned()
-            }
-            AgentIdentity::Codex => {
-                crate::codex::RolloutLocator::new(crate::codex::default_sessions_root())
-                    .map_terminals(&list.terminals, crate::control::server::now_ms())
-                    .remove(&t.handle)
-                    .filter(|m| {
-                        !m.ambiguous
-                            && self
-                                .cursor
-                                .as_ref()
-                                .is_some_and(|c| m.rollout.path == c.path)
-                    })
-                    .map(|m| m.rollout.session_id)
-            }
-            _ => None,
+        let recent = if self.target.agent == AgentIdentity::Codex {
+            crate::codex::RolloutLocator::new(crate::codex::default_sessions_root())
+                .for_terminals(&list.terminals, crate::control::server::now_ms())
+        } else {
+            vec![]
         };
-        if !self.same_session(t, session.as_deref()) {
+        let sessions = Sessions::scan(&list.terminals, &dir.join(hook::SESSION_MAP_FILE), recent);
+        let session = sessions
+            .verified
+            .get(&t.handle)
+            .filter(|(_, path)| self.cursor.as_ref().is_some_and(|c| c.path == *path))
+            .map(|(id, _)| id);
+        if !self.same_session(&t, session.map(String::as_str)) {
             return Err(Stage::Unverified);
         }
         Ok(())
@@ -136,13 +134,7 @@ impl Envelope {
         }
         // A working CLI can still queue a line. Its spinner alone does not
         // disqualify an otherwise empty composer.
-        let rows: Vec<_> = screen
-            .tail
-            .iter()
-            .filter(|l| !crate::detect::is_spinner_row(l))
-            .cloned()
-            .collect();
-        match crate::detect::composer_state(&rows, agent) {
+        match crate::detect::composer_state(&screen.tail[row..], agent) {
             crate::detect::ComposerState::Empty => Ok(()),
             crate::detect::ComposerState::Text => Err(Stage::Draft),
             crate::detect::ComposerState::Absent => Err(Stage::Prompt),
@@ -184,11 +176,12 @@ impl Envelope {
             if self
                 .delivery
                 .receipt(
-                    &self.text,
+                    // A previous ordinary attempt did not carry an override id.
+                    &view.payload(m).ok_or(Stage::Unverified)?,
                     m.at_ms,
                     now,
                     self.cursor.as_ref().map(|c| c.path.as_path()),
-                    Some(&self.target),
+                    Some((&self.target, self.started_ms)),
                 )
                 .map_err(|_| Stage::Unverified)?
                 .is_some()
@@ -285,8 +278,13 @@ impl Envelope {
             let Some(m) = w.view.message(id) else {
                 return Ok(None);
             };
-            if w.view.settled.contains_key(id)
+            if w.view
+                .deliveries
+                .get(id)
+                .is_some_and(|d| d.attempts >= delivery::MAX_ATTEMPTS)
+                || w.view.settled.contains_key(id)
                 || w.view.deliveries.get(id) != self.previous.as_ref()
+                || w.view.replaced(&w.view.latest(m.dwarf()), m)
                 || w.view.latest(m.dwarf()) != format!("term:{}", self.target.handle)
                 || now >= self.delivery.at_ms + 15_000
             {
@@ -299,7 +297,9 @@ impl Envelope {
                 {
                     return Ok(None);
                 }
-                if d.typed_into.as_ref() != Some(&self.target) {
+                if d.typed_into.as_ref() != Some(&self.target)
+                    || d.typed_started_ms != self.started_ms
+                {
                     d.cursors.retain(|c| c.path != cursor.path);
                 }
                 if !d
@@ -321,14 +321,15 @@ impl Envelope {
                 d.cursors = candidates;
             }
             d.typed_into = Some(self.target.clone());
+            d.typed_started_ms = self.started_ms;
             d.stage = Stage::Sending;
             d.at_ms = now;
-            let first = if self.target.agent == AgentIdentity::Codex {
+            let receipt_wait = if self.target.agent == AgentIdentity::Codex {
                 120_000_i64
             } else {
                 15_000
             };
-            d.retry_at_ms = now + (first << d.attempts.min(5));
+            d.retry_at_ms = now + receipt_wait;
             d.attempts = d.attempts.saturating_add(1);
             w.push(Record::Delivery(d.clone()))?;
             Ok(Some(d))

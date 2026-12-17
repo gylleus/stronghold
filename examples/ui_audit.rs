@@ -1553,6 +1553,8 @@ fn grave(n: usize, name: &str, age_ms: i64, ending: Ending) -> Grave {
     };
     Grave {
         entry: IndexEntry {
+            archived_at_ms: None,
+            stats: None,
             ghost_id: format!("claude:ghost-{n}"),
             name: Some(name.into()),
             label: format!("task-{n}"),
@@ -1610,6 +1612,7 @@ fn plot() -> Plot {
     graves[2].entry.pinned = true;
     graves[5].entry.pinned = true;
     Plot {
+        archive: vec![],
         graves,
         queued: Vec::new(),
     }

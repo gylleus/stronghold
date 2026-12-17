@@ -320,6 +320,10 @@ pub struct Terminal {
     #[serde(deserialize_with = "boolish")]
     pub writable: bool,
     pub last_output_at: Option<Timestamp>,
+    #[serde(skip)]
+    pub codex_report: Option<super::CodexActivity>,
+    #[serde(skip)]
+    pub codex_rollout: Option<super::CodexActivity>,
     pub preview: Option<String>,
     pub execution_host_id: Option<String>,
     pub agent_identity: Option<AgentIdentity>,
@@ -348,11 +352,11 @@ impl Terminal {
 
     /// Reuse mapped evidence only for the same PTY incarnation.
     pub fn copy_session_identity(&mut self, observed: &Self) {
-        self.session_identity = (self.handle == observed.handle
+        let same = self.handle == observed.handle
             && self.incarnation_id == observed.incarnation_id
-            && self.pty_id == observed.pty_id)
-            .then(|| observed.session_identity.clone())
-            .flatten();
+            && self.pty_id == observed.pty_id;
+        self.codex_rollout = same.then_some(observed.codex_rollout).flatten();
+        self.session_identity = same.then(|| observed.session_identity.clone()).flatten();
     }
 
     /// Branch without the `refs/heads/` prefix.

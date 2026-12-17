@@ -14,7 +14,7 @@ use super::{
 use crate::claude::hook::{SESSION_MAP_FILE, hook_records};
 
 const USAGE: &str = "usage: stronghold graveyard bury --worktree <path> [--label <label>] [--dry-run]\n       \
-                     stronghold graveyard list [--json]\n       \
+                     stronghold graveyard archive (--dry-run | --plan-digest <digest>)\n       stronghold graveyard list [--json]\n       \
                      stronghold graveyard eulogy <ghost_id> [--dry-run]\n       \
                      stronghold graveyard restore <ghost_id>\n\
                      The graveyard is $STRONGHOLD_GRAVEYARD_DIR, else <agents dir>/graveyard.";
@@ -23,6 +23,7 @@ pub fn run_cli(args: &[String]) -> Option<Result<()>> {
     let (cmd, rest) = args.split_first()?;
     (cmd == "graveyard").then(|| match rest.split_first() {
         Some((verb, rest)) if verb == "bury" => bury(rest),
+        Some((verb, rest)) if verb == "archive" => archive(rest),
         Some((verb, rest)) if verb == "list" => list(rest),
         Some((verb, rest)) if verb == "eulogy" => eulogy(rest),
         Some((verb, [ghost_id])) if verb == "restore" => restore(ghost_id),
@@ -32,6 +33,21 @@ pub fn run_cli(args: &[String]) -> Option<Result<()>> {
 
 fn open() -> Result<Graveyard> {
     Graveyard::open(default_root().context("no home directory for the graveyard")?)
+}
+
+fn archive(args: &[String]) -> Result<()> {
+    let yard = open()?;
+    let now = crate::control::server::now_ms();
+    let data = crate::claude::hook::data_dir();
+    match args {
+        [flag] if flag == "--dry-run" => yard.archive_plan(now, &data)?.print(),
+        [flag, digest] if flag == "--plan-digest" && digest.len() == 64 => {
+            let count = yard.archive(now, &data, digest)?;
+            println!("Archived {count} dwarves.");
+        }
+        _ => bail!("{USAGE}"),
+    }
+    Ok(())
 }
 
 fn bury(args: &[String]) -> Result<()> {

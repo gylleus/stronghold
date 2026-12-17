@@ -483,6 +483,17 @@ fn composer_state_reads_the_input_line_off_a_rendered_screen() {
         ComposerState::Absent
     );
     assert_eq!(composer_state(&[], CLAUDE), ComposerState::Absent);
+    for text in [
+        screen!("codex_working_0178.txt"),
+        screen!("codex_working_synthetic.txt"),
+        screen!("codex_working_braille.txt"),
+    ] {
+        assert_eq!(composer_state(&lines(text), CODEX), ComposerState::Absent);
+    }
+    assert_eq!(
+        composer_state(&lines(screen!("codex_idle_0178.txt")), CODEX),
+        ComposerState::Empty
+    );
     assert_eq!(
         composer_state(&lines(screen!("codex_idle.txt")), CODEX),
         ComposerState::Empty,

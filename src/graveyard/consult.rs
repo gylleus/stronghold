@@ -93,6 +93,13 @@ impl Graveyard {
         runner: &Runner,
     ) -> Result<Consultation> {
         let deadline = Instant::now() + runner.deadline;
+        // Share with other consultations until the model exits, including the
+        // time after its private copy has released the graveyard-wide lock.
+        let _consult = store::lock(&self.root, &store::summon_file(ghost_id))?;
+        ensure!(
+            _consult.try_lock_shared().is_ok(),
+            "ghost is being summoned or archived"
+        );
         let ghost = self.existing(ghost_id)?;
         let manifest = &ghost.manifest;
         let pruned = Consultation {

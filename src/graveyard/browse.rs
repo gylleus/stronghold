@@ -31,9 +31,17 @@ const CAUSES: [Cause; 8] = [
     Cause::Snapshot,
 ];
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Scope {
+    Recent,
+    Archive,
+    All,
+}
+
 /// Which ghosts a listing returns, newest death first.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Filter {
+    pub scope: Scope,
     /// Case-insensitive text in the name, label, repo, branch, summary or eulogy.
     pub query: Option<String>,
     /// The repo name, case-insensitive.
@@ -116,6 +124,7 @@ pub struct GhostLine {
     /// The eulogy's first line whenever one exists, else the summary.
     pub headline: String,
     pub eulogy: EulogyState,
+    pub archived_at_ms: Option<i64>,
     pub soul_kept: bool,
     pub pinned: bool,
 }
@@ -138,6 +147,7 @@ impl GhostLine {
             prs: manifest.map(|m| m.links.prs.clone()).unwrap_or_default(),
             headline,
             eulogy: entry.eulogy,
+            archived_at_ms: entry.archived_at_ms,
             soul_kept: entry.soul_kept,
             pinned: entry.pinned,
         }
@@ -167,7 +177,9 @@ pub struct GhostView {
     pub sessions: Vec<SessionView>,
     pub previous_ghost: Option<String>,
     pub pinned: bool,
+    pub archived_at_ms: Option<i64>,
     pub soul_kept: bool,
+    pub stats: Option<super::ArchiveStats>,
     pub soul_bytes: u64,
     pub eulogy: EulogyState,
     pub summary: String,
@@ -229,6 +241,8 @@ impl From<&Manifest> for GhostView {
             sessions: m.sessions.iter().map(SessionView::from).collect(),
             previous_ghost: m.previous_ghost.clone(),
             pinned: m.pinned,
+            archived_at_ms: m.archived_at_ms,
+            stats: m.stats,
             soul_kept: m.soul_kept,
             soul_bytes: m.soul_bytes,
             eulogy: m.eulogy,
@@ -251,16 +265,26 @@ impl Graveyard {
     /// The living ghosts `filter` admits, newest death first. A ghost whose folder is gone or
     /// unreadable is still listed from its index line.
     pub fn lines(&self, filter: &Filter) -> Result<Vec<GhostLine>> {
-        let query = filter.query.as_deref().map(str::to_lowercase);
+        self.search(filter).map(|(lines, _)| lines)
+    }
+
+    pub(super) fn search(&self, filter: &Filter) -> Result<(Vec<GhostLine>, usize)> {
+        let query = filter.query.as_deref().unwrap_or("").to_lowercase();
+        let mut more = 0;
         let mut lines = Vec::new();
         for entry in self.list()? {
-            if lines.len() >= filter.limit {
-                break;
-            }
-            if !filter.admits(&entry) {
+            let archived = entry.archived_at_ms.is_some();
+            let count_only = archived && filter.scope == Scope::Recent;
+            if !filter.admits(&entry)
+                || (!archived && filter.scope == Scope::Archive)
+                || (!count_only && lines.len() >= filter.limit)
+            {
                 continue;
             }
-            let indexed = query.as_deref().is_none_or(|q| index_matches(&entry, q));
+            if count_only && query.is_empty() {
+                more += 1;
+                continue;
+            }
             let unreadable = |e: anyhow::Error| {
                 log::debug!(
                     "graveyard: listing {} from its index: {e:#}",
@@ -270,17 +294,40 @@ impl Graveyard {
             let dir = self.ghost_dir(&entry).map_err(unreadable).ok().flatten();
             // Shown whenever it exists: a reburial's rewrite doesn't hide the one before.
             let eulogy = dir.as_deref().and_then(read_eulogy);
-            let eulogy_matches = eulogy
-                .as_deref()
-                .zip(query.as_deref())
-                .is_some_and(|(e, q)| e.to_lowercase().contains(q));
-            if !indexed && !eulogy_matches {
+            let manifest = dir.and_then(|d| manifest_of(&d, &entry).map_err(unreadable).ok());
+            if !query.is_empty() {
+                let ending = super::watch::Ending::of(
+                    entry.cause,
+                    manifest
+                        .as_ref()
+                        .and_then(|m| m.death.finish.as_ref()?.outcome),
+                );
+                let text = [
+                    entry.name.as_deref(),
+                    Some(&entry.label),
+                    entry.repo.as_deref(),
+                    entry.branch.as_deref(),
+                    Some(&entry.summary),
+                    eulogy.as_deref(),
+                    Some(ending.label()),
+                    Some(entry.cause.label()),
+                ]
+                .into_iter()
+                .flatten()
+                .collect::<Vec<_>>()
+                .join("\n")
+                .to_lowercase();
+                if !query.split_whitespace().all(|word| text.contains(word)) {
+                    continue;
+                }
+            }
+            if count_only {
+                more += 1;
                 continue;
             }
-            let manifest = dir.and_then(|d| manifest_of(&d, &entry).map_err(unreadable).ok());
             lines.push(GhostLine::of(entry, manifest.as_ref(), eulogy.as_deref()));
         }
-        Ok(lines)
+        Ok((lines, more))
     }
 
     /// A living ghost's display data, epitaph and eulogy.
@@ -292,19 +339,6 @@ impl Graveyard {
             epitaph: ghost.epitaph,
         })
     }
-}
-
-fn index_matches(entry: &IndexEntry, query: &str) -> bool {
-    [
-        entry.name.as_deref(),
-        Some(entry.label.as_str()),
-        entry.repo.as_deref(),
-        entry.branch.as_deref(),
-        Some(entry.summary.as_str()),
-    ]
-    .into_iter()
-    .flatten()
-    .any(|text| text.to_lowercase().contains(query))
 }
 
 /// `eulogy.md` in a ghost dir, when it is a plain file with text.

@@ -20,7 +20,7 @@ pub fn name_from_kickoff(kickoff: &str) -> Option<String> {
 }
 
 /// Capitalised words, with a full stop only after a title such as "Mr.".
-fn plausible_name(name: &str) -> bool {
+pub(super) fn plausible_name(name: &str) -> bool {
     const TITLES: [&str; 7] = ["Mr.", "Mrs.", "Ms.", "Dr.", "St.", "Jr.", "Sr."];
     (2..=60).contains(&name.chars().count())
         && name.starts_with(|c: char| c.is_uppercase())

@@ -36,12 +36,16 @@ pub struct ClaudeData {
     pub session_by_handle: BTreeMap<String, SessionMatch>,
     /// Hook-confirmed Claude sessions eligible to supply answering records.
     pub prompt_sources: BTreeMap<String, PathBuf>,
+    /// Question id → matching terminal and number of agent inputs checked.
+    pub(crate) answers: BTreeMap<String, (String, usize)>,
     /// Subagents per session id.
     pub subagents: BTreeMap<String, Vec<SubagentInfo>>,
     /// Token usage per session id, subagents included.
     pub usage: BTreeMap<String, SessionUsage>,
     /// Rollout and token usage per Codex terminal handle.
     pub codex: BTreeMap<String, CodexSession>,
+    /// Messages uses process evidence independently of display order.
+    pub message_sessions: crate::messages::Sessions,
     /// Terminals forwarded to with `orca terminal send`, per watched handle (see
     /// [`ClaudeWorker::watch_forwards`]) with a mapped session.
     pub forwards: BTreeMap<String, Vec<Forward>>,
@@ -57,6 +61,7 @@ impl ClaudeData {
     /// Carry session evidence alongside Orca metadata, without rewriting its identity.
     pub fn apply_identities(&self, terminals: &mut [Terminal]) {
         for terminal in terminals {
+            terminal.codex_rollout = None;
             if !self.identity_terminals.iter().any(|observed| {
                 observed.handle == terminal.handle
                     && observed.pty_id == terminal.pty_id
@@ -72,7 +77,8 @@ impl ClaudeData {
                 .is_some()
             {
                 Some(crate::orca::AgentIdentity::Claude)
-            } else if self.codex.contains_key(&terminal.handle) {
+            } else if let Some(session) = self.codex.get(&terminal.handle) {
+                terminal.codex_rollout = session.activity;
                 Some(crate::orca::AgentIdentity::Codex)
             } else {
                 None
@@ -282,10 +288,12 @@ pub fn collect(
         identity_terminals: terminals.to_vec(),
         session_by_handle,
         prompt_sources,
+        answers: BTreeMap::new(),
         subagents,
         usage,
         turns,
         codex: BTreeMap::new(),
+        message_sessions: Default::default(),
         forwards: BTreeMap::new(),
         at_ms: now_ms,
         lorekeeper_activity: None,
@@ -330,6 +338,7 @@ fn run_loop(config: ClaudeWorkerConfig, outputs: &Outputs, commands: &Receiver<C
     let mut watcher = SubagentWatcher::new();
     let mut usage = UsageTracker::new();
     let mut turns = TurnTracker::new();
+    let mut replies = crate::ask::replies::Tracker::default();
     let mut codex = CodexTracker::new(&config.codex_sessions_root);
     let mut forwards = ForwardScanner::new();
     let mut send_watch = SendWatch::new();
@@ -360,8 +369,17 @@ fn run_loop(config: ClaudeWorkerConfig, outputs: &Outputs, commands: &Receiver<C
                     &hooks,
                     now_ms,
                 );
-                data.codex = codex.refresh(terms, now_ms);
+                let (display, recent) = codex.refresh_with_rollouts(terms, now_ms);
+                data.codex = display;
+                data.message_sessions =
+                    crate::messages::Sessions::scan(terms, &config.session_map_path, recent);
                 data.forwards = forwards.refresh(&forward_transcripts(&data, &forward_handles));
+                if let Some(path) = crate::agent_reports::default_path()
+                    && let Ok(reports) =
+                        crate::envoy::inbox::load::<Vec<crate::agent_reports::Report>>(&path)
+                {
+                    data.answers = replies.refresh(&data, &reports);
+                }
                 let mut sends = send_watch.refresh(&sender_transcripts(&data), now_ms);
                 sends.extend(ledger_watch.refresh(&ledger_transcripts(&data), now_ms));
                 data.lorekeeper_activity = ledger_watch.lorekeeper_activity(now_ms);
@@ -841,6 +859,7 @@ mod tests {
         data.codex.insert(
             "agent".into(),
             crate::codex::CodexSession {
+                activity: None,
                 rollout: crate::codex::RolloutMatch {
                     rollout: crate::codex::Rollout {
                         session_id: "codex".into(),

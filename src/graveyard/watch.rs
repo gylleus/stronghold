@@ -72,7 +72,9 @@ impl Grave {
 /// Every living ghost, newest death first.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Plot {
+    /// Only these contribute to the surface stones and sidebar count.
     pub graves: Vec<Grave>,
+    pub archive: Vec<Grave>,
     /// Deaths certified and waiting in the queue to be buried, oldest first.
     pub queued: Vec<Queued>,
 }
@@ -108,7 +110,10 @@ fn queued(queue: &Queue) -> Vec<Queued> {
 
 impl Plot {
     pub fn get(&self, ghost_id: &str) -> Option<&Grave> {
-        self.graves.iter().find(|g| g.entry.ghost_id == ghost_id)
+        self.graves
+            .iter()
+            .chain(&self.archive)
+            .find(|g| g.entry.ghost_id == ghost_id)
     }
 }
 
@@ -144,7 +149,8 @@ fn read(
     // a burial is always in one or the other.
     let queued = queue.map(queued).unwrap_or_default();
     let entries = graveyard.list()?;
-    let mut graves = Vec::with_capacity(entries.len());
+    let mut graves = Vec::new();
+    let mut archive = Vec::new();
     let mut kept = HashMap::new();
     let mut whole = true;
     for entry in entries {
@@ -156,10 +162,21 @@ fn read(
             kept.insert(grave.entry.ghost_id.clone(), grave.clone());
         }
         whole &= read;
-        graves.push(grave);
+        if grave.entry.archived_at_ms.is_some() {
+            archive.push(grave);
+        } else {
+            graves.push(grave);
+        }
     }
     *cache = kept;
-    Ok((Plot { graves, queued }, whole))
+    Ok((
+        Plot {
+            graves,
+            archive,
+            queued,
+        },
+        whole,
+    ))
 }
 
 /// A grave for `entry`, from its manifest and eulogy, and whether its folder could be read; one
@@ -328,6 +345,27 @@ mod tests {
         let mut text = fs::read_to_string(root.join(store::INDEX_FILE)).unwrap_or_default();
         text.push_str(&format!("{line}\n"));
         fs::write(root.join(store::INDEX_FILE), text).unwrap();
+    }
+
+    #[test]
+    fn archived_ghosts_keep_their_ids_but_have_no_stone_or_sidebar_count() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        let yard = Graveyard::open_with_home(root.clone(), None).unwrap();
+        ghost(&root, "old", 1, "closed", None);
+        ghost(&root, "recent", 2, "closed", None);
+        let mut cache = HashMap::new();
+        assert_eq!(read(&yard, None, &mut cache).unwrap().0.graves.len(), 2);
+        yard.update("old", |_, m| {
+            m.archived_at_ms = Some(3);
+            m.soul_kept = false;
+            Ok(())
+        })
+        .unwrap();
+        let plot = read(&yard, None, &mut cache).unwrap().0;
+        assert_eq!(plot.graves.len(), 1);
+        assert_eq!(plot.graves[0].entry.ghost_id, "recent");
+        assert_eq!(plot.get("old"), plot.archive.first());
     }
 
     #[test]

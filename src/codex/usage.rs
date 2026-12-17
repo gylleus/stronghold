@@ -14,11 +14,15 @@ use serde::{Deserialize, Serialize};
 use super::rollouts::RolloutMatch;
 use crate::claude::subagents::{Tail, tail_file};
 use crate::claude::{TokenCounts, Usage};
+use crate::orca::{CodexActivity, parse_timestamp_ms};
 
 /// A Codex terminal's rollout and its token usage.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CodexSession {
     pub rollout: RolloutMatch,
+    /// Fallback for Orca hosts without a pane report. Never infer activity from
+    /// a best-effort match between several sessions in the same workspace.
+    pub activity: Option<CodexActivity>,
     /// `None` until the rollout has a `token_count` event with totals.
     pub usage: Option<Usage>,
 }
@@ -52,8 +56,9 @@ impl RawTokenUsage {
 }
 
 #[derive(Debug, Default)]
-struct FileState {
+pub(crate) struct FileState {
     tail: Tail,
+    activity: Option<CodexActivity>,
     model: Option<String>,
     last: Option<TokenCounts>,
     usage: Usage,
@@ -82,7 +87,19 @@ impl CodexUsageTracker {
             .into_iter()
             .map(|(handle, rollout)| {
                 let usage = self.read(&rollout.rollout.path);
-                (handle, CodexSession { rollout, usage })
+                let activity = if rollout.ambiguous {
+                    None
+                } else {
+                    self.files[&rollout.rollout.path].activity
+                };
+                (
+                    handle,
+                    CodexSession {
+                        rollout,
+                        activity,
+                        usage,
+                    },
+                )
             })
             .collect()
     }
@@ -95,9 +112,18 @@ impl CodexUsageTracker {
             // Truncated or replaced: start over.
             *state = FileState::default();
         }
-        let (model, last, usage) = (&mut state.model, &mut state.last, &mut state.usage);
-        let tail = &mut state.tail;
-        tail_file(path, tail, |line| match parse_line(line) {
+        let mut tail = std::mem::take(&mut state.tail);
+        tail_file(path, &mut tail, |line| state.record(line));
+        state.tail = tail;
+        state.finish()
+    }
+}
+
+impl FileState {
+    pub(crate) fn record(&mut self, line: &str) {
+        let (model, last, usage) = (&mut self.model, &mut self.last, &mut self.usage);
+        match parse_line(line) {
+            Some(Event::Activity(a)) => self.activity = Some(a),
             Some(Event::Model(m)) => *model = Some(m),
             Some(Event::Total(total)) => {
                 let counts = total.counts();
@@ -115,8 +141,10 @@ impl CodexUsageTracker {
                 *last = Some(counts);
             }
             None => {}
-        });
-        state.last.map(|_| state.usage.clone())
+        }
+    }
+    pub(crate) fn finish(&self) -> Option<Usage> {
+        self.last.map(|_| self.usage.clone())
     }
 }
 
@@ -130,6 +158,7 @@ fn add(a: &TokenCounts, b: &TokenCounts) -> TokenCounts {
 }
 
 enum Event {
+    Activity(CodexActivity),
     Model(String),
     Total(RawTokenUsage),
 }
@@ -138,6 +167,7 @@ enum Event {
 struct Record {
     #[serde(rename = "type")]
     kind: String,
+    timestamp: Option<String>,
     payload: Option<serde_json::Value>,
 }
 
@@ -151,11 +181,17 @@ struct TokenInfo {
     total_token_usage: Option<RawTokenUsage>,
 }
 
-/// The model from a `turn_context` record, or the totals from a `token_count` event.
+/// Read turn boundaries in the same incremental pass as usage. Token counts and
+/// other background updates after a turn ends must not restart its clock.
 fn parse_line(line: &str) -> Option<Event> {
     let is_count = line.contains("\"token_count\"");
     let is_turn = line.contains("\"turn_context\"");
-    if !is_count && !is_turn {
+    if !is_count
+        && !is_turn
+        && !line.contains("\"task_started\"")
+        && !line.contains("\"task_complete\"")
+        && !line.contains("\"turn_aborted\"")
+    {
         return None;
     }
     let record: Record = serde_json::from_str(line).ok()?;
@@ -165,6 +201,14 @@ fn parse_line(line: &str) -> Option<Event> {
         "event_msg" if payload.get("type")?.as_str()? == "token_count" => {
             let p: TokenCountPayload = serde_json::from_value(payload).ok()?;
             Some(Event::Total(p.info?.total_token_usage?))
+        }
+        "event_msg" => {
+            let at = parse_timestamp_ms(record.timestamp.as_deref()?)?;
+            match payload.get("type")?.as_str()? {
+                "task_started" => Some(Event::Activity(CodexActivity::Working(at))),
+                "task_complete" | "turn_aborted" => Some(Event::Activity(CodexActivity::Idle(at))),
+                _ => None,
+            }
         }
         _ => None,
     }

@@ -32,6 +32,13 @@ impl Override {
         binding.matches(t).then_some(binding)
     }
 
+    pub fn replaced(&self, t: &Terminal) -> bool {
+        t.incarnation_id
+            .as_ref()
+            .is_some_and(|id| id != &self.target.incarnation_id)
+            || t.agent_started_ms.is_some() && self.started != t.agent_started_ms
+    }
+
     pub fn matches(&self, t: &Terminal) -> bool {
         t.connected
             && t.writable
@@ -71,7 +78,8 @@ impl Delivery {
     /// Only a positive Codex ambiguity offers the button. Missing evidence,
     /// startup, read failures and previous approvals are not actionable.
     pub fn can_send_anyway(&self) -> bool {
-        self.stage == Stage::Unverified
+        self.attempts < delivery::MAX_ATTEMPTS
+            && self.stage == Stage::Unverified
             && self.read_at_ms.is_none()
             && self
                 .anyway
@@ -146,16 +154,44 @@ impl Store {
         text: &str,
         now: i64,
         closed: bool,
-    ) -> io::Result<bool> {
-        let Some(since) = d.approved().and_then(|a| a.attempted_at) else {
-            return Ok(false);
+        recent: &[crate::codex::Rollout],
+    ) -> io::Result<()> {
+        let Some((binding, since)) = d.approved().and_then(|a| Some((a, a.attempted_at?))) else {
+            return Ok(());
         };
         if d.stage == Stage::MultipleReceipts {
-            return Ok(true);
+            return Ok(());
         }
         let mut hit = None;
         let mut unreadable = false;
         let mut multiple = false;
+        // A new Codex writes its first rollout only after the first input.
+        // Look from byte zero for the unique message id, never replay older
+        // text in a file for which we already saved an offset.
+        let mut updated = d.clone();
+        for r in recent
+            .iter()
+            .filter(|r| r.modified_ms >= since && in_worktree(&r.cwd, &binding.worktree))
+        {
+            if !updated.cursors.iter().any(|c| c.path == r.path) {
+                updated.cursors.push(Cursor {
+                    session: r.session_id.clone(),
+                    path: r.path.clone(),
+                    offset: 0,
+                });
+            }
+        }
+        let d = if updated.cursors.len() != d.cursors.len() {
+            self.write(|w| {
+                if w.view.deliveries.get(&d.id) == Some(d) && !w.view.settled.contains_key(&d.id) {
+                    w.push(Record::Delivery(updated.clone()))?;
+                }
+                Ok(())
+            })?;
+            &updated
+        } else {
+            d
+        };
         for cursor in &d.cursors {
             match cursor.scan(text, since, now) {
                 Ok(r) if r.read_at.is_some() => {
@@ -172,16 +208,20 @@ impl Store {
             Stage::MultipleReceipts
         } else if closed && d.read_at_ms.is_some() && hit.as_ref().is_none_or(|r| r.end.is_none()) {
             self.closed_before_answer(d, d.read_at_ms, now)?;
-            return Ok(true);
+            return Ok(());
         } else if unreadable {
-            Stage::Unverified
+            if d.exhausted(now) {
+                Stage::NoReceipt
+            } else {
+                Stage::Unverified
+            }
         } else if let Some(receipt) = hit {
             self.observe(m, d.clone(), receipt, now)?;
-            return Ok(true);
+            return Ok(());
         } else if now >= d.retry_at_ms {
             Stage::NoReceipt
         } else {
-            return Ok(true);
+            return Ok(());
         };
         if stage != d.stage {
             self.write(|w| {
@@ -197,6 +237,6 @@ impl Store {
                 Ok(())
             })?;
         }
-        Ok(true)
+        Ok(())
     }
 }

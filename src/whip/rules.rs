@@ -144,7 +144,7 @@ pub fn evaluate(
         .collect();
     let silent_past_window = |handle: &str| {
         data.terminal(handle)
-            .and_then(|t| ts_ms(&t.last_output_at))
+            .and_then(|t| t.activity_ms())
             .is_none_or(|out| now_ms - out > ctx.abandon_after_ms)
     };
     for task in &report.tasks {
@@ -162,7 +162,11 @@ pub fn evaluate(
         let Some(coordinator) = effective_coordinator(&run.run_id, data) else {
             continue;
         };
-        if ctx.is_needs_input(&coordinator) {
+        if ctx.is_needs_input(&coordinator)
+            || data
+                .terminal(&coordinator)
+                .is_some_and(|t| t.codex_working())
+        {
             continue;
         }
         findings.extend(coordinator_idle(
@@ -229,8 +233,7 @@ fn worker_stalled(
         return None;
     }
     let owner = task.owner_handle.as_deref()?;
-    data.terminal(owner)?;
-    if ctx.is_needs_input(owner) {
+    if data.terminal(owner)?.codex_working() || ctx.is_needs_input(owner) {
         return None;
     }
     let idle = now_ms - task.last_progress_ms?;

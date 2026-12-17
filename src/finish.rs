@@ -378,24 +378,44 @@ pub fn clip(s: &str, max: usize) -> String {
 /// and commits that are neither merged into the default branch nor pushed. Empty when `dir` is
 /// not a git worktree (nothing to check).
 pub fn git_problems(dir: &Path) -> Vec<String> {
+    check_git(dir, false)
+}
+
+/// Archiving requires positive evidence that status and HEAD were readable.
+/// Disable optional writes (including git status refreshing the index).
+pub(crate) fn archive_git_problems(dir: &Path) -> Vec<String> {
+    check_git(dir, true)
+}
+
+fn check_git(dir: &Path, strict: bool) -> Vec<String> {
     let git = |args: &[&str]| -> Option<String> {
-        let out = Command::new("git")
-            .arg("-C")
-            .arg(dir)
-            .args(args)
-            .output()
-            .ok()?;
+        let mut cmd = Command::new("git");
+        cmd.arg("-C").arg(dir).args(args);
+        let out = if strict {
+            cmd.env("GIT_OPTIONAL_LOCKS", "0")
+                .env("GIT_NO_LAZY_FETCH", "1");
+            crate::subprocess::output(&mut cmd, &[], std::time::Duration::from_secs(10)).ok()?
+        } else {
+            cmd.output().ok()?
+        };
         out.status
             .success()
             .then(|| String::from_utf8_lossy(&out.stdout).trim().to_owned())
     };
     let ok = |args: &[&str]| git(args).is_some();
     if git(&["rev-parse", "--is-inside-work-tree"]).as_deref() != Some("true") {
-        return Vec::new();
+        return if strict {
+            vec!["unknown worktree".into()]
+        } else {
+            Vec::new()
+        };
     }
     let mut problems = Vec::new();
-
-    let dirty: Vec<String> = git(&["status", "--porcelain"])
+    let status = git(&["status", "--porcelain"]);
+    if strict && status.is_none() {
+        return vec!["unknown status".into()];
+    }
+    let dirty: Vec<String> = status
         .unwrap_or_default()
         .lines()
         .filter(|l| {
@@ -422,6 +442,9 @@ pub fn git_problems(dir: &Path) -> Vec<String> {
     }
 
     let Some(head) = git(&["rev-parse", "--verify", "-q", "HEAD"]) else {
+        if strict {
+            problems.push("unknown HEAD".into());
+        }
         return problems;
     };
     let branch = git(&["symbolic-ref", "--short", "-q", "HEAD"]);
