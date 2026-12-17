@@ -16,6 +16,7 @@ pub struct Fleet {
     pub(crate) parked: HashSet<String>,
     pub(crate) busy_input: HashSet<String>,
     pub(crate) sessions: HashMap<String, (String, PathBuf)>,
+    pub(crate) ambiguous: HashSet<String>,
     pub(crate) complete: bool,
 }
 impl Fleet {
@@ -30,6 +31,10 @@ impl Fleet {
             if !claude.identity_terminals.iter().any(|a| {
                 a.handle == *h && a.pty_id == t.pty_id && a.incarnation_id == t.incarnation_id
             }) {
+                continue;
+            }
+            if claude.codex.get(h).is_some_and(|c| c.rollout.ambiguous) {
+                fleet.ambiguous.insert(h.clone());
                 continue;
             }
             let Some(path) = claude.prompt_conversation_path(h) else {
@@ -59,7 +64,8 @@ impl Fleet {
         view: &Snapshot,
         m: &Message,
         lost: &[String],
-    ) -> Result<(PromptTarget, Cursor), Stage> {
+        approved: Option<&anyway::Override>,
+    ) -> Result<(PromptTarget, Option<Cursor>), Stage> {
         let node = view.latest(m.dwarf());
         let Some(t) = view.current_terminal(&node, &self.terminals) else {
             return Err(if lost.contains(&node) {
@@ -71,6 +77,9 @@ impl Fleet {
             });
         };
         let h = &t.handle;
+        if approved.is_some_and(|a| !a.matches(t)) {
+            return Err(Stage::Unverified);
+        }
         if self.parked.contains(h) {
             return Err(Stage::Waking);
         }
@@ -78,6 +87,9 @@ impl Fleet {
             return Err(Stage::Draft);
         }
         let target = PromptTarget::from_terminal(t).ok_or(Stage::Unverified)?;
+        if approved.is_some() {
+            return Ok((target, None));
+        }
         let (id, path) = self.sessions.get(h).ok_or(Stage::Unverified)?;
         if !t.connected
             || !t.writable
@@ -89,11 +101,11 @@ impl Fleet {
         let offset = path.metadata().map_err(|_| Stage::Unverified)?.len();
         Ok((
             target,
-            Cursor {
+            Some(Cursor {
                 session: id.clone(),
                 path: path.clone(),
                 offset,
-            },
+            }),
         ))
     }
 }
@@ -101,7 +113,7 @@ impl Fleet {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Envelope {
     pub target: PromptTarget,
-    pub(super) cursor: Cursor,
+    pub(super) cursor: Option<Cursor>,
     pub(super) delivery: Delivery,
     pub(super) text: String,
 }
@@ -152,6 +164,7 @@ impl Delivery {
             retry_at_ms: 0,
             read_at_ms: None,
             cursors: vec![],
+            anyway: None,
         }
     }
     pub(super) fn receipt(
@@ -311,8 +324,15 @@ impl Store {
             let mut d = previous
                 .cloned()
                 .unwrap_or_else(|| Delivery::new(&m.id, now, Stage::Unverified));
-            let target = fleet.target(view, m, lost);
-            let current = target.as_ref().ok().map(|(_, c)| c.path.as_path());
+            if self.check_attempt(m, &d, &text, now)? {
+                continue;
+            }
+            let target = fleet.target(view, m, lost, d.approved());
+            let current = target
+                .as_ref()
+                .ok()
+                .and_then(|(_, c)| c.as_ref())
+                .map(|c| c.path.as_path());
             match d.receipt(&text, m.at_ms, now, current) {
                 Ok(Some(r)) => {
                     self.observe(m, d, r, now)?;
@@ -320,9 +340,7 @@ impl Store {
                 }
                 Err(e) => {
                     log::debug!("message receipt unavailable: {e}");
-                    if target.is_ok() {
-                        continue;
-                    }
+                    continue;
                 }
                 Ok(None) => {}
             }
@@ -334,21 +352,31 @@ impl Store {
                 continue;
             }
             d.at_ms = now;
+            if d.approved().is_none() {
+                d.anyway = match &target {
+                    Err(Stage::Unverified) => view
+                        .current_terminal(m.dwarf(), &fleet.terminals)
+                        .filter(|t| fleet.ambiguous.contains(&t.handle))
+                        .and_then(anyway::Override::hold),
+                    _ => None,
+                };
+            }
             match &target {
                 Err(stage) => {
                     if *stage == Stage::Waking {
                         plans.push(Plan::Wake(view.latest(m.dwarf())))
                     }
-                    if previous.is_some_and(|p| p.stage == *stage) {
+                    if previous.is_some_and(|p| p.stage == *stage && p.anyway == d.anyway) {
                         continue;
                     }
                     d.stage = *stage;
                 }
                 Ok((_, cursor)) => {
-                    if !d
-                        .cursors
-                        .iter()
-                        .any(|c| c.session == cursor.session && c.path == cursor.path)
+                    if let Some(cursor) = cursor
+                        && !d
+                            .cursors
+                            .iter()
+                            .any(|c| c.session == cursor.session && c.path == cursor.path)
                     {
                         d.cursors.push(cursor.clone());
                     }
@@ -376,15 +404,21 @@ impl Store {
         Ok(plans)
     }
 
-    fn observe(&self, m: &Message, mut d: Delivery, r: Receipt, now: i64) -> io::Result<()> {
-        let already_read = d.read_at_ms.is_some();
+    pub(super) fn observe(
+        &self,
+        m: &Message,
+        mut d: Delivery,
+        r: Receipt,
+        now: i64,
+    ) -> io::Result<()> {
+        let already_read = d.stage == Stage::Read && d.read_at_ms.is_some();
         if (already_read && r.end.is_none() && r.reports.is_empty())
             || (r.queued && d.stage == Stage::Sent)
         {
             return Ok(());
         }
         self.write(|w| {
-            if w.view.settled.contains_key(&m.id) {
+            if w.view.settled.contains_key(&m.id) || w.view.deliveries.get(&m.id) != Some(&d) {
                 return Ok(());
             }
             if r.queued {

@@ -286,7 +286,15 @@ fn claude_multiline_paste_is_one_receipt_only_with_a_complete_matching_wrapper()
     );
     for other in [format!("quote {paste}"), paste.replacen("2705", "1", 1)] {
         append(&s, &[json!({"type":"user","message":{"content":other}})]);
-        assert!(e.cursor.scan(e.line(), 2, 4).unwrap().read_at.is_none());
+        assert!(
+            e.cursor
+                .as_ref()
+                .unwrap()
+                .scan(e.line(), 2, 4)
+                .unwrap()
+                .read_at
+                .is_none()
+        );
     }
     append(
         &s,
@@ -541,7 +549,7 @@ fn an_unread_reply_follows_a_summon_after_the_old_session_is_archived() {
     fs::remove_file(s.dir.join("session.jsonl")).unwrap();
     let retried = send(&s, &new, 16_000);
     assert_eq!(retried.target.handle, "new");
-    assert_eq!(retried.cursor.session, "next");
+    assert_eq!(retried.cursor.as_ref().unwrap().session, "next");
     assert_eq!(retried.line(), e.line());
 }
 

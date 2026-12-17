@@ -10,6 +10,8 @@
 //! (with unsubmitted text) and restart. After each hold clear the obstruction
 //! manually and run resume. For restart kill the process at "kill now" then
 //! run resume after the retry deadline. No automatic keys or menu answers.
+//! For a Codex ambiguity test, run start, create and close a second Codex
+//! in the same scratch worktree, then run anyway and resume as two processes.
 //! The separate "ambiguity" command prints aggregate counts from metadata
 //! without a data directory, screen reads or terminal input.
 use anyhow::{Context, Result, bail, ensure};
@@ -77,7 +79,13 @@ fn ambiguity(client: &OrcaClient) -> Result<()> {
     Ok(())
 }
 
-fn target(client: &OrcaClient, handle: &str, incarnation: &str, dir: &Path) -> Result<Fleet> {
+fn target(
+    client: &OrcaClient,
+    handle: &str,
+    incarnation: &str,
+    dir: &Path,
+    case: &str,
+) -> Result<Fleet> {
     let mut list = client.terminal_list()?;
     ensure!(!list.truncated, "incomplete terminal list");
     let t = list
@@ -125,10 +133,19 @@ fn target(client: &OrcaClient, handle: &str, incarnation: &str, dir: &Path) -> R
         _ => bail!("unsupported test agent"),
     };
     sessions.apply_identities(std::slice::from_mut(t));
-    let path = sessions
-        .prompt_conversation_path(handle)
-        .context("session missing or ambiguous")?;
-    eprintln!("transcript {}", path.display());
+    if sessions
+        .codex
+        .get(handle)
+        .is_some_and(|s| s.rollout.ambiguous)
+    {
+        ensure!(matches!(case, "anyway" | "resume"), "session ambiguous");
+    } else {
+        ensure!(case != "anyway", "expected ambiguous Codex sessions");
+        let path = sessions
+            .prompt_conversation_path(handle)
+            .context("session missing")?;
+        eprintln!("transcript {}", path.display());
+    }
     let data = ClanData {
         terminals: vec![t.clone()],
         ..Default::default()
@@ -151,7 +168,7 @@ fn main() -> Result<()> {
         dir == claude::hook::data_dir().canonicalize()?,
         "data mismatch"
     );
-    let fleet = target(&client, &handle, &incarnation, &dir)?;
+    let fleet = target(&client, &handle, &incarnation, &dir, &case)?;
     let store = Store::new(&dir);
     let node = format!("term:{handle}");
     let view = store.read()?;
@@ -175,14 +192,14 @@ fn main() -> Result<()> {
             vec![],
             now,
         )?,
-        "one" | "picture" => {
+        "one" | "picture" | "anyway" => {
             let parent = view
                 .messages
                 .iter()
                 .rev()
                 .find(|m| m.from == node)
                 .context("run start first")?;
-            if case == "one" {
+            if case != "picture" {
                 store.reply(&parent.id, "Respond with exactly LIVE-ONE", vec![], now)?
             } else {
                 let prompt = "Open the PNG below with your image reading tool.\n\
@@ -212,6 +229,7 @@ fn main() -> Result<()> {
     let mut last = None;
     while started.elapsed() < Duration::from_secs(90) {
         for plan in poller.poll(&store, &fleet, now_ms())? {
+            ensure!(case != "anyway", "unexpected send before approval");
             let Plan::Send(envelope) = plan else {
                 bail!("unexpected wake")
             };
@@ -231,6 +249,16 @@ fn main() -> Result<()> {
                 m.id, d.stage, d.attempts, d.read_at_ms
             );
             last = Some(d.stage);
+        }
+        if case == "anyway" {
+            ensure!(d.can_send_anyway(), "no actionable hold");
+            store.send_anyway(&m.id, now_ms())?;
+            ensure!(
+                store.send_anyway(&m.id, now_ms()).is_err(),
+                "accepted two clicks"
+            );
+            println!("{} approved once, run resume", m.id);
+            return Ok(());
         }
         if case == "restart" && d.stage == Stage::Sent {
             eprintln!("kill now, pid {}", std::process::id());
@@ -283,6 +311,8 @@ fn main() -> Result<()> {
                 return Ok(());
             }
             Stage::Interrupted
+            | Stage::NoReceipt
+            | Stage::MultipleReceipts
             | Stage::Unverified
             | Stage::Dead
             | Stage::Lost

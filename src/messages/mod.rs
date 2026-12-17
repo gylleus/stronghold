@@ -1,7 +1,12 @@
 //! Durable dwarf correspondence. Use Store::new(data_dir).read() off the UI
 //! thread, Snapshot::threads and Snapshot::statuses_for with a node id (term:…).
 //! Store::send starts a thread and Store::reply saves Karl's answer; the app handles delivery and turn tracking.
+//! Show Send anyway only for Delivery::can_send_anyway(), an actionable Stage::Unverified.
+//! Store::send_anyway(reply_id, at_ms) checks the live terminal off the UI thread.
+//! Stage::NoReceipt means no candidate has shown the text, Stage::MultipleReceipts
+//! means several did. Neither is resent automatically.
 //! Message ids are permanent, including when a later event joins two messages.
+mod anyway;
 mod attachments;
 mod delivery;
 mod guard;
@@ -82,6 +87,10 @@ pub enum Stage {
     Lost,
     Dead,
     Unverified,
+    /// One explicitly authorized attempt, still no matching input. Never retried.
+    NoReceipt,
+    /// More than one candidate recorded the text. No answer can be attributed.
+    MultipleReceipts,
     Sending,
     Sent,
     Retry,
@@ -100,6 +109,8 @@ pub struct Delivery {
     pub read_at_ms: Option<i64>,
     #[serde(default)]
     cursors: Vec<turn::Cursor>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    anyway: Option<anyway::Override>,
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Settlement {

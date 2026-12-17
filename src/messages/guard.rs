@@ -19,7 +19,10 @@ impl Envelope {
             && terminal.handle == self.target.handle
             && terminal.incarnation_id.as_deref() == Some(&self.target.incarnation_id)
             && matches!(&terminal.agent_process, AgentProcess::Running{agent,foreground:true} if *agent==self.target.agent)
-            && session == Some(self.cursor.session.as_str())
+            && self
+                .cursor
+                .as_ref()
+                .is_some_and(|c| session == Some(c.session.as_str()))
     }
 
     fn verify(&self, client: &OrcaClient, dir: &Path) -> Result<(), Stage> {
@@ -38,6 +41,11 @@ impl Envelope {
             .iter()
             .find(|t| t.handle == self.target.handle)
             .ok_or(Stage::Unverified)?;
+        if let Some(binding) = self.delivery.approved() {
+            return (binding.target == self.target && binding.matches(t))
+                .then_some(())
+                .ok_or(Stage::Unverified);
+        }
         let session = match self.target.agent {
             AgentIdentity::Claude => {
                 let hooks = hook::load_hook_mappings(&dir.join(hook::SESSION_MAP_FILE));
@@ -48,7 +56,13 @@ impl Envelope {
                 crate::codex::RolloutLocator::new(crate::codex::default_sessions_root())
                     .map_terminals(&list.terminals, crate::control::server::now_ms())
                     .remove(&t.handle)
-                    .filter(|m| !m.ambiguous && m.rollout.path == self.cursor.path)
+                    .filter(|m| {
+                        !m.ambiguous
+                            && self
+                                .cursor
+                                .as_ref()
+                                .is_some_and(|c| m.rollout.path == c.path)
+                    })
                     .map(|m| m.rollout.session_id)
             }
             _ => None,
@@ -107,7 +121,7 @@ impl Envelope {
         // On retry, defer while that queue is visible. Only the transcript
         // can promote the delivery to Read.
         if self.target.agent == AgentIdentity::Codex
-            && self.delivery.attempts > 1
+            && (self.delivery.attempts > 1 || self.delivery.approved().is_some())
             && screen.tail[..row].windows(2).any(|lines| {
                 lines[0].contains("Messages to be submitted after next tool call")
                     && lines[1].trim_start().starts_with('↳')
@@ -148,7 +162,11 @@ impl Envelope {
         let now = crate::control::server::now_ms();
         let check = || {
             if view.latest(m.dwarf()) != format!("term:{}", self.target.handle)
-                || view.session(&view.latest(m.dwarf())) != Some(&self.cursor.session)
+                || (self.delivery.approved().is_none()
+                    && !self
+                        .cursor
+                        .as_ref()
+                        .is_some_and(|c| view.session(&view.latest(m.dwarf())) == Some(&c.session)))
                 || now >= self.delivery.retry_at_ms
             {
                 return Err(Stage::Unverified);
@@ -160,20 +178,40 @@ impl Envelope {
             }
             if self
                 .delivery
-                .receipt(&self.text, m.at_ms, now, Some(&self.cursor.path))
+                .receipt(
+                    &self.text,
+                    m.at_ms,
+                    now,
+                    self.cursor.as_ref().map(|c| c.path.as_path()),
+                )
                 .map_err(|_| Stage::Unverified)?
                 .is_some()
             {
-                return Ok(false);
+                return Ok(None);
             }
             // Read any structured prompt evidence before the final
             // screen sample, never after it.
             use crate::prompt::PromptIo;
-            let source = crate::prompt::TranscriptRef {
-                path: self.cursor.path.clone(),
+            let candidates = match self.delivery.approved() {
+                Some(binding) => binding
+                    .candidates(crate::codex::default_sessions_root(), now)
+                    .map_err(|_| Stage::Unverified)?,
+                None => vec![],
             };
-            let sources = crate::prompt::guard::OrcaPromptIo { client }
-                .read_sources(&self.target.agent, &source);
+            let io = crate::prompt::guard::OrcaPromptIo { client };
+            let sources: Vec<_> = self
+                .cursor
+                .iter()
+                .chain(&candidates)
+                .flat_map(|cursor| {
+                    io.read_sources(
+                        &self.target.agent,
+                        &crate::prompt::TranscriptRef {
+                            path: cursor.path.clone(),
+                        },
+                    )
+                })
+                .collect();
             self.verify(client, dir)?;
             let screen = client
                 .terminal_read_screen(&self.target.handle)
@@ -185,15 +223,28 @@ impl Envelope {
                 return Err(Stage::Prompt);
             }
             self.screen(&screen)?;
-            Ok(true)
+            Ok(Some(candidates))
         };
-        let mut d = self.delivery.clone();
+        let mut expected = self.delivery.clone();
+        let mut d = expected.clone();
         let result = match check() {
-            Ok(false) => return Ok(None),
-            Ok(true) => {
+            Ok(None) => return Ok(None),
+            Ok(Some(candidates)) => {
+                if expected.approved().is_some() {
+                    let Some(consumed) = store
+                        .consume(&expected, candidates, crate::control::server::now_ms())
+                        .map_err(|e| e.to_string())?
+                    else {
+                        return Ok(None);
+                    };
+                    expected = consumed;
+                    d = expected.clone();
+                }
                 let result = send();
                 d.stage = if result.is_ok() {
                     Stage::Sent
+                } else if d.approved().is_some() {
+                    Stage::NoReceipt
                 } else {
                     Stage::Retry
                 };
@@ -205,11 +256,10 @@ impl Envelope {
                 Ok(())
             }
         };
-        d.at_ms = now;
+        d.at_ms = d.at_ms.max(now);
         store
             .write(|w| {
-                if w.view.deliveries.get(id) == Some(&self.delivery)
-                    && !w.view.settled.contains_key(id)
+                if w.view.deliveries.get(id) == Some(&expected) && !w.view.settled.contains_key(id)
                 {
                     w.push(Record::Delivery(d))?;
                 }
