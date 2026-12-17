@@ -1,12 +1,14 @@
 # Messages: what a dwarf tells Karl, and what Karl answers
 
-Status: proposal for Board card B-3, 2026-12-15. Nothing is built. Written by Solveig Threadloom, Karl's AI agent.
-Mockups to choose from: [design/dwarf-messages/](design/dwarf-messages/). Cards use the same
-messages and attachments, agreed with Ulf Lanewright; how the Board uses them is in [board-design.md](board-design.md) (B-4).
+Status: Board card B-3. Karl chose design **A, Inbox** on 2026-12-17 and wants no extra tools or tool calls on the
+dwarves, so replies need none. Being built. Written by Solveig Threadloom, Karl's AI agent.
+Mockups: [design/dwarf-messages/](design/dwarf-messages/). Cards use the same messages and attachments; how the
+Board uses them is in [board-design.md](board-design.md) (B-4).
 
 **In short.** A dwarf's reports and questions become threads Karl can answer, next to its status now and before.
-Stronghold saves each reply, then types it into the right dwarf's terminal, or holds it and says why. Everything
-is kept in one new file that cards use too. Needs you stays the only list of what waits on Karl.
+Stronghold saves each reply, then types it into the right dwarf's terminal, or holds it and says why. The dwarf
+just answers as usual, and Stronghold reads that answer from its session: **no new tools, no extra calls.**
+Everything is kept in one new file that cards use too. Needs you stays the only list of what waits on Karl.
 
 ## Words
 
@@ -26,7 +28,7 @@ messages; nobody sets it.
 | `ask_user` questions | Tool calls |
 | `notify`, when a dwarf sends it | Coordinator and worker traffic, `Clan event` lines, mail, whip nudges |
 | `finish_session`'s last line | What Karl types in Chat, unless it answers an open question |
-| Karl's replies and the dwarf's answers | |
+| Karl's replies, and the closing message of the turn that answers one | The closing message of every other turn |
 
 - **Statuses** come from `set_status` and the automatic summary. Today each one overwrites the last, so
   Stronghold starts keeping them: all that the dwarf wrote itself, and at most one automatic one an hour.
@@ -39,15 +41,15 @@ messages; nobody sets it.
 
 ## How a reply reaches the dwarf
 
-The reply is saved first. Then Stronghold types one line into the dwarf's terminal, as if Karl had typed
-it there, naming the message it answers:
+The reply is saved first. Then Stronghold types it into the dwarf's terminal, as if Karl had typed it there,
+naming the message it answers. Pictures follow as file paths:
 
 ```
-Karl answers your question "Round tax per order or per line?" (M-12): Per order. Reply with reply {to: "M-12"}.
+Karl answers your question "Round tax per order or per line?" (M-12): Per order. This receipt is the one to check.
+Picture: /Users/…/Stronghold/attachments/3f9c….png
 ```
 
-Longer text and pictures don't fit on a line. Then it says `2 lines and 1 picture, read them with
-read_messages {message: "M-12"}`, and that tool returns the full text and the path of each picture.
+That text is all a reply costs the dwarf. There is nothing to look up and nothing to call.
 
 | The dwarf is | What happens | What Karl sees |
 |---|---|---|
@@ -63,10 +65,11 @@ read_messages {message: "M-12"}`, and that tool returns the full text and the pa
   empty prompt, so the screen decides, not the state.
 - **Sent at least once, and it survives a restart of Stronghold.** A reply counts as read when the dwarf's
   session shows it. Until then Stronghold tries again, and says so in the thread if it can't get through.
-- **The dwarf answers** with `reply {to, text, files?}`. `read_messages` and `reply` are the only new tools,
-  and cards use the same two. Both also work as `stronghold ctl` commands, for Codex dwarves, which don't have
-  Stronghold's tools, and for Claude dwarves started before the update. The typed line names the right form.
-- **If it answers in Chat instead,** the thread links to that turn.
+- **The dwarf answers by answering.** Stronghold follows the session from the typed message to the end of that turn,
+  and puts the dwarf's closing message in the thread. It already reads both Claude and Codex sessions this way
+  for the suggested next input. A long answer shows its first lines, and a click opens the rest.
+- **If it reports instead.** When the dwarf sends a report or a question in that same turn, that becomes the answer in
+  the thread and the closing message is left out, so nothing shows twice.
 - **On a card,** Karl's comment is a message with that card, sent to whoever owns the card when it's delivered.
   Comments on cards nobody is working on are saved for the next owner. Details: board-design.md.
 - **Why not the dwarf mailbox?** It marks mail as "never Karl's instruction", and its hook isn't installed on
@@ -90,7 +93,6 @@ read_messages {message: "M-12"}`, and that tool returns the full text and the pa
 - Stronghold copies each file to `attachments/<checksum>.<type>` in the data folder. It never changes and
   survives worktree cleanup. Limit 20 MB a file.
 - The dwarf gets the path. Claude opens it with `Read`, Codex with `view_image` (tested with Codex 0.162.1).
-  A dwarf can attach a file the same way.
 - The files stay on this Mac. A picture a dwarf opens goes to its model provider, like one pasted today.
 
 ## No second inbox
@@ -104,16 +106,17 @@ read_messages {message: "M-12"}`, and that tool returns the full text and the pa
 
 ## First version
 
-1. The Messages tab in the design Karl picks, with statuses, threads and old reports.
-2. Replies to a message, delivered as in the table, with the two tools.
+1. The Messages tab in design A, with statuses, threads and old reports.
+2. Replies to a message, delivered as in the table, and the dwarf's answer back in the thread.
 3. Pictures in a reply: paste, drag, or choose a file.
 
 It works for dwarves that are already running, old reports included.
 
-**Later:** card threads (B-4), other file types, decision gates as messages, "Latest screenshot",
+**Later:** card threads (B-4), pictures from a dwarf, other file types, decision gates as messages, "Latest screenshot",
 search, and bringing a dead dwarf back straight from a reply.
 
 ## Risks
 
-- **Dwarves write too much here.** The limits on report length stay, and `reply` gets the same ones.
+- **A closing message can be long or off the point,** because the dwarf may do an hour of work after Karl's reply.
+  The thread shows "Read 16:12" until the turn ends, then the first lines.
 - **The same event shown twice.** A report is one message; its notification and its Needs you item point at it.
