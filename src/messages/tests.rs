@@ -1,6 +1,7 @@
 use super::*;
 use crate::{
     agent_reports::{Report, Store as Reports},
+    attention::{self, AttentionQueue},
     history::{Event, Kind},
     review::mark::Origin,
 };
@@ -474,6 +475,114 @@ fn notification_is_recorded_once_and_report_badges_and_anonymous_notices_are_ski
     assert_eq!(v.messages[1].text, "Closing");
 }
 #[test]
+fn chat_records_the_answer_after_finish_reply_acknowledges_the_question() {
+    use crate::{
+        actions::{Action, ActionResult},
+        orca::TerminalInput,
+    };
+    for from_ask in [true, false] {
+        let (_d, s) = fixture();
+        let mut r = question("Ship it?", 1);
+        r.from_ask = from_ask;
+        Reports::open(&s.dir.join(crate::agent_reports::FILE))
+            .unwrap()
+            .accept(r)
+            .unwrap();
+        let mut queue = AttentionQueue::load(s.dir.join(attention::FILE));
+        let result = ActionResult {
+            id: 12,
+            action: Action::CheckedSend {
+                handle: "old".into(),
+                agent: None,
+                inputs: vec![TerminalInput::line("Yes")],
+            },
+            outcome: Ok(()),
+            note: None,
+            prompt_outcome: None,
+        };
+        queue.track_reply(result.id, &result.action);
+        assert!(queue.finish_reply(&result).unwrap());
+        let ack = History::new(&s.dir)
+            .read()
+            .unwrap()
+            .events
+            .into_iter()
+            .find(|e| e.kind == Kind::Acknowledged)
+            .unwrap()
+            .at_ms;
+        assert_eq!(s.read().unwrap().settled["M-1"].at_ms, ack);
+        s.chat("old", "Yes", 2, None).unwrap();
+        let view = s.read().unwrap();
+        let threads = view.threads("term:old");
+        assert_eq!(threads.len(), 1);
+        let answer = threads[0].messages[1];
+        assert_eq!(answer.kind, "chat");
+        assert_eq!(answer.reply_to.as_deref(), Some("M-1"));
+        assert_eq!(answer.text, "Yes");
+    }
+}
+
+#[test]
+fn chat_cutoff_is_inclusive_and_excludes_later_unrelated_text() {
+    for at in [2, 3] {
+        let (_d, s) = fixture();
+        let r = question("Ship it?", 1);
+        s.mirror(&[Event::report(&r, Kind::Acknowledged, 2)])
+            .unwrap();
+        s.chat("old", "Go ahead", at, None).unwrap();
+        assert_eq!(
+            s.read().unwrap().messages.len(),
+            if at == 2 { 2 } else { 1 }
+        );
+    }
+}
+
+#[test]
+fn an_unreceipted_sibling_reply_does_not_mask_a_confirmed_decision() {
+    use crate::{ask::replies::Tracker, clan::ClanData, claude::ClaudeData, model::ClanSnapshot};
+    let (_d, s) = fixture();
+    let path = s.dir.join(crate::agent_reports::FILE);
+    let mut store = Reports::open(&path).unwrap();
+    store.accept(question("First?", 1)).unwrap();
+    store.accept(question("Ship it?", 1000)).unwrap();
+    let reports = store.reports.clone();
+    drop(store);
+    s.reply("M-1", "Yes", vec![], 1500).unwrap();
+    let f = fleet(&s, "old", AgentIdentity::Claude);
+    let e = send(&s, &f, crate::control::server::now_ms());
+    let mut data = ClaudeData {
+        identity_terminals: f.terminals.clone(),
+        prompt_sources: [("old".into(), s.dir.join("session.jsonl"))].into(),
+        ..Default::default()
+    };
+    let mut tracker = Tracker::default();
+    append(
+        &s,
+        &[
+            json!({"type":"assistant","timestamp":"1970-01-01T00:00:01Z","message":{"content":[{"type":"tool_use","name":"report_to_karl","input":{"summary":"Ship it?"}}]}}),
+            json!({"type":"user","promptSource":"typed","timestamp":"1970-01-01T00:00:02Z","message":{"content":e.line()}}),
+        ],
+    );
+    assert!(tracker.refresh(&data, &reports).is_empty());
+    append(
+        &s,
+        &[
+            json!({"type":"user","promptSource":"typed","timestamp":"1970-01-01T00:00:03Z","message":{"content":"Yes"}}),
+        ],
+    );
+    data.answers = tracker.refresh(&data, &reports);
+    let terms = ClanData {
+        terminals: f.terminals,
+        ..Default::default()
+    };
+    let mut queue = AttentionQueue::load(s.dir.join(attention::FILE));
+    queue
+        .refresh_reports(&terms, &ClanSnapshot::build(&terms, 3000), Some(&data))
+        .unwrap();
+    assert!(Reports::open(&path).unwrap().reports[0].acknowledged);
+}
+
+#[test]
 fn chat_targets_only_the_latest_open_question_and_never_resends() {
     let (_d, s) = fixture();
     let f = fleet(&s, "old", AgentIdentity::Codex);
@@ -497,9 +606,6 @@ fn chat_targets_only_the_latest_open_question_and_never_resends() {
         ],
     );
     s.poll(&f, 8).unwrap();
-    assert!(s.addressed_elsewhere(&second, Some(6)).unwrap());
-    assert!(!s.addressed_elsewhere(&second, Some(9)).unwrap());
-    assert!(!s.addressed_elsewhere(&second, None).unwrap());
     s.chat("old", "Two", 9, f.sessions.get("old").cloned())
         .unwrap();
     assert!(s.poll(&f, 100_000).unwrap().is_empty());
@@ -1003,14 +1109,22 @@ fn nested_claude_hook_never_replaces_the_interactive_session() {
     for (id, source, entry) in [
         ("main", "startup", "cli"),
         ("nested", "startup", "sdk-cli"),
+        ("missing", "startup", ""),
+        ("empty", "startup", ""),
+        ("no-path", "startup", ""),
         ("fresh", "clear", ""),
     ] {
         let path = s.dir.join(format!("{id}.jsonl"));
-        fs::write(
-            &path,
-            format!("{}\n", json!({"sessionId":id, "entrypoint":entry})),
-        )
-        .unwrap();
+        if !entry.is_empty() {
+            fs::write(
+                &path,
+                format!("{}\n", json!({"sessionId":id, "entrypoint":entry})),
+            )
+            .unwrap();
+        } else if id == "empty" {
+            fs::write(&path, "").unwrap();
+        }
+        let path = (id != "no-path").then_some(path);
         let pane = crate::claude::HookMappings::pane_key(&f.terminals[0]).unwrap();
         writeln!(
             fs::OpenOptions::new()
@@ -1023,11 +1137,10 @@ fn nested_claude_hook_never_replaces_the_interactive_session() {
         )
         .unwrap();
         f.sessions = Sessions::scan(&f.terminals, &hooks, vec![]).verified;
+        let expected = if source == "clear" { "fresh" } else { "main" };
+        assert_eq!(f.sessions["old"].0, expected);
         s.poll(&f, 1500).unwrap();
-        assert_eq!(
-            s.read().unwrap().session("term:old"),
-            Some(if source == "clear" { "fresh" } else { "main" })
-        );
+        assert_eq!(s.read().unwrap().session("term:old"), Some(expected));
     }
     f.terminals[0].agent_started_ms = Some(3000);
     assert!(

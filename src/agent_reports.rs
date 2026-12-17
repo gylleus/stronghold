@@ -39,6 +39,10 @@ pub struct Report {
     pub acknowledged: bool,
     #[serde(default)]
     pub from_ask: bool,
+    /// Fingerprints of agent-injected decisions. A CLI may echo these as human
+    /// prompts even after an app restart. Never store the sender's message.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub agent_inputs: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub envoy: Option<EnvoyItem>,
 }
@@ -106,6 +110,7 @@ impl Report {
             label: "Dwarf".into(),
             acknowledged: false,
             from_ask: false,
+            agent_inputs: Vec::new(),
             envoy: None,
         })
     }

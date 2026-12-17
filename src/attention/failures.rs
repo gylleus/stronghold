@@ -76,6 +76,7 @@ pub(super) fn refresh(
                 .unwrap_or(run),
             acknowledged: false,
             from_ask: false,
+            agent_inputs: Vec::new(),
             envoy: None,
         });
         changed = true;
