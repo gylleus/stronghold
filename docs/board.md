@@ -19,8 +19,9 @@ While the Board fills the window, the Hold's plain-letter keys (such as **w** fo
   you who gets the comment: on an active card (In progress, In review, Ready to merge) Stronghold
   types it into the owner's terminal, with a path for each picture, as Messages does. On Backlog
   and To do it's saved for whoever starts the card, on Done it's kept as a note, and on a card
-  with no owner it waits for one. Under each of your comments is where it stands: held and why,
-  read, or typed to a former owner who never confirmed it (it then isn't sent to the new owner).
+  with no owner it waits for one. Under each of your comments is where it stands, in the same
+  words as Messages: held and why, read, or typed to a former owner who never confirmed it (it
+  then isn't sent to the new owner).
   The owner just answers; its answer, and any report it sends about the card, show in the thread.
   A comment you've started is kept while the card is closed. Over a thread, the brief shows four
   lines and **Show more**. Comments use the same message store as the dwarves' Messages tab

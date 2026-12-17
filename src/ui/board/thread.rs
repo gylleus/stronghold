@@ -369,10 +369,5 @@ fn file_name(path: &Path) -> String {
 
 /// A message's age, as the Messages tab says it: "just now", "4m", "2h", "3d".
 fn when(at_ms: i64) -> String {
-    let age = jiff::Timestamp::now().as_millisecond() - at_ms;
-    if age < 60_000 {
-        "just now".to_owned()
-    } else {
-        crate::ui::clan_view::format_age(age)
-    }
+    crate::ui::messages::model::age(jiff::Timestamp::now().as_millisecond(), at_ms)
 }

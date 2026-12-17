@@ -246,10 +246,11 @@ fn report(kind: &str) -> Option<Report> {
     }
 }
 
-/// Where your comment stands, in the card's words.
+/// Where your comment stands, in the Messages tab's words. A comment typed to
+/// an owner who never confirmed it also names the card's new owner, who won't get it.
 fn receipt(delivery: Option<&Delivery>, m: &Message, card: &Card, roster: &Roster<'_>) -> String {
     let owner = card.owner.as_ref().map(|o| o.name.as_str());
-    // Who it went to, once it was typed; else who it's for.
+    // The first delivery reservation records who it's for; until then it's the owner's.
     let sent_to = (!m.to.is_empty()).then(|| match author(&m.to, roster) {
         Author::Dwarf(dwarf) => dwarf.name,
         _ => m.to.clone(),
@@ -258,47 +259,13 @@ fn receipt(delivery: Option<&Delivery>, m: &Message, card: &Card, roster: &Roste
         .clone()
         .or(owner.map(str::to_owned))
         .unwrap_or_else(|| "the owner".to_owned());
-    let Some(delivery) = delivery else {
-        return "Saved. Waiting to deliver".to_owned();
-    };
-    match delivery.stage {
-        Stage::Read | Stage::Answered => {
-            let at = delivery.read_at_ms.unwrap_or(delivery.at_ms);
-            format!("Read {}", clock(at))
+    let words = crate::ui::messages::model::delivery(delivery, &name);
+    match (delivery.map(|d| d.stage), sent_to, owner) {
+        (Some(Stage::NoReceipt), Some(to), Some(owner)) if to != owner => {
+            format!("{words} It isn't sent to {owner}, who owns the card now.")
         }
-        Stage::Backlog | Stage::ToDo => "Saved for whoever starts the card".to_owned(),
-        Stage::Done => "Saved as a note. The card is done".to_owned(),
-        Stage::NoOwner => "Waits for the card to have an owner".to_owned(),
-        Stage::CardUnavailable => "Not sent: the card can't be read".to_owned(),
-        Stage::NoReceipt => match (&sent_to, owner) {
-            (Some(to), Some(owner)) if to != owner => {
-                format!("Sent to {to}, who didn't confirm it. It isn't sent to {owner}")
-            }
-            _ => format!("Sent, but {name} hasn't picked it up"),
-        },
-        Stage::Prompt => "Waits for the prompt above".to_owned(),
-        Stage::Draft => "Saved. Waiting to deliver".to_owned(),
-        Stage::Waking => format!("Wakes {name}"),
-        Stage::Lost => format!("Waits until {name} is raised"),
-        Stage::Dead => format!("{name} is gone"),
-        Stage::Unverified => format!("Can't confirm this is still {name}'s session"),
-        Stage::MultipleReceipts => "Two sessions show this, so check Chat for the answer".into(),
-        Stage::ClosedBeforeAnswer => format!("{name} read this and closed before answering"),
-        Stage::Retry => "Couldn't deliver yet. Will try again".to_owned(),
-        Stage::Interrupted => "Interrupted before an answer. Reads it at the next step".into(),
-        Stage::Sent => "Reads it at the next step".to_owned(),
-        Stage::Sending => format!("Sending to {name}"),
+        _ => words,
     }
-}
-
-fn clock(at_ms: i64) -> String {
-    jiff::Timestamp::from_millisecond(at_ms)
-        .map(|t| {
-            t.to_zoned(jiff::tz::TimeZone::system())
-                .strftime("%H:%M")
-                .to_string()
-        })
-        .unwrap_or_default()
 }
 
 #[cfg(test)]
@@ -384,7 +351,7 @@ mod tests {
     }
 
     #[test]
-    fn your_comments_say_where_their_delivery_stands_in_the_card_s_words() {
+    fn your_comments_use_the_messages_tab_s_words_and_name_a_new_owner() {
         let (clan, plot) = (clan(), crate::graveyard::watch::Plot::default());
         let roster = Roster::new(Some(&clan), &plot);
         let comment = message("M-1", KARL, "comment", "Make it quieter");
@@ -394,28 +361,34 @@ mod tests {
             let d = stage.map(|s| delivery("M-1", s, Some(1_764_606_060_000)));
             receipt(d.as_ref(), m, &card("in_review", owner), &roster)
         };
+        let tab = |stage: &str, name: &str| {
+            let d = delivery("M-1", stage, Some(1_764_606_060_000));
+            crate::ui::messages::model::delivery(Some(&d), name)
+        };
         assert_eq!(
             receipt(&comment, None, Some("Ulf")),
-            "Saved. Waiting to deliver"
+            crate::ui::messages::model::delivery(None, "Ulf")
         );
-        assert_eq!(
-            receipt(&comment, Some("to_do"), Some("Ulf")),
-            "Saved for whoever starts the card"
-        );
-        assert_eq!(
-            receipt(&comment, Some("no_owner"), None),
-            "Waits for the card to have an owner"
-        );
+        for stage in ["to_do", "backlog", "done", "no_owner", "card_unavailable"] {
+            assert_eq!(
+                receipt(&comment, Some(stage), Some("Ulf")),
+                tab(stage, "Ulf")
+            );
+        }
         assert_eq!(receipt(&comment, Some("waking"), Some("Ulf")), "Wakes Ulf");
+        assert_eq!(receipt(&comment, Some("waking"), None), "Wakes the owner");
         assert!(receipt(&sent, Some("read"), Some("Ulf")).starts_with("Read "));
         // Typed to Ulf, who never confirmed; Solveig owns the card now and won't get it.
         assert_eq!(
             receipt(&sent, Some("no_receipt"), Some("Solveig")),
-            "Sent to Ulf, who didn't confirm it. It isn't sent to Solveig"
+            format!(
+                "{} It isn't sent to Solveig, who owns the card now.",
+                tab("no_receipt", "Ulf")
+            )
         );
         assert_eq!(
             receipt(&sent, Some("no_receipt"), Some("Ulf")),
-            "Sent, but Ulf hasn't picked it up"
+            tab("no_receipt", "Ulf")
         );
     }
 

@@ -325,7 +325,7 @@ deliverer exist.
 
 | The card is in | The owner is | What happens to your comment |
 |---|---|---|
-| Backlog or To do | anyone, or nobody | It's saved and nobody is told. It's part of the card's spec, like the brief, and whoever starts the card gets the whole thread in its brief. |
+| Backlog or To do | anyone, or nobody | It's saved and nobody is told. When work starts, it's typed to the owner, after the brief, with its own receipt (see "What a new owner gets"). |
 | In progress, In review or Ready to merge | idle or working | Stronghold types the comment into the owner's terminal, with a path for each picture. A dwarf that's working picks it up as soon as it can, without dropping its work. |
 | the same | at a prompt or menu | It's held until the prompt is answered, because nothing is ever typed into a menu. |
 | the same | parked | **(default)** Stronghold wakes the owner, then delivers it. A comment on an active card means "act on this". |
@@ -366,8 +366,18 @@ Delivery is at least once and survives a restart of Stronghold, as B-3 describes
   that doesn't own a card notes something it found there.
 - **What reaches the owner:** only your comments and the King's are typed into its terminal.
   **(default, not built yet)** Other dwarves' notes ride along with the next comment you send
-  ("Also on B-4: Solveig: …"), and whoever starts the card gets the whole thread in its brief.
-  Both need the deliverer; until then a note is for you to read.
+  ("Also on B-4: Solveig: …"), and whoever starts the card gets the rest of the thread in its
+  brief. Both need the deliverer; until then a note is for you to read.
+- **What a new owner gets** (settled 2026-12-17, so nothing arrives twice): the brief carries the
+  thread except your comments that haven't been typed to anyone else. Those are typed to the new
+  owner by the deliverer, one at a time with their own receipts, and the brief leaves them out.
+  That covers comments held on Backlog or To do, on a card with no owner, and on a Done card that's
+  reopened. The brief keeps everything else: the description, the history, other dwarves' notes,
+  reports, and your comments typed to an earlier owner with that owner's answers. A comment typed
+  to an earlier owner who never confirmed it stays with that owner, so the new one sees it only in
+  the brief. The brief builder tells them apart by `Message::to`, which the deliverer sets when it
+  reserves a comment for someone: empty, or the new owner, means it will be typed; another dwarf
+  means it went to them. The store needs no change for this.
 
 ### Attachments on a card
 
