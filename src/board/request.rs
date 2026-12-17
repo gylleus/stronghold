@@ -5,7 +5,7 @@ use std::collections::BTreeSet;
 
 use serde_json::{Value, json};
 
-use super::{CardId, MAX_NOTE_CHARS, MAX_TITLE_CHARS};
+use super::{CardId, MAX_NOTE_CHARS, MAX_OWNER_CHARS, MAX_TITLE_CHARS};
 use crate::control::protocol::{ControlError, Params};
 use crate::review::mark::Origin;
 
@@ -16,6 +16,7 @@ pub const MAX_TAGS: usize = 20;
 
 pub const CREATE: &str = "board_create_card";
 pub const MOVE: &str = "board_move_card";
+pub const CLAIM: &str = "board_claim_card";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BoardRequest {
@@ -35,6 +36,8 @@ pub enum BoardChange {
         lane: Option<String>,
         labels: BTreeSet<String>,
         tags: BTreeSet<String>,
+        /// The dwarf that will drive it, by name or terminal handle.
+        owner: Option<String>,
     },
     Move {
         card: CardId,
@@ -42,6 +45,8 @@ pub enum BoardChange {
         lane: String,
         note: Option<String>,
     },
+    /// Makes the caller the card's owner, or `owner` (a dwarf's name or terminal handle).
+    Claim { card: CardId, owner: Option<String> },
 }
 
 impl BoardRequest {
@@ -50,6 +55,7 @@ impl BoardRequest {
         match self.change {
             BoardChange::Create { .. } => CREATE,
             BoardChange::Move { .. } => MOVE,
+            BoardChange::Claim { .. } => CLAIM,
         }
     }
 
@@ -61,17 +67,23 @@ impl BoardRequest {
                 lane,
                 labels,
                 tags,
+                owner,
             } => json!({
                 "title": title,
                 "description": description,
                 "lane": lane,
                 "labels": labels,
                 "tags": tags,
+                "owner": owner,
             }),
             BoardChange::Move { card, lane, note } => json!({
                 "id": card.to_string(),
                 "lane": lane,
                 "note": note,
+            }),
+            BoardChange::Claim { card, owner } => json!({
+                "id": card.to_string(),
+                "owner": owner,
             }),
         };
         params["origin"] = json!(self.origin);
@@ -84,6 +96,7 @@ impl BoardRequest {
         let change = match method {
             CREATE => create(params),
             MOVE => move_card(params),
+            CLAIM => claim(params),
             _ => return None,
         };
         Some(change.and_then(|change| {
@@ -127,16 +140,13 @@ fn create(params: &Value) -> Result<BoardChange, ControlError> {
             .map(str::to_owned),
         labels: tags(&p, "labels")?,
         tags: tags(&p, "tags")?,
+        owner: owner(&p)?,
     })
 }
 
 fn move_card(params: &Value) -> Result<BoardChange, ControlError> {
     let p = Params::new(params);
-    let card = p.required_str("id")?.trim();
-    let card = card
-        .parse::<CardId>()
-        .or_else(|e| card.parse().map(CardId).map_err(|_| e))
-        .map_err(ControlError::invalid_params)?;
+    let card = card_id(&p)?;
     let note = p.str("note")?.map(str::trim).filter(|n| !n.is_empty());
     if note.is_some_and(|n| n.chars().count() > MAX_NOTE_CHARS) {
         return Err(ControlError::invalid_params(format!(
@@ -148,6 +158,33 @@ fn move_card(params: &Value) -> Result<BoardChange, ControlError> {
         lane: p.required_str("lane")?.trim().to_owned(),
         note: note.map(str::to_owned),
     })
+}
+
+fn claim(params: &Value) -> Result<BoardChange, ControlError> {
+    let p = Params::new(params);
+    Ok(BoardChange::Claim {
+        card: card_id(&p)?,
+        owner: owner(&p)?,
+    })
+}
+
+/// The `id` argument: `B-12`, or just `12`.
+fn card_id(p: &Params<'_>) -> Result<CardId, ControlError> {
+    let card = p.required_str("id")?.trim();
+    card.parse::<CardId>()
+        .or_else(|e| card.parse().map(CardId).map_err(|_| e))
+        .map_err(ControlError::invalid_params)
+}
+
+/// The `owner` argument, trimmed; `None` when it's missing or blank.
+fn owner(p: &Params<'_>) -> Result<Option<String>, ControlError> {
+    let owner = p.str("owner")?.map(str::trim).filter(|o| !o.is_empty());
+    if owner.is_some_and(|o| o.chars().count() > MAX_OWNER_CHARS) {
+        return Err(ControlError::invalid_params(format!(
+            "an owner has at most {MAX_OWNER_CHARS} characters"
+        )));
+    }
+    Ok(owner.map(str::to_owned))
 }
 
 /// Labels or tags as saved, at most [`MAX_TAGS`].
@@ -184,11 +221,20 @@ mod tests {
                 lane: Some("To do".into()),
                 labels: BTreeSet::from(["needs-qa".into()]),
                 tags: BTreeSet::from(["stronghold".into()]),
+                owner: Some("Ulf Lanewright".into()),
             },
             BoardChange::Move {
                 card: CardId(12),
                 lane: "done".into(),
                 note: Some("merged".into()),
+            },
+            BoardChange::Claim {
+                card: CardId(12),
+                owner: None,
+            },
+            BoardChange::Claim {
+                card: CardId(4),
+                owner: Some("term_ulf".into()),
             },
         ] {
             let request = BoardRequest {
@@ -206,7 +252,7 @@ mod tests {
     fn arguments_are_cleaned_and_checked() {
         let parsed = BoardRequest::from_params(
             CREATE,
-            &serde_json::json!({"title": " a ", "lane": " ", "labels": "Needs QA", "tags": ["", "#X"]}),
+            &serde_json::json!({"title": " a ", "lane": " ", "labels": "Needs QA", "tags": ["", "#X"], "owner": " "}),
         );
         let Some(Ok(BoardRequest {
             change:
@@ -215,6 +261,7 @@ mod tests {
                     lane,
                     labels,
                     tags,
+                    owner: None,
                     ..
                 },
             king: false,
@@ -229,6 +276,7 @@ mod tests {
         let many: Vec<String> = (0..=MAX_TAGS).map(|i| format!("t{i}")).collect();
         let long = "x".repeat(MAX_DESCRIPTION_CHARS + 1);
         let note = "x".repeat(MAX_NOTE_CHARS + 1);
+        let name = "x".repeat(MAX_OWNER_CHARS + 1);
         for (method, params) in [
             (CREATE, serde_json::json!({"title": "a", "tags": many})),
             (
@@ -243,6 +291,8 @@ mod tests {
                 MOVE,
                 serde_json::json!({"id": "B-1", "lane": "done", "origin": 3}),
             ),
+            (CLAIM, serde_json::json!({"id": "card one"})),
+            (CLAIM, serde_json::json!({"id": "B-1", "owner": name})),
         ] {
             assert!(
                 matches!(BoardRequest::from_params(method, &params), Some(Err(_))),

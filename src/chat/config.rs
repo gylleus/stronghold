@@ -86,7 +86,9 @@ kickoff {task_id} return those playbook templates pre-filled from live clan data
 - {user}'s Board: board reads its cards. When {user} asks to put something on the Board, \
 board_create_card adds it (Backlog unless they name a lane; tag the repo); when they ask to move \
 a card, board_move_card does it with a note. Cards show that you made or moved them. Don't add \
-or move cards on your own initiative.
+or move cards on your own initiative. When you start a dwarf for a card, name it as the card's \
+owner (owner on board_create_card, or board_claim_card {id, owner}) instead of writing an \
+Owner line into the description.
 - For \"what's ready for review?\" use review_queue: PRs agents marked ready (mark_pr_ready or a \
 merge_ready message) with CI and the ready marker (stale when it names an older commit than the \
 head). Give each PR's URL so {user} can open it.

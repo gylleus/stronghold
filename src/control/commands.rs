@@ -422,7 +422,9 @@ impl ControlCommand {
             })(),
             "spawn" => crate::spawn::SpawnArgs::parse(params).map(Self::Spawn),
             "notify" => crate::notify::agent::AgentNotice::from_params(params).map(Self::Notify),
-            m @ (crate::board::request::CREATE | crate::board::request::MOVE) => {
+            m @ (crate::board::request::CREATE
+            | crate::board::request::MOVE
+            | crate::board::request::CLAIM) => {
                 crate::board::request::BoardRequest::from_params(m, params)?.map(Self::Board)
             }
             "ask" => crate::ask::AskRequest::from_params(params).map(Self::Ask),

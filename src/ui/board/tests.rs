@@ -2,7 +2,9 @@ use eframe::egui::{self, Event, Key, Modifiers, PointerButton, Pos2};
 
 use super::*;
 use crate::board::Actor;
-use crate::ui::test_util::{text_center, texts};
+use crate::graveyard::watch::Plot;
+use crate::model::{ClanSnapshot, Node, NodeId, NodeKind, NodeState};
+use crate::ui::test_util::{shapes, text_center, texts};
 
 /// The view over a board, with every action applied as the app does.
 struct Run {
@@ -11,6 +13,10 @@ struct Run {
     view: BoardView,
     board: Result<Board, String>,
     actions: Vec<Action>,
+    /// The clan the Board finds owners in.
+    clan: ClanSnapshot,
+    plot: Plot,
+    width: f32,
 }
 
 impl Run {
@@ -32,23 +38,56 @@ impl Run {
             view: BoardView::default(),
             board: Ok(board),
             actions: Vec::new(),
+            clan: ClanSnapshot::default(),
+            plot: Plot::default(),
+            width: 1600.0,
         }
+    }
+
+    /// A live dwarf in the clan.
+    fn dwarf(&mut self, handle: &str, name: &str, state: NodeState) {
+        self.clan.nodes.push(Node {
+            id: NodeId::terminal(handle),
+            kind: NodeKind::Terminal,
+            label: name.into(),
+            terminal_handle: Some(handle.into()),
+            live: true,
+            run_id: None,
+            task_id: None,
+            dispatch_id: None,
+            agent: None,
+            worktree_path: None,
+            branch: None,
+            last_output_ms: None,
+            preview: None,
+            status_summary: None,
+            mission: None,
+            state,
+            worker_state: None,
+            dispatch_status: None,
+            worker_terminal_state: None,
+            released_at_ms: None,
+            parked_at_ms: None,
+        });
     }
 
     fn frame(&mut self, events: Vec<Event>) -> egui::FullOutput {
         self.time += 1.0 / 60.0;
         let input = egui::RawInput {
-            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1600.0, 900.0))),
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(self.width, 900.0))),
             time: Some(self.time),
             events,
             ..Default::default()
         };
         let repos = BTreeSet::from(["myrstack".to_owned()]);
         let mut got = None;
+        let roster = Roster::new(Some(&self.clan), &self.plot);
         let mut output = self.ctx.run_ui(input, |ui| {
             egui::CentralPanel::default().show(ui, |ui| {
                 let board = self.board.as_ref().map_err(String::as_str);
-                got = got.take().or(self.view.show(ui, board, &repos, None));
+                got = got
+                    .take()
+                    .or(self.view.show(ui, board, &repos, None, &roster));
             });
         });
         output.textures_delta.clear();
@@ -72,6 +111,10 @@ impl Run {
                     .unwrap();
             }
             Action::Delete(id) => board.delete(id).unwrap(),
+            Action::Assign { card, owner } => {
+                board.assign(card, owner, Actor::User, 2).unwrap();
+            }
+            Action::OpenOwner(_) => {}
         }
     }
 
@@ -103,9 +146,50 @@ impl Run {
 
     fn click(&mut self, label: &str) {
         let at = self.at(label);
+        self.click_at(at);
+    }
+
+    fn click_at(&mut self, at: Pos2) {
         self.frame(vec![Event::PointerMoved(at)]);
         self.button(at, true);
         self.button(at, false);
+    }
+
+    /// Clicks the last `label` drawn: the one in the opened card, over the Board behind it.
+    fn click_last(&mut self, label: &str) {
+        let output = self.settle();
+        let at = shapes(&output)
+            .into_iter()
+            .rev()
+            .find_map(|shape| match shape {
+                egui::Shape::Text(t) if t.galley.text() == label => {
+                    let row = t.galley.rows.first()?.rect_without_leading_space();
+                    Some(t.pos + row.center().to_vec2())
+                }
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("{label:?} is not among {:?}", texts(&output)));
+        self.click_at(at);
+    }
+
+    /// Opens a card and its edit form.
+    fn edit(&mut self, title: &str) {
+        self.click(title);
+        self.click_last(&icons::PENCIL.to_string());
+    }
+
+    /// Where the first portrait is drawn.
+    fn portrait(&mut self) -> Pos2 {
+        let output = self.settle();
+        shapes(&output)
+            .into_iter()
+            .find_map(|shape| match shape {
+                egui::Shape::Mesh(m) if m.texture_id != egui::TextureId::default() => {
+                    Some(m.calc_bounds().center())
+                }
+                _ => None,
+            })
+            .expect("a portrait")
     }
 
     fn drag(&mut self, from: Pos2, to: Pos2) {
@@ -162,9 +246,9 @@ fn a_blank_title_creates_nothing() {
 }
 
 #[test]
-fn clicking_a_card_edits_it_and_a_half_typed_tag_is_kept() {
+fn editing_a_card_keeps_a_half_typed_tag_and_goes_back_to_reading() {
     let mut run = Run::new(&[("Fix login", "todo", &[])]);
-    run.click("Fix login");
+    run.edit("Fix login");
     run.click("needs-qa");
     run.click("myrstack");
     run.click("Add a repo or project, then Enter");
@@ -176,6 +260,134 @@ fn clicking_a_card_edits_it_and_a_half_typed_tag_is_kept() {
         card.tags,
         BTreeSet::from(["myrstack".to_owned(), "web-app".to_owned()])
     );
+    assert!(run.shows("BRIEF") && !run.shows("Save"), "back to reading");
+}
+
+#[test]
+fn a_card_opens_for_reading_with_the_brief_first() {
+    let mut run = Run::new(&[("Fix login", "todo", &["depict"])]);
+    let board = run.board.as_mut().unwrap();
+    let base = CardDraft::from(&board.cards()[0]);
+    let draft = CardDraft {
+        description: "Sessions expire too early.".into(),
+        ..base.clone()
+    };
+    board
+        .update(CardId(1), &base, draft, Actor::User, 2)
+        .unwrap();
+    run.click("Fix login");
+    for shown in [
+        "BRIEF",
+        "Sessions expire too early.",
+        "ASSIGNEE",
+        "No owner",
+        "LANE",
+        "More details",
+        "depict · 1 change",
+    ] {
+        assert!(run.shows(shown), "{shown}");
+    }
+    assert!(
+        !run.shows("Save") && !run.shows("History"),
+        "no form, details folded"
+    );
+    run.click_last("More details");
+    let shown = texts(&run.settle()).join("\n");
+    assert!(shown.contains("created it in To do"), "{shown}");
+    run.key(Key::Escape, Modifiers::NONE);
+    assert!(!run.shows("BRIEF"), "Escape closes it");
+    assert!(run.actions.is_empty());
+}
+
+#[test]
+fn the_lane_select_moves_the_card() {
+    let mut run = Run::new(&[("Fix login", "todo", &[])]);
+    run.click("Fix login");
+    run.click_last("To do");
+    run.click_last("Done");
+    assert_eq!(run.lane("done"), ["Fix login"]);
+    assert!(run.shows("BRIEF"), "the card stays open");
+}
+
+#[test]
+fn assign_picks_a_live_dwarf_and_no_owner_takes_it_away() {
+    let mut run = Run::new(&[("Fix login", "todo", &[])]);
+    run.dwarf("term_ulf", "Ulf Lanewright", NodeState::Working);
+    run.dwarf("term_x", "term_x", NodeState::Working);
+    run.click("Fix login");
+    run.click_last("No owner");
+    assert!(!run.shows("term_x"), "a nameless terminal can't own a card");
+    run.click_last("Ulf Lanewright");
+    let ulf = Owner {
+        name: "Ulf Lanewright".into(),
+        terminal: Some("term_ulf".into()),
+    };
+    assert_eq!(
+        run.actions,
+        [Action::Assign {
+            card: CardId(1),
+            owner: Some(ulf.clone())
+        }]
+    );
+    assert!(run.shows("working"));
+    run.click_last("Change");
+    run.click_last("No owner");
+    assert_eq!(run.board.as_ref().unwrap().cards()[0].owner, None);
+    run.click_last("More details");
+    let shown = texts(&run.settle()).join("\n");
+    assert!(shown.contains("assigned it to Ulf Lanewright"), "{shown}");
+}
+
+#[test]
+fn the_owner_opens_from_the_card_and_from_the_tile() {
+    let mut run = Run::new(&[("Fix login", "todo", &[])]);
+    run.dwarf("term_ulf", "Ulf Lanewright", NodeState::NeedsInput);
+    let ulf = Owner {
+        name: "Ulf Lanewright".into(),
+        terminal: Some("term_ulf".into()),
+    };
+    let board = run.board.as_mut().unwrap();
+    board
+        .assign(CardId(1), Some(ulf.clone()), Actor::King, 2)
+        .unwrap();
+    let face = run.portrait();
+    run.click_at(face);
+    assert_eq!(run.actions, [Action::OpenOwner(ulf.clone())]);
+    assert!(
+        !run.shows("BRIEF"),
+        "the portrait opens the dwarf, not the card"
+    );
+    run.click("Fix login");
+    assert!(run.shows("waiting on you"));
+    run.click_last("Ulf Lanewright");
+    assert_eq!(run.actions.last(), Some(&Action::OpenOwner(ulf)));
+    assert!(!run.shows("BRIEF"), "the card closes as the dwarf opens");
+}
+
+#[test]
+fn an_owner_that_isnt_running_says_so() {
+    let mut run = Run::new(&[("Fix login", "todo", &[])]);
+    let ulf = Owner {
+        name: "Ulf Lanewright".into(),
+        terminal: Some("term_ulf".into()),
+    };
+    let board = run.board.as_mut().unwrap();
+    board.assign(CardId(1), Some(ulf), Actor::King, 2).unwrap();
+    run.click("Fix login");
+    assert!(run.shows("not running"));
+}
+
+#[test]
+fn a_narrow_card_puts_the_side_panel_in_one_row() {
+    let mut run = Run::new(&[("Fix login", "todo", &[])]);
+    run.width = 640.0;
+    run.click("Fix login");
+    for shown in ["No owner", "Assign", "More details", "BRIEF"] {
+        assert!(run.shows(shown), "{shown}");
+    }
+    assert!(!run.shows("ASSIGNEE"), "no side panel");
+    run.click_last("More details");
+    assert!(run.shows("History"));
 }
 
 #[test]
@@ -222,30 +434,31 @@ fn tags_filter_cards_and_new_cards_carry_the_filter() {
 }
 
 #[test]
-fn escape_closes_an_untouched_dialog_but_keeps_edits() {
+fn escape_leaves_an_untouched_form_for_reading_but_keeps_edits() {
     let mut run = Run::new(&[("Fix login", "todo", &[])]);
-    run.click("Fix login");
+    run.edit("Fix login");
     run.settle();
     run.key(Key::Escape, Modifiers::NONE);
-    run.key(Key::Escape, Modifiers::NONE);
-    assert!(!run.shows("Save"));
-    run.click("Fix login");
+    assert!(!run.shows("Save") && run.shows("BRIEF"), "back to reading");
+    run.click_last(&icons::PENCIL.to_string());
     run.click("needs-qa");
     run.key(Key::Escape, Modifiers::NONE);
     run.key(Key::Escape, Modifiers::NONE);
     assert!(run.shows("Save") && run.shows("Unsaved changes"));
     run.click("Cancel");
     assert!(run.actions.is_empty() && !run.shows("Save"));
+    assert!(run.shows("BRIEF"));
 }
 
 #[test]
 fn deleting_takes_two_clicks() {
     let mut run = Run::new(&[("Fix login", "todo", &[])]);
-    run.click("Fix login");
+    run.edit("Fix login");
     run.click("Delete…");
     assert!(run.actions.is_empty());
     run.click("Delete this card");
     assert_eq!(run.actions, [Action::Delete(CardId(1))]);
+    assert!(!run.shows("BRIEF"), "nothing left to read");
 }
 
 #[test]
@@ -264,7 +477,13 @@ fn a_failed_save_is_shown() {
     let mut view = BoardView::default();
     let ctx = egui::Context::default();
     let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
-        view.show(ui, Ok(&board), &BTreeSet::new(), Some("disk full"));
+        view.show(
+            ui,
+            Ok(&board),
+            &BTreeSet::new(),
+            Some("disk full"),
+            &Roster::default(),
+        );
     });
     output.textures_delta.clear();
     assert!(texts(&output).join("\n").contains("disk full"));
@@ -300,6 +519,7 @@ fn cards_agents_made_or_moved_say_who_and_why() {
         "only the card Ulf made names him"
     );
     run.click("Mine");
+    run.click_last("More details");
     let history = texts(&run.settle()).join("\n");
     assert!(
         history.contains("Ulf Lanewright moved it from To do to Done: PR #3 merged"),
@@ -310,7 +530,7 @@ fn cards_agents_made_or_moved_say_who_and_why() {
 #[test]
 fn saving_an_edit_keeps_a_move_an_agent_made_while_the_dialog_was_open() {
     let mut run = Run::new(&[("Fix login", "todo", &[])]);
-    run.click("Fix login");
+    run.edit("Fix login");
     let ulf = Actor::Agent {
         name: Some("Ulf Lanewright".into()),
         terminal: None,

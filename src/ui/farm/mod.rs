@@ -2439,19 +2439,11 @@ fn face_seed(dwarf: &layout::Dwarf) -> u64 {
 /// How `dwarf` looks: the King role for the King node, otherwise one in the role of its
 /// kind picked by its face seed, dressed in its agent's livery; undead if it was risen.
 fn dwarf_look(dwarf: &layout::Dwarf) -> Look {
-    use crate::model::NodeKind;
-    let role = match dwarf.kind {
-        NodeKind::King => return Look::king(),
-        NodeKind::Coordinator | NodeKind::Attendant => Role::Foreman,
-        NodeKind::Subagent => Role::Apprentice,
-        NodeKind::Envoy => Role::RunePriest,
-        NodeKind::Lorekeeper => Role::Librarian,
-        NodeKind::Inspector => Role::Inspector,
-        NodeKind::Worker | NodeKind::Terminal => Role::Miner,
-    };
-    let mut look = Look::for_role(role, face_seed(dwarf));
-    let coat = Coat::new(dwarf.agent.as_ref());
-    art::dress(&mut look, coat);
+    let mut look = node_look(dwarf.kind, face_seed(dwarf), dwarf.agent.as_ref());
+    let role = look.role;
+    if dwarf.kind == crate::model::NodeKind::King {
+        return look;
+    }
     if dwarf.state == crate::model::NodeState::Stalled
         && !matches!(role, Role::RunePriest | Role::Librarian | Role::Inspector)
     {
@@ -2460,6 +2452,28 @@ fn dwarf_look(dwarf: &layout::Dwarf) -> Look {
     if dwarf.risen.is_some() {
         look = look.risen();
     }
+    look
+}
+
+/// How a node's dwarf looks in the hold at rest, for portraits elsewhere (a Board card's owner):
+/// the role of its kind with the face `face_seed` picks, in its agent's livery.
+pub fn node_look(
+    kind: crate::model::NodeKind,
+    face_seed: u64,
+    agent: Option<&crate::orca::AgentIdentity>,
+) -> Look {
+    use crate::model::NodeKind;
+    let role = match kind {
+        NodeKind::King => return Look::king(),
+        NodeKind::Coordinator | NodeKind::Attendant => Role::Foreman,
+        NodeKind::Subagent => Role::Apprentice,
+        NodeKind::Envoy => Role::RunePriest,
+        NodeKind::Lorekeeper => Role::Librarian,
+        NodeKind::Inspector => Role::Inspector,
+        NodeKind::Worker | NodeKind::Terminal => Role::Miner,
+    };
+    let mut look = Look::for_role(role, face_seed);
+    art::dress(&mut look, Coat::new(agent));
     look
 }
 

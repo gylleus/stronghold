@@ -42,8 +42,15 @@ fn dismissal_path() -> std::path::PathBuf {
 
 impl StrongholdApp {
     pub(super) fn open_attention_dwarf(&mut self, target: &str) {
-        use crate::attention::navigation::{Destination, destination};
-        match destination(self.snapshot.as_ref(), self.graveyard.poll(), target) {
+        use crate::attention::navigation::destination;
+        let to = destination(self.snapshot.as_ref(), self.graveyard.poll(), target);
+        self.open_dwarf_at(to);
+    }
+
+    /// Opens a live dwarf's conversation or its Graveyard entry, or says it's gone.
+    pub(super) fn open_dwarf_at(&mut self, to: crate::attention::navigation::Destination) {
+        use crate::attention::navigation::Destination;
+        match to {
             Destination::Live(id) => {
                 self.select_and_focus(id);
                 self.bring_forward = Some(crate::ui::dock::Pane::Conversation);

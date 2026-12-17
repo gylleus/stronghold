@@ -1,11 +1,10 @@
-//! The dialog that creates or edits one card.
+//! The form that creates a card, or edits one opened for reading.
 
 use std::collections::BTreeSet;
 
 use eframe::egui::{self, Id, Key, Modifiers, Ui, vec2};
 
-use crate::board::{Board, Card, CardDraft, CardId, Change, Event, MAX_TITLE_CHARS, tag};
-use crate::ui::automations::format_time;
+use crate::board::{Board, Card, CardDraft, CardId, MAX_TITLE_CHARS, tag};
 use crate::ui::kit;
 use crate::ui::tokens::{self, space, ty};
 
@@ -54,6 +53,11 @@ impl Editor {
         Self::new(Some(card.id), card.into())
     }
 
+    /// The card being edited; `None` for a new one.
+    pub fn card(&self) -> Option<CardId> {
+        self.card
+    }
+
     fn new(card: Option<CardId>, draft: CardDraft) -> Self {
         Self {
             card,
@@ -83,7 +87,7 @@ impl Editor {
     ) -> Option<Outcome> {
         let mut outcome = None;
         let title = match self.card {
-            Some(id) => format!("Card {id}"),
+            Some(id) => format!("Edit {id}"),
             None => "New card".to_owned(),
         };
         let modal = egui::Modal::new(Id::new("board-card-editor"))
@@ -155,18 +159,6 @@ impl Editor {
             &mut self.draft.tags,
             &mut self.new_tag,
         );
-        if let Some(card) = self.card.and_then(|id| board.card(id)) {
-            section(ui, "History");
-            let t = tokens::of(ui);
-            for event in card.history.iter().rev() {
-                let line = format!(
-                    "{} · {}",
-                    format_time(Some(event.at_ms)),
-                    says(event, board)
-                );
-                kit::text(ui, &line, ty::SMALL, t.p.text_secondary);
-            }
-        }
     }
 
     fn footer(&mut self, ui: &mut Ui) -> Option<Outcome> {
@@ -254,29 +246,4 @@ fn picker(
         typed.clear();
         field.request_focus();
     }
-}
-
-fn says(event: &Event, board: &Board) -> String {
-    let lane = |id: &str| {
-        board
-            .lane(id)
-            .map_or_else(|| id.to_owned(), |l| l.name.clone())
-    };
-    let what = match &event.what {
-        Change::Created { lane: id } => format!("created it in {}", lane(id)),
-        Change::Moved { from, to, note } => {
-            let moved = format!("moved it from {} to {}", lane(from), lane(to));
-            match note {
-                Some(note) => format!("{moved}: {note}"),
-                None => moved,
-            }
-        }
-    };
-    let who = event.by.name();
-    let mut chars = who.chars();
-    let who: String = chars
-        .next()
-        .map(|c| c.to_uppercase().chain(chars).collect())
-        .unwrap_or_default();
-    format!("{who} {what}")
 }

@@ -1,18 +1,24 @@
-//! The Board: lanes of cards the user creates, edits, filters by tag and drags, and agents add
-//! through MCP. Drawn from a [`Board`]; the user's changes come back as [`Action`]s.
+//! The Board: lanes of cards the user creates, opens, edits, filters by tag and drags, and agents
+//! add through MCP. Drawn from a [`Board`]; the user's changes come back as [`Action`]s.
 
 mod editor;
+pub mod owner;
+mod reader;
 #[cfg(test)]
 mod tests;
 
 use std::collections::BTreeSet;
 
-use eframe::egui::{self, DragAndDrop, Id, Rect, Response, Sense, Stroke, Ui, UiBuilder, vec2};
+use eframe::egui::{
+    self, DragAndDrop, Id, Rect, Response, Sense, Stroke, Ui, UiBuilder, pos2, vec2,
+};
 
-use crate::board::{Actor, Board, Card, CardDraft, CardId, Lane};
+use crate::board::{Actor, Board, Card, CardDraft, CardId, Lane, Owner};
 use crate::ui::tokens::{self, Tone, radius, space, ty};
 use crate::ui::{icons, kit, widgets};
 use editor::{Editor, Outcome};
+pub use owner::Roster;
+use reader::{Read, Reader};
 
 /// Lanes share the width down to this, then the board scrolls sideways.
 const LANE_MIN_WIDTH: f32 = 210.0;
@@ -33,6 +39,19 @@ pub enum Action {
         before: Option<CardId>,
     },
     Delete(CardId),
+    /// Makes a dwarf the card's owner, or nobody.
+    Assign {
+        card: CardId,
+        owner: Option<Owner>,
+    },
+    /// Opens the owner: its conversation, or its Graveyard entry.
+    OpenOwner(Owner),
+}
+
+/// The card dialog: reading a card, or the form.
+enum Opened {
+    Reading(Reader),
+    Editing(Box<Editor>),
 }
 
 #[derive(Default)]
@@ -42,17 +61,19 @@ pub struct BoardView {
     pub pop_requested: bool,
     /// Show only cards with one of these tags; empty shows all.
     filter: BTreeSet<String>,
-    editor: Option<Editor>,
+    opened: Option<Opened>,
 }
 
 impl BoardView {
-    /// `board` is the error when the saved board couldn't be read, `repos` are offered as tags.
+    /// `board` is the error when the saved board couldn't be read, `repos` are offered as tags,
+    /// and `roster` finds cards' owners.
     pub fn show(
         &mut self,
         ui: &mut Ui,
         board: Result<&Board, &str>,
         repos: &BTreeSet<String>,
         save_error: Option<&str>,
+        roster: &Roster<'_>,
     ) -> Option<Action> {
         ui.spacing_mut().item_spacing.y = space::MD;
         let mut new_card_in = None;
@@ -128,8 +149,8 @@ impl BoardView {
                             .iter()
                             .filter(|c| c.lane == lane.id && self.shows(c))
                             .collect();
-                        let got = lane_column(ui, lane, &cards, size);
-                        action = action.take().or(got.dropped);
+                        let got = lane_column(ui, lane, &cards, size, roster);
+                        action = action.take().or(got.dropped).or(got.open_owner);
                         opened = opened.or(got.opened);
                         if got.new_card {
                             new_card_in = Some(lane);
@@ -137,27 +158,75 @@ impl BoardView {
                     }
                 });
             });
-        if self.editor.is_none() {
-            if let Some(card) = opened.and_then(|id| board.card(id)) {
-                self.editor = Some(Editor::edit(card));
+        if self.opened.is_none() {
+            if let Some(card) = opened.filter(|id| board.card(*id).is_some()) {
+                self.opened = Some(Opened::Reading(Reader::new(card)));
             } else if let Some(lane) = new_card_in {
                 // A new card carries the filter's tags, or the filter would hide it.
-                self.editor = Some(Editor::create(&lane.id, self.filter.clone()));
+                self.opened = Some(Opened::Editing(Box::new(Editor::create(
+                    &lane.id,
+                    self.filter.clone(),
+                ))));
             }
         }
-        let Some(outcome) = self
-            .editor
-            .as_mut()
-            .and_then(|editor| editor.show(ui.ctx(), board, repos))
-        else {
-            return action;
-        };
-        self.editor = None;
-        match outcome {
-            Outcome::Closed => action,
-            Outcome::Create(draft) => Some(Action::Create(draft)),
-            Outcome::Update { card, base, draft } => Some(Action::Update { card, base, draft }),
-            Outcome::Delete(id) => Some(Action::Delete(id)),
+        let dialog = self.dialog(ui.ctx(), board, repos, roster);
+        if matches!(dialog, Some(Action::OpenOwner(_)))
+            || matches!(action, Some(Action::OpenOwner(_)))
+        {
+            // The dwarf opens in the panes, which a focused Board covers.
+            self.focused = false;
+        }
+        dialog.or(action)
+    }
+
+    /// The opened card, reading or editing; what it asks for.
+    fn dialog(
+        &mut self,
+        ctx: &egui::Context,
+        board: &Board,
+        repos: &BTreeSet<String>,
+        roster: &Roster<'_>,
+    ) -> Option<Action> {
+        match self.opened.as_mut()? {
+            Opened::Reading(reader) => {
+                let card = reader.card;
+                match reader.show(ctx, board, roster)? {
+                    Read::Close => self.opened = None,
+                    Read::Edit => {
+                        let card = board.card(card)?;
+                        self.opened = Some(Opened::Editing(Box::new(Editor::edit(card))));
+                    }
+                    Read::Move(lane) => {
+                        return Some(Action::Move {
+                            card,
+                            lane,
+                            before: None,
+                        });
+                    }
+                    Read::Assign(owner) => return Some(Action::Assign { card, owner }),
+                    Read::Open(owner) => {
+                        self.opened = None;
+                        return Some(Action::OpenOwner(owner));
+                    }
+                }
+                None
+            }
+            Opened::Editing(editor) => {
+                let outcome = editor.show(ctx, board, repos)?;
+                // An existing card goes back to reading; a new one closes.
+                self.opened = editor.card().map(|id| Opened::Reading(Reader::new(id)));
+                match outcome {
+                    Outcome::Closed => None,
+                    Outcome::Create(draft) => Some(Action::Create(draft)),
+                    Outcome::Update { card, base, draft } => {
+                        Some(Action::Update { card, base, draft })
+                    }
+                    Outcome::Delete(id) => {
+                        self.opened = None;
+                        Some(Action::Delete(id))
+                    }
+                }
+            }
         }
     }
 
@@ -211,10 +280,18 @@ fn chip(ui: &mut Ui, text: &str, on: bool) -> Response {
 struct LaneResponse {
     dropped: Option<Action>,
     opened: Option<CardId>,
+    /// A tile's owner was clicked.
+    open_owner: Option<Action>,
     new_card: bool,
 }
 
-fn lane_column(ui: &mut Ui, lane: &Lane, cards: &[&Card], size: egui::Vec2) -> LaneResponse {
+fn lane_column(
+    ui: &mut Ui,
+    lane: &Lane,
+    cards: &[&Card],
+    size: egui::Vec2,
+    roster: &Roster<'_>,
+) -> LaneResponse {
     let t = tokens::of(ui);
     let mut out = LaneResponse::default();
     let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
@@ -257,13 +334,15 @@ fn lane_column(ui: &mut Ui, lane: &Lane, cards: &[&Card], size: egui::Vec2) -> L
         .auto_shrink([false, false])
         .show(ui, |ui| {
             for card in cards {
-                let tile = card_tile(ui, card);
-                if tile.clicked() {
+                let (tile, owner) = card_tile(ui, card, roster);
+                if let Some(owner) = owner.filter(Response::clicked).and(card.owner.as_ref()) {
+                    out.open_owner = Some(Action::OpenOwner(owner.clone()));
+                } else if tile.clicked() {
                     out.opened = Some(card.id);
                 }
                 tile.dnd_set_drag_payload(card.id);
                 if tile.dragged() {
-                    drag_ghost(ui, card, tile.rect.width());
+                    drag_ghost(ui, card, tile.rect.width(), roster);
                 }
                 tiles.push((card.id, tile.rect));
             }
@@ -297,12 +376,13 @@ fn lane_column(ui: &mut Ui, lane: &Lane, cards: &[&Card], size: egui::Vec2) -> L
     out
 }
 
-fn card_tile(ui: &mut Ui, card: &Card) -> Response {
+/// The tile, and its owner's portrait when it has one: a click on it opens the dwarf.
+fn card_tile(ui: &mut Ui, card: &Card, roster: &Roster<'_>) -> (Response, Option<Response>) {
     let t = tokens::of(ui);
     let id = Id::new(("board-card", card.id));
     let hovered = ui.ctx().read_response(id).is_some_and(|r| r.hovered());
     let lifted = DragAndDrop::payload::<CardId>(ui.ctx()).is_some_and(|c| *c == card.id);
-    let rect = ui
+    let (rect, face) = ui
         .scope(|ui| {
             if lifted {
                 ui.set_opacity(0.4);
@@ -312,10 +392,9 @@ fn card_tile(ui: &mut Ui, card: &Card) -> Response {
             } else {
                 t.border()
             };
-            tile_contents(ui, card, stroke);
+            tile_contents(ui, card, stroke, roster)
         })
-        .response
-        .rect;
+        .inner;
     let response = ui.interact(rect, id, Sense::click_and_drag());
     response.widget_info(|| {
         egui::WidgetInfo::labeled(egui::WidgetType::Button, true, card.title.as_str())
@@ -323,12 +402,27 @@ fn card_tile(ui: &mut Ui, card: &Card) -> Response {
     if response.has_focus() {
         kit::focus_ring(ui, rect, radius::MD);
     }
-    response
+    // Made after the tile, so it takes the clicks over it.
+    let owner = card.owner.as_ref().zip(face).map(|(owner, face)| {
+        let presence = roster.presence(owner);
+        let tip = format!("{} · {}", owner.name, owner::state(presence).0);
+        ui.interact(face, id.with("owner"), Sense::click())
+            .on_hover_text(format!("{tip}\n{}", owner::opens(owner, presence)))
+            .on_hover_cursor(egui::CursorIcon::PointingHand)
+    });
+    (response, owner)
 }
 
-fn tile_contents(ui: &mut Ui, card: &Card, stroke: Stroke) {
+/// Draws the tile; its rect, and the owner portrait's.
+fn tile_contents(
+    ui: &mut Ui,
+    card: &Card,
+    stroke: Stroke,
+    roster: &Roster<'_>,
+) -> (Rect, Option<Rect>) {
     let t = tokens::of(ui);
-    kit::card_frame(ui.ctx())
+    let mut face = None;
+    let frame = kit::card_frame(ui.ctx())
         .stroke(stroke)
         .corner_radius(radius::MD)
         .inner_margin(space::LG)
@@ -341,11 +435,23 @@ fn tile_contents(ui: &mut Ui, card: &Card, stroke: Stroke) {
             ui.spacing_mut().interact_size.y = 0.0;
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = space::XS;
+                let right = ui.max_rect().right();
+                // Room for the owner's portrait at the row's end.
+                let reserve = if card.owner.is_some() {
+                    owner::TILE_FACE + space::SM
+                } else {
+                    0.0
+                };
+                ui.set_max_width(ui.available_width() - reserve);
                 kit::text_line(ui, &card.id.to_string(), ty::MONO_SMALL, t.p.text_tertiary);
                 if let Some((glyph, name)) = card.created_by().and_then(maker) {
                     ui.add_space(space::XS);
                     kit::icon_text(ui, glyph, ty::SMALL.size, t.p.text_tertiary);
                     kit::text_line(ui, &name, ty::SMALL, t.p.text_tertiary);
+                }
+                if let Some(owner) = &card.owner {
+                    let center = pos2(right - owner::TILE_FACE / 2.0, ui.min_rect().center().y);
+                    face = Some(owner::tile_face(ui, center, roster, owner));
                 }
             });
             kit::text(ui, &card.title, ty::LABEL, t.p.text);
@@ -361,6 +467,7 @@ fn tile_contents(ui: &mut Ui, card: &Card, stroke: Stroke) {
                 });
             }
         });
+    (frame.response.rect, face)
 }
 
 /// The icon and name a tile shows for a card an agent made; nothing for the user's own.
@@ -373,7 +480,7 @@ fn maker(by: &Actor) -> Option<(char, String)> {
 }
 
 /// The dragged card under the pointer.
-fn drag_ghost(ui: &Ui, card: &Card, width: f32) {
+fn drag_ghost(ui: &Ui, card: &Card, width: f32, roster: &Roster<'_>) {
     let Some(pointer) = ui.ctx().pointer_interact_pos() else {
         return;
     };
@@ -385,6 +492,6 @@ fn drag_ghost(ui: &Ui, card: &Card, width: f32) {
         .show(ui.ctx(), |ui| {
             ui.set_width(width);
             ui.set_opacity(0.9);
-            tile_contents(ui, card, Stroke::new(1.0, t.p.accent));
+            tile_contents(ui, card, Stroke::new(1.0, t.p.accent), roster);
         });
 }

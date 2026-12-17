@@ -32,6 +32,8 @@ pub const MAX_TITLE_CHARS: usize = 200;
 pub const MAX_NOTE_CHARS: usize = 1_000;
 /// Longest label or tag.
 pub const MAX_TAG_CHARS: usize = 40;
+/// Longest owner name.
+pub const MAX_OWNER_CHARS: usize = 100;
 
 /// A card's number, shown and passed to tools as `B-12`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
@@ -86,9 +88,52 @@ pub struct Card {
     /// Repos and projects, for filtering.
     #[serde(default)]
     pub tags: BTreeSet<String>,
+    /// The dwarf driving the card; cards saved before owners have none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner: Option<Owner>,
     /// Oldest first.
     #[serde(default)]
     pub history: Vec<Event>,
+}
+
+/// The one dwarf driving a card: the one its comments will go to.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Owner {
+    /// Its label, e.g. "Ulf Lanewright". A raised or summoned dwarf keeps its name, so the card
+    /// finds it by name when its terminal is gone.
+    pub name: String,
+    /// Its last known Orca terminal handle.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub terminal: Option<String>,
+}
+
+impl Owner {
+    /// The owner as saved: a trimmed name of at most [`MAX_OWNER_CHARS`], and no blank terminal.
+    pub fn checked(self) -> Result<Self, String> {
+        let name = self.name.trim();
+        if name.is_empty() {
+            return Err("An owner needs a name".into());
+        }
+        if name.chars().count() > MAX_OWNER_CHARS {
+            return Err(format!("A name has at most {MAX_OWNER_CHARS} characters"));
+        }
+        Ok(Self {
+            name: name.to_owned(),
+            terminal: self
+                .terminal
+                .map(|t| t.trim().to_owned())
+                .filter(|t| !t.is_empty()),
+        })
+    }
+
+    /// The live dwarf `node` as an owner: its name and terminal; `None` when it has no name
+    /// (its label is still a terminal handle).
+    pub fn of(node: &crate::model::Node) -> Option<Self> {
+        Some(Self {
+            name: crate::model::label::display_label(&node.label)?.to_owned(),
+            terminal: node.terminal_handle.clone(),
+        })
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -140,6 +185,16 @@ pub enum Change {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         note: Option<String>,
     },
+    /// The owner changed; both are dwarves' names, `None` for nobody.
+    Assigned {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        from: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        to: Option<String>,
+    },
+    /// A change a newer Stronghold wrote, so its files still load here.
+    #[serde(other)]
+    Unknown,
 }
 
 /// The fields a person edits.
@@ -246,6 +301,7 @@ impl Board {
             description: draft.description,
             labels: draft.labels,
             tags: draft.tags,
+            owner: None,
             history: vec![Event {
                 at_ms: now_ms,
                 by,
@@ -366,6 +422,41 @@ impl Board {
             .unwrap_or(from);
         self.cards.insert(to, card);
         Ok(changed_lane || !self.cards.iter().map(|c| c.id).eq(order))
+    }
+
+    /// Makes `owner` the card's owner, or nobody, and says so in its history. The same dwarf
+    /// with a new terminal (it was raised or summoned) only updates the terminal, with no
+    /// history line. Returns whether anything changed.
+    pub fn assign(
+        &mut self,
+        id: CardId,
+        owner: Option<Owner>,
+        by: Actor,
+        now_ms: i64,
+    ) -> Result<bool, String> {
+        let owner = owner.map(Owner::checked).transpose()?;
+        let card = self.card_mut(id)?;
+        let name = |o: &Option<Owner>| o.as_ref().map(|o| o.name.clone());
+        if name(&card.owner) == name(&owner) {
+            let Some((now, new)) = card.owner.as_mut().zip(owner) else {
+                return Ok(false);
+            };
+            let moved = new.terminal.is_some() && new.terminal != now.terminal;
+            if moved {
+                now.terminal = new.terminal;
+            }
+            return Ok(moved);
+        }
+        card.history.push(Event {
+            at_ms: now_ms,
+            by,
+            what: Change::Assigned {
+                from: name(&card.owner),
+                to: name(&owner),
+            },
+        });
+        card.owner = owner;
+        Ok(true)
     }
 
     pub fn delete(&mut self, id: CardId) -> Result<(), String> {

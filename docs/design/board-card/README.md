@@ -1,7 +1,8 @@
 # The opened Board card: two directions
 
 Cards B-4 (comments and attachments) and B-5 (a cleaner card with an assignee), 2026-12-15.
-Karl chose B on 2026-12-16. Nothing is built yet. Written by Ulf Lanewright, Karl's AI agent.
+Karl chose B on 2026-12-16; the assignee and B's reading view were built on 2026-12-17, and the
+thread waits for B-3's message store. Written by Ulf Lanewright, Karl's AI agent.
 The design behind them is in [board-design.md](../../board-design.md#the-opened-card-assignee-comments-and-attachments).
 
 Every image here is drawn by egui itself, headless, with the app's own tokens and kit
@@ -46,7 +47,7 @@ uses the same rule as B-2.
 
 ![The assignee in each state](card-assignee-dark.png)
 
-The assignee could ship first, as a small change, before comments. See
+The assignee shipped first, before comments. See
 [board-design.md](../../board-design.md#the-assignee).
 
 ## Light theme

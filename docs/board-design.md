@@ -205,7 +205,10 @@ biased by earlier cards, and one stuck card blocks the whole lane.
 
 Status: design for cards B-4 (comments and attachments) and B-5 (a cleaner opened card with an
 assignee), 2026-12-15. On 2026-12-16 Karl chose direction B, a conversation with a side panel.
-Nothing here is built. Mockups: [design/board-card/](design/board-card/README.md).
+**Built on 2026-12-17:** the assignee and the reading view (steps 1 and 2 of the
+[smallest version](#smallest-useful-first-version)); the card's thread waits for B-3's store.
+Mockups: [design/board-card/](design/board-card/README.md). How it works today:
+[board.md](board.md).
 
 Karl wants:
 - **B-4:** a card that works like a Jira ticket. It has a thread of comments, with images and
@@ -380,9 +383,11 @@ Delivery is at least once and survives a restart of Stronghold, as B-3 describes
 ### Smallest useful first version
 
 1. **The assignee,** shipped on its own: the field, the claim, `owner` on create, the chip on the
-   tile and in the card, and B-2's click rule.
+   tile and in the card, and B-2's click rule. **Built 2026-12-17.**
 2. **The reading view (B):** the brief and the thread on the left; the assignee, the lane and the
-   folded details on the right; editing as a separate step.
+   folded details on the right; editing as a separate step. **Built 2026-12-17**, without the
+   thread. Until the thread exists the brief shows whole; the 4-line cut and "Show more" come with
+   it, since they're there to keep the thread in view.
 3. **The card's thread,** once B-3's store and deliverer exist:
    - comments with pasted or dropped pictures;
    - delivery to the owner on active cards: held at a prompt, a parked owner woken, and your
@@ -391,6 +396,7 @@ Delivery is at least once and survives a restart of Stronghold, as B-3 describes
 4. **Backlog, To do and Done:** comments are saved and never delivered.
 
 Later:
+- Assign's "ask the King to start one for the card" (Assign lists only live dwarves today);
 - Reopen and send;
 - a button on the card to bring back a dead owner;
 - editing comments;
@@ -446,8 +452,8 @@ Later:
 5. **Linear link.** Import, state map, sync both ways.
 6. **QA and editable lanes.** The `needs-qa` check, and lanes and labels in Settings → Board.
 
-**Proposed on 2026-12-15, waiting on Karl** (the reading view is direction B, chosen on
-2026-12-16): build the assignee and the reading view before the review step, then the card's thread once B-3's message store exists. See
+**Agreed with Karl on 2026-12-17:** the assignee and the reading view (direction B) shipped
+before the review step; the card's thread follows once B-3's message store exists. See
 [the opened card](#the-opened-card-assignee-comments-and-attachments). Karl is trying the Board as
 the main workflow now: each new dwarf gets a card and drives it to completion. So every card
 would use an assignee and a thread from day one. The review step pays off most once cards have
