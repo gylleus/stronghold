@@ -15,20 +15,17 @@ fn main() {
     std::fs::create_dir_all(&out).unwrap();
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
     let gpu = headless::Gpu::new();
-    // Offscreen Capture paints shapes only; OpenUrl commands never reach an OS handler.
+    // Use a short path for the narrow capture and a line link to keep it browser-free.
+    let sample = tempfile::Builder::new()
+        .prefix("Files-")
+        .tempdir_in("/tmp")
+        .unwrap();
+    let html = sample.path().join("preview.html");
+    std::fs::copy(root.join("tests/fixtures/files/preview.html"), &html).unwrap();
+    let source = format!("{}:1", html.display());
     for (name, size, file, dark) in [
-        (
-            "html-desktop",
-            [1280, 800],
-            "tests/fixtures/files/preview.html",
-            true,
-        ),
-        (
-            "html-narrow",
-            [540, 800],
-            "tests/fixtures/files/preview.html",
-            false,
-        ),
+        ("html-desktop", [1280, 800], source.as_str(), true),
+        ("html-narrow", [540, 800], source.as_str(), false),
         (
             "tabs-desktop",
             [1280, 920],
@@ -89,7 +86,7 @@ fn main() {
         });
         let mut viewer = FileViewer::default();
         viewer.focused = true;
-        let path = format!("{}/{file}", root.display());
+        let path = root.join(file).display().to_string();
         viewer.open(&ctx, Location::resolve(&path, None).unwrap());
         if name.starts_with("tabs-") {
             for relative in [
@@ -123,15 +120,6 @@ fn main() {
             });
         }
         capture.save(&format!("{out}/{name}.png"));
-        if name == "html-desktop" {
-            capture.click("Source", |ui| {
-                egui::CentralPanel::default().show(ui, |ui| viewer.show(ui));
-            });
-            capture.idle(0.2, |ui| {
-                egui::CentralPanel::default().show(ui, |ui| viewer.show(ui));
-            });
-            capture.save(&format!("{out}/html-source.png"));
-        }
         if name == "image-narrow" {
             capture.click("Actual size", |ui| {
                 viewer.keyboard(ui.ctx());

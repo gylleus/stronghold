@@ -1728,10 +1728,7 @@ impl eframe::App for StrongholdApp {
         let toast_top = self
             .notification_permission_banner(ui)
             .unwrap_or(top_bar.response.rect.bottom());
-        if let Some(location) =
-            ui::file_viewer::take_request(ui.ctx()).or(self.files.requested.take())
-        {
-            self.files.open(ui.ctx(), location);
+        if self.files.open_requested(ui.ctx()) {
             self.reports_panel.close();
             self.ledger_panel.close_for_file(ui.ctx());
             self.files.focused = !self.panes.is_popped(ui::dock::Pane::Files);

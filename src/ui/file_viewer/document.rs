@@ -16,19 +16,12 @@ pub struct Document {
 }
 
 impl Document {
-    pub fn read(path: &Path) -> Result<Self, String> {
+    /// Only directories return None. Browser launches require the same checked file as reads.
+    pub(super) fn open_file(path: &Path) -> Result<Option<(std::fs::File, u64)>, String> {
         let metadata =
             std::fs::metadata(path).map_err(|e| format!("Could not read this path: {e}"))?;
         if metadata.is_dir() {
-            return Ok(Self {
-                text: String::new(),
-                markdown: None,
-                lines: Vec::new(),
-                image: None,
-                directory: Some(folders::Directory::read(path)?),
-                html: false,
-                source_error: None,
-            });
+            return Ok(None);
         }
         if !metadata.is_file() {
             return Err(
@@ -43,12 +36,28 @@ impl Document {
             use std::os::unix::fs::OpenOptionsExt;
             options.custom_flags(libc::O_NONBLOCK);
         }
-        let mut file = options.open(path).map_err(|e| e.to_string())?;
-        if !file.metadata().map_err(|e| e.to_string())?.is_file() {
+        let file = options.open(path).map_err(|e| e.to_string())?;
+        let metadata = file.metadata().map_err(|e| e.to_string())?;
+        if !metadata.is_file() {
             return Err("This is not a regular file.".into());
         }
+        Ok(Some((file, metadata.len())))
+    }
+
+    pub fn read(path: &Path) -> Result<Self, String> {
+        let Some((mut file, length)) = Self::open_file(path)? else {
+            return Ok(Self {
+                text: String::new(),
+                markdown: None,
+                lines: Vec::new(),
+                image: None,
+                directory: Some(folders::Directory::read(path)?),
+                html: false,
+                source_error: None,
+            });
+        };
         if html::is_document(path) {
-            let source = html::source(file, metadata.len());
+            let source = html::source(file, length);
             let mut document = Self::from_text(path, source.as_ref().cloned().unwrap_or_default());
             document.source_error = source.err();
             return Ok(document);
@@ -70,7 +79,7 @@ impl Document {
                 "This file is too large for the viewer (limit: 512 KiB). Use Open in default app.",
             )
         };
-        if metadata.len() > limit {
+        if length > limit {
             return Err(too_large.into());
         }
         file.take(limit + 1 - bytes.len() as u64)

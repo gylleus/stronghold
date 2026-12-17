@@ -1,8 +1,9 @@
 use super::*;
-use crate::{
-    file_paths::Location,
-    ui::file_viewer::{Document, reader_tests::wait_for_read},
+use crate::ui::{
+    file_viewer::{Reader, reader_tests::wait_for_read},
+    test_util::{after_clicks, click_label, text_center, texts},
 };
+use std::time::{Duration, Instant};
 
 fn location(path: &Path) -> Location {
     Location {
@@ -11,93 +12,126 @@ fn location(path: &Path) -> Location {
     }
 }
 
-fn frame(ctx: &egui::Context, reader: &mut Reader) -> egui::FullOutput {
-    let mut output = ctx.run_ui(
-        egui::RawInput {
-            screen_rect: Some(egui::Rect::from_min_size(
-                egui::Pos2::ZERO,
-                egui::vec2(1200.0, 900.0),
-            )),
-            ..Default::default()
-        },
-        |ui| reader.show(ui),
-    );
-    output.textures_delta.clear();
-    output
-}
+impl Browser {
+    pub(in crate::ui::file_viewer) fn record(&mut self) -> mpsc::Receiver<url::Url> {
+        let (tx, rx) = mpsc::channel();
+        self.launches = Some(tx);
+        rx
+    }
 
-fn urls(output: &egui::FullOutput) -> Vec<&str> {
-    output
-        .platform_output
-        .commands
-        .iter()
-        .filter_map(|c| match c {
-            egui::OutputCommand::OpenUrl(url) => Some(url.url.as_str()),
-            _ => None,
-        })
-        .collect()
+    pub(in crate::ui::file_viewer) fn wait(&mut self) {
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while self.pending.is_some() {
+            assert!(self.poll().is_none(), "unexpected folder navigation");
+            assert!(Instant::now() < deadline);
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
 }
 
 #[test]
-fn explicit_html_open_emits_one_encoded_browser_request_and_reload_history_do_not() {
-    let temp = tempfile::tempdir().unwrap();
-    let path = temp.path().join("Karl's #1 100% å.HTML");
+fn folder_sidebar_and_path_box_leave_navigation_intact() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("Karl's #1 100% å.HTML");
     std::fs::write(&path, "<h1>Report</h1>").unwrap();
+    let other = dir.path().join("other.md");
+    std::fs::write(&other, "# Other").unwrap();
     let ctx = egui::Context::default();
     let mut reader = Reader::default();
-    reader.open(&ctx, location(&path));
-    wait_for_read(&mut reader);
-    let output = frame(&ctx, &mut reader);
-    let opened = urls(&output);
-    assert_eq!(opened.len(), 1);
-    assert_eq!(
-        url::Url::parse(opened[0]).unwrap().to_file_path().unwrap(),
-        path
-    );
-    assert!(urls(&frame(&ctx, &mut reader)).is_empty());
-    reader.reload(&ctx);
-    wait_for_read(&mut reader);
-    assert!(urls(&frame(&ctx, &mut reader)).is_empty());
-    reader.open(&ctx, location(temp.path()));
-    wait_for_read(&mut reader);
+    reader.open(&ctx, location(dir.path()));
+    reader.open(&ctx, location(&other));
     reader.history_step(&ctx, false);
     wait_for_read(&mut reader);
-    assert!(urls(&frame(&ctx, &mut reader)).is_empty());
+    let history = reader.history.clone();
+    let launches = reader.browser.record();
+    click_label("Karl's #1 100% å.HTML", |ui| reader.show(ui));
+    reader.browser.wait();
+    assert_eq!(launches.try_recv().unwrap().to_file_path().unwrap(), path);
+    assert_eq!(reader.current, Some(location(dir.path())));
+    assert_eq!(reader.history, history);
+    assert_eq!(reader.history_index, 0);
+    assert!(reader.document.as_ref().unwrap().directory.is_some());
+
+    reader.history_step(&ctx, true);
+    wait_for_read(&mut reader);
+    let launches = reader.browser.record();
+    reader.sidebar_open = true;
+    after_clicks(&[], |ui| reader.show(ui));
+    wait_for_read(reader.sidebar.as_mut().unwrap());
+    click_label("Karl's #1 100% å.HTML", |ui| reader.show(ui));
+    reader.browser.wait();
+    assert_eq!(launches.try_recv().unwrap().to_file_path().unwrap(), path);
+    reader.input = path.display().to_string();
+    click_label("Open", |ui| reader.show(ui));
+    reader.browser.wait();
+    assert_eq!(launches.try_recv().unwrap().to_file_path().unwrap(), path);
+    assert!(launches.try_recv().is_err());
+    assert_eq!(reader.input, other.display().to_string());
+    assert_eq!(reader.current, Some(location(&other)));
+    assert_eq!(reader.history, history);
+    assert!(reader.document.as_ref().unwrap().markdown.is_some());
 }
 
 #[test]
-fn line_links_display_inert_source_and_browser_button_is_explicit() {
+fn line_links_jump_to_inert_source_and_the_button_revalidates_the_file() {
     let temp = tempfile::tempdir().unwrap();
     let path = temp.path().join("script.htm");
-    let source = "<script>window.HTML_TEST = true;</script>\n<h1>Report</h1>";
+    let source = (1..=200)
+        .map(|i| format!("<script>line_{i}</script>\n"))
+        .collect::<String>();
     std::fs::write(&path, source).unwrap();
     let ctx = egui::Context::default();
     let mut reader = Reader::default();
-    reader.open(
-        &ctx,
-        Location {
-            path,
-            line: Some(1),
-        },
-    );
+    let target = Location::resolve(&format!("{}:42", path.display()), None).unwrap();
+    reader.open(&ctx, target.clone());
     wait_for_read(&mut reader);
-    let output = frame(&ctx, &mut reader);
-    assert!(urls(&output).is_empty());
-    let output = frame(&ctx, &mut reader);
+    let output = after_clicks(&[], |ui| reader.show(ui));
+    assert!(text_center(&output, "<script>line_42</script>").is_some());
+    assert!(text_center(&output, "<script>line_1</script>").is_none());
+    assert!(text_center(&output, "Overview").is_none());
+    let launches = reader.browser.record();
+    click_label("Open in browser", |ui| reader.show(ui));
+    reader.browser.wait();
+    assert_eq!(launches.try_recv().unwrap().to_file_path().unwrap(), path);
+    assert_eq!(reader.current, Some(target));
+    std::fs::remove_file(&path).unwrap();
+    click_label("Open in browser", |ui| reader.show(ui));
+    reader.browser.wait();
+    assert!(launches.try_recv().is_err());
+    let output = after_clicks(&[], |ui| reader.show(ui));
     assert!(
-        crate::ui::test_util::texts(&output)
+        texts(&output)
             .iter()
-            .any(|s| s == "<h1>Report</h1>")
+            .any(|s| s.contains("Could not open") && s.contains("script.htm"))
     );
-    // Inspect egui's command queue without ever passing it to the OS integration.
-    let commands = crate::ui::test_util::click_label("Open in browser", |ui| {
-        reader.show(ui);
-        ui.ctx().output(|out| out.commands.clone())
-    });
-    assert!(matches!(
-        commands.as_slice(),
-        [egui::OutputCommand::OpenUrl(_)]
-    ));
+}
+
+#[test]
+fn restored_html_without_a_line_and_history_always_show_source() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("legacy.html");
+    std::fs::write(&path, "<h1>Report</h1>").unwrap();
+    let ctx = egui::Context::default();
+    let mut reader = Reader::default();
+    reader.navigate(&ctx, location(&path));
+    reader.open(&ctx, location(temp.path()));
+    reader.history_step(&ctx, false);
+    let assert_source = |reader: &mut Reader| {
+        wait_for_read(reader);
+        let output = after_clicks(&[], |ui| reader.show(ui));
+        assert!(text_center(&output, "<h1>Report</h1>").is_some());
+        assert!(text_center(&output, "HTML document").is_none());
+        assert!(reader.browser.pending.is_none() && reader.browser.error.is_none());
+    };
+    assert_source(&mut reader);
+    reader.reload(&ctx);
+    assert_source(&mut reader);
+    reader.suspend();
+    reader.reload(&ctx);
+    assert_source(&mut reader);
+    reader.history_step(&ctx, true);
+    wait_for_read(&mut reader);
+    assert!(reader.document.as_ref().unwrap().directory.is_some());
 }
 
 #[test]
@@ -118,30 +152,32 @@ fn large_and_non_utf8_html_keep_browser_access_with_bounded_source_errors() {
 }
 
 #[test]
-fn directories_missing_files_and_cancelled_reads_do_not_open_browser() {
+fn html_named_folder_is_browsed_and_special_files_are_rejected() {
     let temp = tempfile::tempdir().unwrap();
     let directory = temp.path().join("folder.html");
     std::fs::create_dir(&directory).unwrap();
     let ctx = egui::Context::default();
     let mut reader = Reader::default();
+    let launches = reader.browser.record();
     reader.open(&ctx, location(&directory));
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while reader.current.is_none() {
+        reader.tick(&ctx);
+        assert!(Instant::now() < deadline);
+        std::thread::sleep(Duration::from_millis(1));
+    }
     wait_for_read(&mut reader);
     assert!(reader.document.as_ref().unwrap().directory.is_some());
-    assert!(urls(&frame(&ctx, &mut reader)).is_empty());
-    reader.open(&ctx, location(&temp.path().join("missing.html")));
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
-    while reader.pending.is_some() {
-        reader.poll();
-        assert!(std::time::Instant::now() < deadline);
-        std::thread::sleep(std::time::Duration::from_millis(5));
+    assert!(launches.try_recv().is_err());
+    #[cfg(unix)]
+    {
+        let path = temp.path().join("device.html");
+        std::os::unix::fs::symlink("/dev/null", &path).unwrap();
+        let launches = reader.browser.record();
+        reader.open(&ctx, location(&path));
+        reader.browser.wait();
+        assert!(reader.browser.error.is_some());
+        assert!(launches.try_recv().is_err());
+        assert_eq!(reader.current, Some(location(&directory)));
     }
-    assert!(reader.error.is_some());
-    assert!(urls(&frame(&ctx, &mut reader)).is_empty());
-    let path = temp.path().join("cancel.html");
-    std::fs::write(&path, "<h1>Cancel</h1>").unwrap();
-    reader.open(&ctx, location(&path));
-    reader.suspend();
-    reader.reload(&ctx);
-    wait_for_read(&mut reader);
-    assert!(urls(&frame(&ctx, &mut reader)).is_empty());
 }

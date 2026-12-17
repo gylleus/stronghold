@@ -350,42 +350,70 @@ fn rendered_source_position_survives_navigation() {
 }
 
 #[test]
-fn html_tab_activation_is_quiet_but_repeated_explicit_open_requests_browser() {
+fn external_html_requests_do_not_switch_views_or_activate_an_existing_source_tab() {
     let temp = tempfile::tempdir().unwrap();
     let path = temp.path().join("report.html");
     std::fs::write(&path, "<h1>Report</h1>").unwrap();
     let ctx = egui::Context::default();
     let mut viewer = FileViewer::default();
-    viewer.open(&ctx, location(&path));
-    wait_for_read(&mut viewer.tabs[0].reader);
-    let mut requests = || {
-        let mut output = ctx.run_ui(Default::default(), |ui| viewer.show(ui));
-        output.textures_delta.clear();
-        output
-            .platform_output
-            .commands
-            .iter()
-            .filter(|c| matches!(c, egui::OutputCommand::OpenUrl(_)))
-            .count()
+    let launches = viewer.incoming.record();
+    super::super::request_open(&ctx, location(&path));
+    assert!(!viewer.open_requested(&ctx));
+    viewer.incoming.wait();
+    assert_eq!(launches.try_recv().unwrap().to_file_path().unwrap(), path);
+    assert!(viewer.tabs[0].reader.current.is_none());
+    assert!(viewer.recent.is_empty());
+
+    let source = Location {
+        path: path.clone(),
+        line: Some(1),
     };
-    assert_eq!(requests(), 1);
-    assert_eq!(requests(), 0);
-    viewer.new_tab(&ctx);
-    viewer.activate(&ctx, 0);
+    super::super::request_open(&ctx, source.clone());
+    assert!(viewer.open_requested(&ctx));
     wait_for_read(&mut viewer.tabs[0].reader);
-    assert!(!viewer.tabs[0].reader.browser_on_load);
-    viewer.open(&ctx, location(&path));
-    wait_for_read(&mut viewer.tabs[0].reader);
-    let mut output = ctx.run_ui(Default::default(), |ui| viewer.show(ui));
-    output.textures_delta.clear();
-    assert_eq!(
-        output
-            .platform_output
-            .commands
-            .iter()
-            .filter(|c| matches!(c, egui::OutputCommand::OpenUrl(_)))
-            .count(),
-        1
-    );
+    assert_eq!(viewer.tabs[0].reader.current, Some(source));
+    viewer.open(&ctx, location(temp.path()));
+    wait_for_read(&mut viewer.tabs[1].reader);
+    let recent = viewer.recent.clone();
+    viewer.requested = Some(location(&path));
+    assert!(!viewer.open_requested(&ctx));
+    viewer.incoming.wait();
+    assert_eq!(launches.try_recv().unwrap().to_file_path().unwrap(), path);
+    assert!(launches.try_recv().is_err());
+    assert_eq!(viewer.active, 1);
+    assert_eq!(viewer.recent, recent);
     assert_eq!(viewer.tabs.len(), 2);
+
+    let launches = viewer.browser.record();
+    viewer.tabs[1].reader.new_tab = Some(location(&path));
+    crate::ui::test_util::after_clicks(&[], |ui| viewer.show(ui));
+    viewer.browser.wait();
+    assert_eq!(launches.try_recv().unwrap().to_file_path().unwrap(), path);
+    assert_eq!(viewer.active, 1);
+    assert_eq!(viewer.tabs.len(), 2);
+    assert_eq!(viewer.recent, recent);
+}
+
+#[test]
+fn browser_and_missing_file_errors_are_visible_outside_files() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("report.xhtml");
+    for reason in ["Could not read", "Test browser unavailable"] {
+        let mut viewer = FileViewer {
+            requested: Some(location(&path)),
+            ..Default::default()
+        };
+        assert!(!viewer.open_requested(&egui::Context::default()));
+        viewer.incoming.wait();
+        let output = crate::ui::test_util::after_clicks(&[], |ui| {
+            assert!(!viewer.open_requested(ui.ctx()));
+        });
+        assert!(
+            crate::ui::test_util::texts(&output)
+                .iter()
+                .any(|s| s.contains(reason))
+        );
+        assert!(viewer.tabs[0].reader.current.is_none());
+        std::fs::write(&path, "<html/>").unwrap();
+    }
 }
