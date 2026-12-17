@@ -205,7 +205,7 @@ impl ClanData {
             .filter_map(|m| ts_ms(&m.created_at))
             .filter(|&ms| ms > failed_at);
         let output = output_ms
-            .or_else(|| ts_ms(&terminal.last_output_at))
+            .or_else(|| terminal.activity_ms())
             .filter(|&ms| ms > failed_at + REVIVAL_GRACE_MS);
         messages.chain(output).max()
     }

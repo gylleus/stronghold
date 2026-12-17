@@ -263,9 +263,7 @@ pub(crate) fn answered(
         return turn.last_prompt_ms.is_some_and(|p| p > ask.at_ms);
     }
     terminal
-        .last_output_at
-        .as_ref()
-        .and_then(|t| t.epoch_ms())
+        .activity_ms()
         .is_some_and(|out| out > ask.at_ms + ASK_SETTLE_MS)
 }
 

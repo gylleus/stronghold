@@ -2,7 +2,9 @@
 //! [`NodeState`] from its terminal, its dispatch and the detector/whip signals.
 
 use crate::detect::detect_in_preview;
-use crate::orca::{DispatchStatus, Terminal, Worker, WorkerState, WorkerTerminalState};
+use crate::orca::{
+    CodexActivity, DispatchStatus, Terminal, Worker, WorkerState, WorkerTerminalState,
+};
 
 use super::{Node, NodeState};
 
@@ -134,7 +136,8 @@ fn is_live(terminal: &Terminal) -> bool {
 ///    dispatch is still open, **Idle** for anything else.
 /// 4. **NeedsInput**: the detector says so, or (without a detector verdict) the preview
 ///    shows a prompt per [`preview_needs_input`].
-/// 5. **Stalled**: the whip flagged the node.
+/// 5. A Codex turn in progress stays **Working** even during a silent tool call.
+///    A finished turn is **Idle** unless the whip flagged it **Stalled**.
 /// 6. **Working**: output within [`WORKING_WINDOW_MS`].
 /// 7. **Idle**.
 pub fn derive_state(inputs: &StateInputs<'_>) -> NodeState {
@@ -156,13 +159,20 @@ pub fn derive_state(inputs: &StateInputs<'_>) -> NodeState {
     let needs_input = inputs
         .needs_input
         .unwrap_or_else(|| terminal.preview.as_deref().is_some_and(preview_needs_input));
-    if needs_input {
+    let activity = terminal.codex_activity();
+    if needs_input || matches!(activity, Some(CodexActivity::NeedsInput(_))) {
         return NodeState::NeedsInput;
+    }
+    if terminal.codex_working() {
+        return NodeState::Working;
     }
     if inputs.stalled {
         return NodeState::Stalled;
     }
-    let last_output = terminal.last_output_at.as_ref().and_then(|t| t.epoch_ms());
+    if matches!(activity, Some(CodexActivity::Idle(_))) {
+        return NodeState::Idle;
+    }
+    let last_output = terminal.activity_ms();
     match last_output {
         Some(ms) if inputs.now_ms - ms < WORKING_WINDOW_MS => NodeState::Working,
         _ => NodeState::Idle,

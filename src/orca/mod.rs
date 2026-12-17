@@ -1,6 +1,8 @@
 //! Wrapper around the `orca` CLI: spawns `orca … --json` and parses the typed results.
 
 pub mod accounts;
+mod activity;
+pub use activity::CodexActivity;
 pub mod automations;
 pub mod cards;
 pub mod client;
