@@ -536,6 +536,12 @@ impl Store {
                 }
                 Ok((target, cursor)) => {
                     if !queued.insert(target.handle.clone()) {
+                        // A prior message has this terminal's next screen check.
+                        // Don't keep showing a lane or an owner that changed.
+                        if m.kind == "comment" {
+                            d.stage = Stage::Retry;
+                            self.hold(previous.as_ref(), d)?;
+                        }
                         continue;
                     }
                     // Plans carry no lease. Only a clear composer can reserve a send.

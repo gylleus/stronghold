@@ -250,7 +250,8 @@ fn send_anyway_is_bound_to_the_held_owner() {
     let (_d, s) = fixture();
     let now = crate::control::server::now_ms();
     rollout(&s, "one", now);
-    let f = codex_fleet(&s, &["old", "new"], now - 1000, now);
+    let mut f = codex_fleet(&s, &["old", "new"], now - 1000, now);
+    f.complete = true;
     let mut b = assigned(&s, "in_progress");
     s.comment("B-1", "Approved", vec![], now).unwrap();
     held(&s, &f, Stage::Unverified, now);
@@ -331,6 +332,21 @@ fn a_report_on_the_latest_card_also_answers_a_comment_on_the_first() {
     assert_eq!(v.messages.len(), 2);
     assert_eq!(v.card_thread("B-1")[1], v.card_thread("B-2")[0]);
     assert_eq!(v.deliveries["M-1"].stage, Stage::Answered);
+    s.reply("M-2", "The light one", vec![], 12).unwrap();
+    let e = send(&s, &f, 13);
+    append(
+        &s,
+        &[
+            json!({"type":"user","timestamp":14,"message":{"content":e.line()}}),
+            json!({"type":"assistant","timestamp":15,"message":{"id":"b","stop_reason":"end_turn","content":[{"type":"text","text":"Done, light grey"}]}}),
+            json!({"type":"system","timestamp":16}),
+        ],
+    );
+    s.poll(&f, 17).unwrap();
+    let v = s.read().unwrap();
+    assert_eq!(v.card_thread("B-1").len(), 4);
+    assert_eq!(v.card_thread("B-1")[1..], v.card_thread("B-2"));
+    assert_eq!(v.card_thread("B-1")[3].text, "Done, light grey");
 }
 
 #[test]
@@ -359,4 +375,214 @@ fn chat_and_the_closing_answer_stay_on_the_questions_card() {
             .collect::<Vec<_>>(),
         ["Ship it?", "Yes", "Shipped"]
     );
+}
+
+#[test]
+fn only_the_first_reservation_binds_a_comment_to_a_cli() {
+    let (_d, s) = fixture();
+    let mut f = fleet(&s, "old", AgentIdentity::Claude);
+    let mut b = assigned(&s, "todo");
+    s.comment("B-1", "Spec note", vec![], 3).unwrap();
+    held(&s, &f, Stage::ToDo, 4);
+    f.terminals[0].agent_started_ms = Some(10);
+    f.sessions.get_mut("old").unwrap().0 = "fresh".into();
+    held(&s, &f, Stage::ToDo, 11);
+    b.move_card(CardId(1), "in_progress", None, Actor::User, 12)
+        .unwrap();
+    save(&s, &b);
+    send(&s, &f, 13);
+    let s = Store::new(&s.dir);
+    // Retry and direct replies still belong to the CLI that got the comment.
+    let retry = planned(&s, &f, 20_000);
+    s.reply("M-1", "One more thing", vec![], 20_001).unwrap();
+    f.terminals[0].agent_started_ms = Some(20_002);
+    f.sessions.get_mut("old").unwrap().0 = "replacement".into();
+    assert!(s.poll(&f, 20_003).unwrap().is_empty());
+    assert!(retry.claim(&s, vec![], 20_004).unwrap().is_none());
+    assert!(s.poll(&f, 40_000).unwrap().is_empty());
+    let v = s.read().unwrap();
+    assert_eq!(v.deliveries["M-1"].attempts, 1);
+    assert_eq!(v.deliveries["M-1"].stage, Stage::Dead);
+    assert_eq!(v.deliveries["M-2"].stage, Stage::Dead);
+}
+
+fn report(s: &Store, handle: &str, name: &str, at: i64) {
+    let mut r = question("Ship it?", at);
+    r.origin.terminal_handle = Some(handle.into());
+    r.node_id = format!("term:{handle}");
+    r.label = name.into();
+    s.mirror(&[Event::report(&r, Kind::Report, at)]).unwrap();
+}
+
+#[test]
+fn a_partial_list_cannot_prove_a_unique_name_even_without_a_saved_handle() {
+    let (_d, s) = fixture();
+    let mut f = fleet(&s, "a", AgentIdentity::Claude);
+    let mut b = Board::default();
+    let id = add(&mut b, "in_progress");
+    b.assign(
+        id,
+        Some(Owner {
+            name: "Twin".into(),
+            terminal: None,
+        }),
+        Actor::King,
+        2,
+    )
+    .unwrap();
+    save(&s, &b);
+    s.comment("B-1", "Hello", vec![], 3).unwrap();
+    f.owners = ["a", "b"]
+        .map(|h| Owner {
+            name: "Twin".into(),
+            terminal: Some(h.into()),
+        })
+        .into();
+    held(&s, &f, Stage::Unverified, 4);
+    f.owners.pop();
+    f.complete = false;
+    held(&s, &f, Stage::Unverified, 5);
+    f.complete = true;
+    assert_eq!(send(&s, &f, 6).target.handle, "a");
+}
+
+#[test]
+fn default_labels_never_identify_a_different_owner_in_either_direction() {
+    for name in [
+        "Dwarf",
+        "Claude Code",
+        "Codex",
+        "Claude",
+        "Worker",
+        "codex ready",
+    ] {
+        let (_d, s) = fixture();
+        let mut f = fleet(&s, "stranger", AgentIdentity::Claude);
+        let mut b = Board::default();
+        let id = add(&mut b, "in_progress");
+        b.assign(
+            id,
+            Some(Owner {
+                name: name.into(),
+                ..owner("gone")
+            }),
+            Actor::User,
+            2,
+        )
+        .unwrap();
+        save(&s, &b);
+        f.owners.push(Owner {
+            name: name.into(),
+            ..owner("stranger")
+        });
+        s.comment("B-1", "Hello", vec![], 3).unwrap();
+        held(&s, &f, Stage::Dead, 4);
+        report(&s, "stranger", name, 5);
+        assert!(s.read().unwrap().messages[1].card.is_none());
+        report(&s, "gone", name, 6);
+        assert_eq!(s.read().unwrap().messages[2].card.as_deref(), Some("B-1"));
+    }
+}
+
+#[test]
+fn reports_follow_the_same_named_owner_as_comments() {
+    let (_d, s) = fixture();
+    let mut f = fleet(&s, "new", AgentIdentity::Claude);
+    f.owners.push(Owner {
+        name: "Owner old".into(),
+        ..owner("new")
+    });
+    assigned(&s, "in_progress");
+    s.comment("B-1", "Hello", vec![], 4).unwrap();
+    assert_eq!(send(&s, &f, 5).target.handle, "new");
+    report(&s, "new", "Owner old", 6);
+    assert_eq!(s.read().unwrap().messages[1].card.as_deref(), Some("B-1"));
+}
+
+#[test]
+fn reports_prefer_active_cards_then_fall_back_to_the_latest_assignment() {
+    let (_d, s) = fixture();
+    let mut b = assigned(&s, "in_progress");
+    let id = add(&mut b, "in_progress");
+    b.assign(id, Some(owner("old")), Actor::User, 3).unwrap();
+    b.move_card(id, "done", None, Actor::User, 4).unwrap();
+    save(&s, &b);
+    report(&s, "old", "Owner old", 5);
+    b.move_card(CardId(1), "done", None, Actor::User, 6)
+        .unwrap();
+    save(&s, &b);
+    report(&s, "old", "Owner old", 7);
+    let v = s.read().unwrap();
+    assert_eq!(v.messages[0].card.as_deref(), Some("B-1"));
+    assert_eq!(v.messages[1].card.as_deref(), Some("B-2"));
+}
+
+#[test]
+fn replying_on_a_waiting_card_creates_another_comment_and_updates_both_holds() {
+    let (_d, s) = fixture();
+    let f = fleet(&s, "old", AgentIdentity::Claude);
+    let mut b = assigned(&s, "backlog");
+    s.comment("B-1", "One", vec![], 3).unwrap();
+    held(&s, &f, Stage::Backlog, 4);
+    let pic = s.attach_bytes(b"pic", "png").unwrap();
+    let reply = s.reply("M-1", "Two", vec![pic.clone()], 5).unwrap();
+    assert_eq!(reply.kind, "comment");
+    assert_eq!(reply.card.as_deref(), Some("B-1"));
+    assert!(reply.reply_to.is_none() && reply.to.is_empty());
+    held(&s, &f, Stage::Backlog, 6);
+    b.move_card(CardId(1), "in_progress", None, Actor::User, 7)
+        .unwrap();
+    save(&s, &b);
+    let first = planned(&s, &f, 8);
+    let mut d = first.delivery.clone();
+    d.stage = Stage::Draft;
+    s.hold(first.previous.as_ref(), d).unwrap();
+    drop(planned(&s, &f, 9));
+    let v = s.read().unwrap();
+    assert_eq!(v.deliveries["M-1"].stage, Stage::Draft);
+    assert_eq!(v.deliveries["M-2"].stage, Stage::Retry);
+    send(&s, &f, 10);
+    let second = send(&s, &f, 11);
+    assert!(
+        second
+            .line()
+            .ends_with(&format!("(M-2): Two\nPicture: {}", pic.display()))
+    );
+    assert_eq!(s.read().unwrap().messages[1].to, "term:old");
+}
+
+#[test]
+fn shared_answers_reach_each_card_once_even_with_a_cyclic_join() {
+    let (_d, s) = fixture();
+    s.comment("B-1", "First", vec![], 1).unwrap();
+    s.comment("B-2", "Second", vec![], 2).unwrap();
+    s.write(|w| {
+        let answer = w.add(Message {
+            at_ms: 3,
+            from: "term:old".into(),
+            kind: "question".into(),
+            reply_to: Some("M-1".into()),
+            ..Default::default()
+        })?;
+        w.push(Record::Joined {
+            id: answer,
+            reply_to: "M-2".into(),
+        })
+    })
+    .unwrap();
+    s.reply("M-3", "Yes", vec![], 4).unwrap();
+    let mut v = s.read().unwrap();
+    v.apply(Record::Joined {
+        id: "M-3".into(),
+        reply_to: "M-4".into(),
+    });
+    for (card, root) in [("B-1", "M-1"), ("B-2", "M-2")] {
+        assert_eq!(
+            v.card_thread(card)
+                .iter()
+                .map(|m| m.id.as_str())
+                .collect::<Vec<_>>(),
+            [root, "M-3", "M-4"]
+        );
+    }
 }

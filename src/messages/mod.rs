@@ -168,6 +168,7 @@ pub struct Snapshot {
     ids: HashMap<String, usize>,
     sources: HashMap<String, String>,
     also_answers: HashMap<String, Vec<String>>,
+    comment_reserved_at: HashMap<String, i64>,
     next: u64,
     imported: bool,
 }
@@ -222,6 +223,7 @@ impl Snapshot {
                     && self.messages[*i].to.is_empty()
                 {
                     self.messages[*i].to = format!("term:{}", target.handle);
+                    self.comment_reserved_at.insert(d.id.clone(), d.at_ms);
                 }
                 self.deliveries.insert(d.id.clone(), d);
             }
@@ -465,8 +467,15 @@ impl Store {
                     .view
                     .message(parent)
                     .ok_or_else(|| io::Error::other("unknown message"))?;
-                message.to = p.dwarf().into();
                 message.card = p.card.clone();
+                if p.kind == "comment" && p.to.is_empty() {
+                    // There is no dwarf to reply to yet. Resolve both notes
+                    // independently when the card becomes deliverable.
+                    message.kind = "comment".into();
+                    message.reply_to = None;
+                } else {
+                    message.to = p.dwarf().into();
+                }
             }
             let id = w.add(message)?;
             Ok(w.view.message(&id).unwrap().clone())
