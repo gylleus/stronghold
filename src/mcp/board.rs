@@ -96,22 +96,25 @@ pub fn definitions() -> Vec<Value> {
             "title": "Move a Board card",
             "description": "Moves a card on {user}'s Board to the bottom of another lane, with an \
                 optional note saying why. The move and note go in the card's history under your \
-                name. Move only cards you made, or ones {user} asked you to move. Moving a card \
-                starts no work yet. Needs Stronghold running.",
+                name and show in its thread. Move only cards you made, or ones {user} asked you to \
+                move. Moving a card starts no work yet. With a note and no lane, the card stays \
+                where it is and the note goes on its thread for {user}, for example something you \
+                found on a card you don't own. Your own card's progress needs no note: your \
+                reports already go on it. Needs Stronghold running.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "id": {"type": "string", "description": "The card, e.g. B-12."},
                     "lane": {
                         "type": "string",
-                        "description": format!("Lane id or name: {LANES}."),
+                        "description": format!("Lane id or name: {LANES}. Leave it out to leave only a note."),
                     },
                     "note": {
                         "type": "string",
-                        "description": format!("Why, in a sentence, e.g. \"PR #12 merged\" (up to {MAX_NOTE_CHARS} characters)."),
+                        "description": format!("Why, in a sentence, e.g. \"PR #12 merged\"; or, with no lane, what you want {{user}} to see on the card (up to {MAX_NOTE_CHARS} characters)."),
                     },
                 },
-                "required": ["id", "lane"],
+                "required": ["id"],
             },
             "annotations": {
                 "title": "Move a Board card",
@@ -278,6 +281,7 @@ fn write(
             }
             text
         }
+        request::MOVE if reply["noted"] == true => format!("Left your note on {id}."),
         request::MOVE if reply["moved"] == true => {
             let from = reply["from_name"].as_str().unwrap_or("?");
             format!("Moved {id} from {from} to {lane}.")
@@ -484,6 +488,30 @@ mod tests {
                 .starts_with("B-3 is already in Done; nothing changed.")
         );
         assert!(out.text.contains("disk full"), "{}", out.text);
+    }
+
+    #[test]
+    fn a_note_without_a_lane_stays_on_the_card() {
+        let card = json!({"id": "B-3", "lane": "in_review", "lane_name": "In review"});
+        let mut app = Fake::new(Ok(json!({"noted": true, "card": card})));
+        let args = json!({"id": "B-3", "note": " Found the cause in render.rs "});
+        let out = write(&mut app, &origin(), false, request::MOVE, &args);
+        assert_eq!(out.text, "Left your note on B-3.");
+        assert_eq!(app.calls[0].1["note"], "Found the cause in render.rs");
+        assert_eq!(app.calls[0].1.get("lane"), None);
+        let nothing = write(
+            &mut app,
+            &origin(),
+            false,
+            request::MOVE,
+            &json!({"id": "B-3"}),
+        );
+        assert!(nothing.is_error);
+        assert!(
+            nothing.text.contains("a lane to move the card, or a note"),
+            "{}",
+            nothing.text
+        );
     }
 
     #[test]

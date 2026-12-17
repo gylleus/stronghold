@@ -13,9 +13,7 @@ use crate::ui::{icons, kit};
 
 /// The most a picture or file may weigh, as the message store takes it.
 pub const MAX_FILE_BYTES: u64 = 20 * 1024 * 1024;
-/// Widest a bubble grows, as a share of the thread's width.
-const BUBBLE_SHARE: f32 = 0.78;
-const FACE: f32 = 26.0;
+const FACE: f32 = 20.0;
 /// One line of the comment box.
 const LINE: f32 = 16.0;
 
@@ -127,24 +125,23 @@ pub fn messages(ui: &mut Ui, roster: &Roster<'_>, thread: &[CardMessage]) -> Opt
     opened
 }
 
-/// Your comment: a bubble on the right, and where its delivery stands under it.
+/// Your comment, in the Messages tab's own block for Karl: the text, its pictures, and where its
+/// delivery stands.
 fn mine(ui: &mut Ui, message: &CardMessage, quote: Option<&str>) -> Option<PathBuf> {
     let t = tokens::of(ui);
-    let max = ui.available_width() * BUBBLE_SHARE;
-    ui.with_layout(Layout::top_down(Align::Max), |ui| {
-        ui.spacing_mut().item_spacing.y = space::XS;
-        let opened = bubble(ui, message, quote, max, t.p.active);
-        let mut line = when(message.at_ms);
+    crate::ui::messages::karl_bubble(ui, &when(message.at_ms), |ui| {
+        ui.spacing_mut().item_spacing.y = space::SM;
+        let opened = body(ui, message, quote);
         if let Some(receipt) = &message.receipt {
-            line = format!("{line} · {receipt}");
+            kit::text(ui, receipt, ty::SMALL, t.p.text_tertiary);
         }
-        kit::text_line(ui, &line, ty::SMALL, t.p.text_tertiary);
         opened
     })
     .inner
 }
 
-/// A dwarf's or the King's message: face, name and time, then the bubble.
+/// A dwarf's or the King's message, as the Messages tab shows a dwarf's: who and when over the
+/// text, with no bubble. A report says what kind it is.
 fn theirs(
     ui: &mut Ui,
     roster: &Roster<'_>,
@@ -152,96 +149,59 @@ fn theirs(
     quote: Option<&str>,
 ) -> Option<PathBuf> {
     let t = tokens::of(ui);
-    let max = ui.available_width() * BUBBLE_SHARE;
-    ui.horizontal_top(|ui| {
-        ui.spacing_mut().item_spacing.x = space::MD;
-        let (rect, _) = ui.allocate_exact_size(vec2(FACE, FACE), egui::Sense::hover());
-        let name = match &message.author {
-            Author::Dwarf(dwarf) => {
-                owner::paint_face(ui, rect, roster, dwarf);
-                dwarf.name.as_str()
-            }
-            _ => {
-                ui.put(rect, crate::ui::art::king_avatar(ui.ctx(), FACE));
-                "The King"
-            }
-        };
-        ui.vertical(|ui| {
-            ui.spacing_mut().item_spacing.y = space::XS;
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = space::SM;
-                let who = ty::SMALL.weight(Weight::Medium);
-                kit::text_line(ui, name, who, t.p.text_secondary);
-                kit::text_line(ui, &when(message.at_ms), ty::SMALL, t.p.text_tertiary);
-            });
-            let fill = match message.report {
-                Some(report) => t.tone_bg(report.label().1),
-                None => t.p.raised,
+    ui.vertical(|ui| {
+        ui.spacing_mut().item_spacing.y = space::SM;
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = space::SM;
+            let (rect, _) = ui.allocate_exact_size(vec2(FACE, FACE), egui::Sense::hover());
+            let name = match &message.author {
+                Author::Dwarf(dwarf) => {
+                    owner::paint_face(ui, rect, roster, dwarf);
+                    dwarf.name.as_str()
+                }
+                _ => {
+                    ui.put(rect, crate::ui::art::king_avatar(ui.ctx(), FACE));
+                    "The King"
+                }
             };
-            bubble(ui, message, quote, max, fill)
-        })
-        .inner
+            let line = format!("{name} {}", when(message.at_ms));
+            kit::text_line(ui, &line, ty::SMALL, t.p.text_tertiary);
+            if let Some(report) = message.report {
+                let (label, tone, glyph) = report.label();
+                kit::icon_text(ui, glyph, 13.0, t.tone(tone));
+                let font = ty::SMALL.weight(Weight::Semibold);
+                kit::text_line(ui, label, font, t.tone_text(tone));
+            }
+        });
+        body(ui, message, quote)
     })
     .inner
 }
 
-fn bubble(
-    ui: &mut Ui,
-    message: &CardMessage,
-    quote: Option<&str>,
-    max: f32,
-    fill: egui::Color32,
-) -> Option<PathBuf> {
+/// A message's quote, text and pictures. Returns a picture that was clicked.
+fn body(ui: &mut Ui, message: &CardMessage, quote: Option<&str>) -> Option<PathBuf> {
     let t = tokens::of(ui);
-    // As wide as the text needs, so a short answer is a short bubble.
-    let mut width = kit::galley(ui, &message.text, ty::BODY, t.p.text).size().x;
+    let mut opened = None;
     if let Some(quote) = quote {
-        width = width.max(kit::galley(ui, quote, ty::SMALL, t.p.text).size().x + 16.0);
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = space::XS;
+            kit::icon_text(ui, icons::ARROW_RIGHT, 11.0, t.p.text_tertiary);
+            kit::text_line(ui, quote, ty::SMALL, t.p.text_tertiary);
+        });
+    }
+    if !message.text.is_empty() {
+        kit::text(ui, &message.text, ty::BODY, t.p.text);
     }
     if !message.pictures.is_empty() {
-        width = width.max(220.0);
-    }
-    let width = width.min(max - 28.0).max(40.0);
-    let mut opened = None;
-    egui::Frame::new()
-        .fill(fill)
-        .stroke(if fill == t.p.raised {
-            t.hairline()
-        } else {
-            Stroke::NONE
-        })
-        .corner_radius(radius::XL)
-        .inner_margin(Margin::symmetric(14, 10))
-        .show(ui, |ui| {
-            ui.set_width(width);
-            ui.vertical(|ui| {
-                ui.spacing_mut().item_spacing.y = space::SM;
-                if let Some(report) = message.report {
-                    let (label, tone, glyph) = report.label();
-                    ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = space::SM;
-                        kit::icon_text(ui, glyph, 15.0, t.tone(tone));
-                        let font = ty::SMALL.weight(Weight::Semibold);
-                        kit::text_line(ui, label, font, t.tone_text(tone));
-                    });
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = vec2(space::XS, space::XS);
+            for (i, picture) in message.pictures.iter().enumerate() {
+                if file_chip(ui, picture, i, false).0.clicked() {
+                    opened = Some(picture.clone());
                 }
-                if let Some(quote) = quote {
-                    ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = space::XS;
-                        kit::icon_text(ui, icons::ARROW_RIGHT, 11.0, t.p.text_tertiary);
-                        kit::text_line(ui, quote, ty::SMALL, t.p.text_tertiary);
-                    });
-                }
-                if !message.text.is_empty() {
-                    kit::text(ui, &message.text, ty::BODY, t.p.text);
-                }
-                for picture in &message.pictures {
-                    if file_chip(ui, picture, false).0.clicked() {
-                        opened = Some(picture.clone());
-                    }
-                }
-            });
+            }
         });
+    }
     opened
 }
 
@@ -285,7 +245,7 @@ pub fn composer(ui: &mut Ui, id: Id, draft: &mut Draft, placeholder: &str) -> Op
                     ui.spacing_mut().item_spacing = vec2(space::XS, space::XS);
                     let mut removed = None;
                     for (i, picture) in draft.pictures.iter().enumerate() {
-                        let (chip, remove) = file_chip(ui, picture, true);
+                        let (chip, remove) = file_chip(ui, picture, i, true);
                         if remove {
                             removed = Some(i);
                         } else if chip.clicked() {
@@ -347,7 +307,7 @@ pub fn composer(ui: &mut Ui, id: Id, draft: &mut Draft, placeholder: &str) -> Op
 
 /// A file as a chip with its name, which opens it; with `removable`, an × after it that takes it
 /// out. Returns the chip and whether the × was clicked.
-fn file_chip(ui: &mut Ui, path: &Path, removable: bool) -> (egui::Response, bool) {
+fn file_chip(ui: &mut Ui, path: &Path, index: usize, removable: bool) -> (egui::Response, bool) {
     let t = tokens::of(ui);
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = space::XXS;
@@ -359,7 +319,8 @@ fn file_chip(ui: &mut Ui, path: &Path, removable: bool) -> (egui::Response, bool
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = space::XS;
                     kit::icon_text(ui, icons::IMAGE, 14.0, t.p.text_tertiary);
-                    kit::text_line(ui, &file_name(path), ty::SMALL, t.p.text_secondary);
+                    let name = shown_name(path, index);
+                    kit::text_line(ui, &name, ty::SMALL, t.p.text_secondary);
                 });
             })
             .response;
@@ -382,6 +343,23 @@ fn file_chip(ui: &mut Ui, path: &Path, removable: bool) -> (egui::Response, bool
     .inner
 }
 
+/// A file's name as shown: the store names its copies by checksum, so those read "Picture 2".
+fn shown_name(path: &Path, index: usize) -> String {
+    let stem = path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or_default();
+    if stem.len() == 64 && stem.bytes().all(|b| b.is_ascii_hexdigit()) {
+        let image = matches!(
+            path.extension().and_then(|e| e.to_str()),
+            Some("png" | "jpg" | "jpeg" | "gif" | "webp" | "heic" | "tiff" | "bmp")
+        );
+        let kind = if image { "Picture" } else { "File" };
+        return format!("{kind} {}", index + 1);
+    }
+    file_name(path)
+}
+
 fn file_name(path: &Path) -> String {
     path.file_name().map_or_else(
         || path.display().to_string(),
@@ -389,17 +367,12 @@ fn file_name(path: &Path) -> String {
     )
 }
 
-/// A message's time: the clock today, else the date too.
+/// A message's age, as the Messages tab says it: "just now", "4m", "2h", "3d".
 fn when(at_ms: i64) -> String {
-    let zone = jiff::tz::TimeZone::system();
-    let Ok(at) = jiff::Timestamp::from_millisecond(at_ms) else {
-        return String::new();
-    };
-    let at = at.to_zoned(zone.clone());
-    let today = jiff::Timestamp::now().to_zoned(zone).date();
-    if at.date() == today {
-        at.strftime("%H:%M").to_string()
+    let age = jiff::Timestamp::now().as_millisecond() - at_ms;
+    if age < 60_000 {
+        "just now".to_owned()
     } else {
-        at.strftime("%b %d %H:%M").to_string()
+        crate::ui::clan_view::format_age(age)
     }
 }

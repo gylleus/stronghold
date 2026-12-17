@@ -124,20 +124,26 @@ fn thread() -> Vec<CardMessage> {
         terminal: Some("term_ulf".into()),
     });
     let comment = "The side panel feels heavy in light mode. Can it sit on the canvas colour?";
+    let ago = |minutes: i64| {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_millis() as i64);
+        now - minutes * 60_000
+    };
     vec![
         CardMessage {
             id: "M-31".into(),
-            at_ms: 1_764_606_000_000,
+            at_ms: ago(42),
             author: Author::You,
             text: comment.into(),
             pictures: vec!["/tmp/side-panel-light.png".into()],
             report: None,
             answers: None,
-            receipt: Some("Read Dec 01 17:21".into()),
+            receipt: Some("Read 16:12".into()),
         },
         CardMessage {
             id: "M-32".into(),
-            at_ms: 1_764_606_600_000,
+            at_ms: ago(31),
             author: ulf.clone(),
             text: "Done: the panel now uses the canvas colour with a hairline, in both themes."
                 .into(),
@@ -148,7 +154,7 @@ fn thread() -> Vec<CardMessage> {
         },
         CardMessage {
             id: "M-33".into(),
-            at_ms: 1_764_607_200_000,
+            at_ms: ago(6),
             author: ulf,
             text: "Should the lane select move the card to the top of its new lane, or the bottom?"
                 .into(),
