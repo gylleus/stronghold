@@ -240,7 +240,7 @@ impl InputPanelState {
     pub fn review_command(&mut self, handle: String, command: String) {
         self.show_screen = false;
         if let Some(panel) = self.messages.as_mut() {
-            panel.active = false;
+            panel.set_active(false);
         }
         self.command_review = Some((handle, command));
     }
@@ -1304,7 +1304,7 @@ fn overflow_menu(
         {
             state.show_scrollback = true;
             if let Some(panel) = state.messages.as_mut() {
-                panel.active = false;
+                panel.set_active(false);
             }
             ui.close();
         }
@@ -1359,7 +1359,7 @@ fn tab_strip(
         )
         .is_some()
         {
-            panel.active = true;
+            panel.set_active(true);
             panel.mark_seen(node.id.as_str());
         }
         if unread {
@@ -1381,7 +1381,7 @@ fn tab_strip(
             .is_some();
         if clicked {
             if let Some(panel) = state.messages.as_mut() {
-                panel.active = false;
+                panel.set_active(false);
             }
             state.show_screen = show_screen;
             state.show_scrollback = false;

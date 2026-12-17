@@ -774,3 +774,50 @@ fn ordinary_messages_and_replies_keep_closing_answers_off_the_dwarfs_card() {
     assert_eq!(v.card_thread("B-1"), [&v.messages[5]]);
     assert_eq!(v.messages[5].reply_to.as_deref(), Some("M-5"));
 }
+
+fn report_before_card_completion(comment: bool) {
+    let (_d, s) = fixture();
+    let mut b = assigned(&s, "in_progress");
+    let last = add(&mut b, "in_progress");
+    b.assign(last, Some(owner("old")), Actor::User, 3).unwrap();
+    save(&s, &b);
+    let f = fleet(&s, "old", AgentIdentity::Claude);
+    let parent = if comment {
+        s.comment("B-2", "Finish this card", vec![], 4)
+    } else {
+        s.send("term:old", "Finish your current card", vec![], 4)
+    }
+    .unwrap();
+    let e = send(&s, &f, 5);
+    let mut report = question("B-2 is finished", 7);
+    report.kind = "done".into();
+    s.mirror(&[Event::report(&report, Kind::Report, 7)])
+        .unwrap();
+    assert_eq!(s.read().unwrap().messages[1].card.as_deref(), Some("B-2"));
+
+    b.move_card(last, "done", None, Actor::User, 8).unwrap();
+    save(&s, &b);
+    append(
+        &s,
+        &[
+            json!({"type":"user","timestamp":6,"message":{"content":e.line()}}),
+            json!({"type":"assistant","timestamp":9,"message":{"id":"a","stop_reason":"end_turn","content":[{"type":"text","text":"Done"}]}}),
+            json!({"type":"system","timestamp":10}),
+        ],
+    );
+    s.poll(&f, 11).unwrap();
+    let v = Store::new(&s.dir).read().unwrap();
+    assert!(v.answers(&v.messages[1], &parent.id));
+    assert_eq!(v.messages[1].card.as_deref(), Some("B-2"));
+    assert!(v.card_thread("B-1").is_empty());
+}
+
+#[test]
+fn report_keeps_completed_card_after_ordinary_message() {
+    report_before_card_completion(false);
+}
+
+#[test]
+fn report_keeps_completed_card_after_comment_on_that_card() {
+    report_before_card_completion(true);
+}

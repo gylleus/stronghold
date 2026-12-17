@@ -70,6 +70,7 @@ pub struct Panel {
     draft_owners: HashMap<String, String>,
     draft_targets: HashMap<String, Option<String>>,
     pending_targets: HashMap<String, Option<String>>,
+    follow_saved: HashMap<String, String>,
     returned: HashSet<String>,
     saved_replies: HashMap<String, String>,
     preserve_drafts: HashSet<String>,
@@ -112,6 +113,7 @@ impl Default for Panel {
             draft_owners: HashMap::new(),
             draft_targets: HashMap::new(),
             pending_targets: HashMap::new(),
+            follow_saved: HashMap::new(),
             returned: HashSet::new(),
             saved_replies: HashMap::new(),
             preserve_drafts: HashSet::new(),
@@ -199,6 +201,7 @@ impl Panel {
     }
     fn remember_target(&mut self, key: &str, target: Option<String>) {
         if self.has_draft(key) || self.attaching.get(key).copied().unwrap_or(0) > 0 {
+            self.follow_saved.remove(key);
             self.draft_targets.entry(key.into()).or_insert(target);
         } else {
             self.draft_targets.remove(key);
@@ -235,9 +238,19 @@ impl Panel {
     }
     pub fn select(&mut self, dwarf: &str) {
         // Tab choice is global across dwarves; explicit navigation uses open().
+        if self.model.latest(&self.selected) != self.model.latest(dwarf) {
+            self.follow_saved.clear();
+        }
         self.selected = dwarf.into();
     }
+    pub fn set_active(&mut self, active: bool) {
+        if !active {
+            self.follow_saved.clear();
+        }
+        self.active = active;
+    }
     pub fn back(&mut self, dwarf: &str) {
+        self.follow_saved.clear();
         self.threads.remove(self.model.latest(dwarf));
     }
     pub fn open(&mut self, dwarf: &str, message: &str) {
@@ -246,6 +259,7 @@ impl Panel {
             .thread(message)
             .is_some_and(|t| t.dwarf == self.model.latest(dwarf))
         {
+            self.follow_saved.clear();
             self.threads
                 .insert(self.model.latest(dwarf).into(), message.into());
             self.active = true;
@@ -338,13 +352,23 @@ impl Panel {
             .map(|(key, _)| key.clone())
             .collect();
         for key in complete {
-            self.saved_replies.remove(&key);
+            let id = self.saved_replies.remove(&key).unwrap();
             self.preserve_drafts.remove(&key);
             self.pending.remove(&key);
             self.pending_targets.remove(&key);
+            if let Some(dwarf) = self.follow_saved.remove(&key)
+                && self.active
+                && self.model.latest(&self.selected) == self.model.latest(&dwarf)
+                && self.draft_key(&dwarf) == key
+                && !self.has_draft(&key)
+                && !self.busy(&key)
+            {
+                self.open(&dwarf, &id);
+            }
         }
     }
     fn restore_pending(&mut self, key: &str) {
+        self.follow_saved.remove(key);
         let target = self.pending_targets.remove(key);
         let preserve = self.preserve_drafts.remove(key);
         if let Some(sent) = self.pending.remove(key)
@@ -383,6 +407,7 @@ impl Panel {
                 continue;
             }
             if self.saved_replies.remove(&key).is_some() {
+                self.follow_saved.remove(&key);
                 self.pending.remove(&key);
                 self.pending_targets.remove(&key);
                 self.preserve_drafts.remove(&key);
@@ -421,6 +446,7 @@ impl Panel {
             Command::Attach { key, .. } | Command::Paste { key } | Command::Pick { key } => key,
             _ => return,
         };
+        self.follow_saved.remove(key);
         // A picker can stay open indefinitely. Its result belongs to the next draft
         // if Karl sends while it is open; paste/drop decoding still locks Send.
         if !matches!(command, Command::Pick { .. }) {
@@ -554,6 +580,15 @@ impl Panel {
             self.pending_targets.insert(key.into(), parent.clone());
             self.draft_targets.remove(key);
             self.drafts.insert(key.into(), Draft::default());
+            // Follow only this send's view, and only after its durable model arrives.
+            // Explicit navigation or starting another draft cancels the follow.
+            if parent.is_none()
+                && self.active
+                && self.model.latest(&self.selected) == self.model.latest(dwarf)
+                && self.draft_key(dwarf) == key
+            {
+                self.follow_saved.insert(key.into(), dwarf.into());
+            }
         }
         self.outbox.push(Command::Send {
             dwarf: self.model.latest(dwarf).into(),
