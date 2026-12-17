@@ -189,7 +189,7 @@ biased by earlier cards, and one stuck card blocks the whole lane.
   - `board_card {id}`: the card with its tracks and history.
   - `card_note {id, text}`: adds to the history.
   - `card_label {id, add?, remove?}`.
-  - `board_claim_card`, `read_messages` and `reply`: see
+  - `board_claim_card` (built); card comments need no new tool: see
     [The opened card](#the-opened-card-assignee-comments-and-attachments).
 - **Existing parts reused:**
   - **Orca Runs and the bus** carry the coordinator's dispatches and its workers' reports, and
@@ -206,7 +206,8 @@ biased by earlier cards, and one stuck card blocks the whole lane.
 Status: design for cards B-4 (comments and attachments) and B-5 (a cleaner opened card with an
 assignee), 2026-12-15. On 2026-12-16 Karl chose direction B, a conversation with a side panel.
 **Built on 2026-12-17:** the assignee and the reading view (steps 1 and 2 of the
-[smallest version](#smallest-useful-first-version)); the card's thread waits for B-3's store.
+[smallest version](#smallest-useful-first-version)). The card's thread waits for B-3's store,
+which Solveig is building; on 2026-12-17 the shared model dropped `read_messages` and `reply`.
 Mockups: [design/board-card/](design/board-card/README.md). How it works today:
 [board.md](board.md).
 
@@ -222,7 +223,8 @@ Threadloom), so there is one system, not two. B-3's doc owns the message store, 
 and delivery: [messages-design.md](messages-design.md), on branch
 `gylleus/dwarf-message-threads` until it's merged. This section covers how the Board uses them.
 
-**The shared model**, agreed with Solveig on 2026-12-15:
+**The shared model**, agreed with Solveig on 2026-12-15 and updated on 2026-12-17, when Karl
+chose design A for Messages and asked for no new tools or tool calls on the dwarves:
 - **The store:** one message store, `messages.jsonl`. A message has:
   - an id, such as `M-12`;
   - an author: you, the King, a dwarf or Stronghold;
@@ -233,12 +235,15 @@ and delivery: [messages-design.md](messages-design.md), on branch
 - **Threads are views of the store.** A dwarf's thread (B-3) is every message to or from that
   dwarf, and a card's thread is every message on that card. So your comment to a card's owner,
   and the owner's reply, show in both places but are stored once.
-- **Two tools, the same for dwarves and cards:** `read_messages {message | card}` and
-  `reply {to: "M-12" | "B-4", text, files?}`. Codex dwarves don't get Stronghold's MCP tools,
-  so they use the same calls through `stronghold ctl`. The typed line names the right form.
-- **Delivery:** Stronghold types one line into the dwarf's terminal. A comment that fits on one
-  short line goes out whole. Longer text and pictures get a line that points to
-  `read_messages`. A message counts as read once the dwarf's session shows the line.
+- **No tools for messages.** The dwarf gets everything in the typed text and answers as usual,
+  Claude and Codex alike. There is nothing to look up and nothing to call.
+- **Delivery:** Stronghold types the whole comment into the dwarf's terminal, then one
+  `Picture: <path>` line for each file. Right before typing, it checks the screen: the same
+  session, and never a menu. A message counts as read once the dwarf's session shows it.
+- **The answer:** Stronghold follows the dwarf's session from the typed comment to the end of
+  that turn, and puts the turn's closing message in the thread. If the dwarf calls
+  `report_to_karl` or `ask_user` in that turn, that is the answer instead, so nothing shows
+  twice.
 - **Files:** Stronghold copies each file to `attachments/<checksum>.<type>` in its data folder,
   up to 20 MB a file.
 - **Resumed dwarves:** the store keeps the links between a dwarf's old and new terminal and
@@ -320,7 +325,7 @@ deliverer exist.
 | The card is in | The owner is | What happens to your comment |
 |---|---|---|
 | Backlog or To do | anyone, or nobody | It's saved and nobody is told. It's part of the card's spec, like the brief, and whoever starts the card gets the whole thread in its brief. |
-| In progress, In review or Ready to merge | idle or working | Stronghold types one line into the owner's terminal. A dwarf that's working picks it up as soon as it can, without dropping its work. |
+| In progress, In review or Ready to merge | idle or working | Stronghold types the comment into the owner's terminal, with a path for each picture. A dwarf that's working picks it up as soon as it can, without dropping its work. |
 | the same | at a prompt or menu | It's held until the prompt is answered, because nothing is ever typed into a menu. |
 | the same | parked | **(default)** Stronghold wakes the owner, then delivers it. A comment on an active card means "act on this". |
 | the same | lost in a restart | It's held until the owner is raised, then delivered to its new terminal. |
@@ -328,32 +333,39 @@ deliverer exist.
 | the same | nobody | It's held, and the card shows "No owner · Assign". The next owner gets it. |
 | Done | anyone | **(default)** It's saved as a note and not delivered, and the card stays Done. "Reopen and send" moves the card back to In progress and delivers it, as above. |
 
-The typed line follows B-3's form:
+The typed text follows B-3's form: the whole comment, then a path for each picture.
 
 ```
-Karl comments on B-4 (M-31): Make the empty state quieter. Reply with reply {to: "M-31"}.
-Karl comments on B-4 (M-32): 2 lines and 1 picture, read them with read_messages {message: "M-32"}.
+Karl comments on B-4 "Comments and attachments on cards" (M-31): Make the empty state quieter.
+Karl comments on B-4 "Comments and attachments on cards" (M-32): The button should sit lower, like this.
+Picture: /Users/…/Stronghold/attachments/3f9c….png
 ```
 
 Delivery is at least once and survives a restart of Stronghold, as B-3 describes.
 
 ### The owner's replies
 
-- **Replying:** the owner answers with `reply {to: "M-31", text, files?}`, or posts on the
-  card with `reply {to: "B-4", …}`.
+- **Replying:** the owner just answers. The closing message of the turn your comment started goes
+  in the thread as the reply, showing its first lines; a click opens the rest. Until the turn ends,
+  your comment shows "Read 16:12".
 - **Reports:** when the owner calls `report_to_karl` or `ask_user`, the message goes on its
-  card automatically, because Stronghold knows which card the dwarf owns. A dwarf that owns more
-  than one card names one with `card`. So the thread shows the owner's progress, questions,
-  blockers and finished work next to your comments.
+  card automatically, because Stronghold knows which card the dwarf owns. So the thread shows the
+  owner's progress, questions, blockers and finished work next to your comments, and the owner
+  needs no call to post on its card. **(default)** A dwarf that owns more than one card reports to
+  the one it claimed last; there is no `card` argument.
 - **Notifications:** as in B-3. A plain reply notifies you quietly and stays out of Needs you,
   unless it asks something. There are no unread counters; a dot on the tile marks a new message
   since you last opened the card.
 - **The King** comments only when you ask it to, and its comments show the crown.
 - **One flat list:** a card's thread is all its messages in time order. A reply shows a one-line
   quote of the message it answers.
-- **Other dwarves** may comment on a card, for example to note something they found. Only your
-  comments and the King's are delivered to the owner; the others wait in the thread for the owner
-  to read with `read_messages {card}`.
+- **A dwarf commenting on its own** uses an existing board tool, not a new one. **(default)**
+  `board_move_card`'s `lane` becomes optional: a `note` without a lane goes on the card's thread
+  and leaves the card where it is. A move's note shows in the thread too. This is how a dwarf
+  that doesn't own a card notes something it found there.
+- **What reaches the owner:** only your comments and the King's are typed into its terminal.
+  **(default)** Other dwarves' notes ride along with the next comment you send ("Also on B-4:
+  Solveig: …"), and whoever starts the card gets the whole thread in its brief.
 
 ### Attachments on a card
 
@@ -365,8 +377,8 @@ Delivery is at least once and survives a restart of Stronghold, as B-3 describes
   - B-3's file picker works here too.
 - **How they show:** images as thumbnails (a click opens the file viewer), and other files as
   chips.
-- **How dwarves read them:** `read_messages` returns each file's path.
-  - Claude opens it with Read, and Codex with `view_image`.
+- **How dwarves read them:** the typed comment ends with a `Picture: <path>` line for each file.
+  - Claude opens it with Read, and Codex with `view_image` (B-3 tested Codex 0.162.1).
   - Dwarves run without permission prompts, so they can read the data folder.
   - A coordinator gives its worker the paths in the dispatch.
 - **How long they're kept:** as long as the card. Deleting a card deletes its messages, and a file
@@ -376,9 +388,11 @@ Delivery is at least once and survives a restart of Stronghold, as B-3 describes
 
 ### Tools
 
-- `board_claim_card {id, owner?}`, and `owner?` on `board_create_card`.
-- `read_messages {message | card}` and `reply {to, text, files?}`, shared with B-3.
-- `report_to_karl` and `ask_user` gain an optional `card`, for a dwarf that owns more than one.
+- `board_claim_card {id, owner?}`, and `owner?` on `board_create_card` (built 2026-12-17).
+- No tools for comments or replies: delivery is typed text, and the answer is the owner's closing
+  message or its report, as in B-3.
+- **(default)** `board_move_card {id, lane?, note?}`: a note without a lane goes on the card's
+  thread.
 
 ### Smallest useful first version
 
@@ -388,11 +402,12 @@ Delivery is at least once and survives a restart of Stronghold, as B-3 describes
    folded details on the right; editing as a separate step. **Built 2026-12-17**, without the
    thread. Until the thread exists the brief shows whole; the 4-line cut and "Show more" come with
    it, since they're there to keep the thread in view.
-3. **The card's thread,** once B-3's store and deliverer exist:
+3. **The card's thread,** once B-3's store and deliverer exist (Solveig is building them):
    - comments with pasted or dropped pictures;
    - delivery to the owner on active cards: held at a prompt, a parked owner woken, and your
      choice when the owner is dead;
-   - the owner's replies and reports.
+   - the owner's answers (its closing message, or a report in that turn) and its other reports;
+   - dwarves' notes through `board_move_card`.
 4. **Backlog, To do and Done:** comments are saved and never delivered.
 
 Later:
