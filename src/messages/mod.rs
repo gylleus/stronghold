@@ -7,7 +7,8 @@ mod delivery;
 mod guard;
 mod turn;
 pub use delivery::Envelope;
-pub(crate) use delivery::{Fleet, Plan, Poller};
+#[doc(hidden)]
+pub use delivery::{Fleet, Plan, Poller};
 mod identity;
 mod sources;
 use crate::history::History;

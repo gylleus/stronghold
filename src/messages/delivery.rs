@@ -11,12 +11,12 @@ use crate::{
 use std::collections::HashSet;
 
 #[derive(Default, Debug)]
-pub(crate) struct Fleet {
-    pub terminals: Vec<Terminal>,
-    pub parked: HashSet<String>,
-    pub busy_input: HashSet<String>,
-    pub sessions: HashMap<String, (String, PathBuf)>,
-    pub complete: bool,
+pub struct Fleet {
+    pub(crate) terminals: Vec<Terminal>,
+    pub(crate) parked: HashSet<String>,
+    pub(crate) busy_input: HashSet<String>,
+    pub(crate) sessions: HashMap<String, (String, PathBuf)>,
+    pub(crate) complete: bool,
 }
 impl Fleet {
     pub fn capture(data: &crate::clan::ClanData, claude: &ClaudeData, now: i64) -> Self {
@@ -105,7 +105,7 @@ pub struct Envelope {
     pub(super) delivery: Delivery,
     pub(super) text: String,
 }
-pub(crate) enum Plan {
+pub enum Plan {
     Wake(String),
     Send(Box<Envelope>),
 }
@@ -185,7 +185,7 @@ impl Delivery {
 /// Reuse the decoded log between app ticks. Any process can append, so
 /// the fingerprint is sampled before the locked read, never afterwards.
 #[derive(Default)]
-pub(crate) struct Poller {
+pub struct Poller {
     version: Option<Version>,
     view: Snapshot,
     lost: Vec<String>,
