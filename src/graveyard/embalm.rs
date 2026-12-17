@@ -1,6 +1,6 @@
 //! The embalmer: turns queued death certificates into ghosts on a background thread, retries
 //! what fails, buries deaths nobody reported (see [`super::reconcile`]), has each new ghost's
-//! eulogy written and prunes once a day.
+//! eulogy written and archives once a day.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -11,10 +11,7 @@ use std::time::{Duration, Instant};
 use super::eulogy::{self, Alive, Voice};
 use super::queue::{Entry, Queue, State};
 use super::reconcile::{self, Inputs};
-use super::{
-    AlreadyBuried, Cause, DeathCertificate, Forgotten, Graveyard, OnlyHelpers, RetentionPolicy,
-    Sources,
-};
+use super::{AlreadyBuried, Cause, DeathCertificate, Forgotten, Graveyard, OnlyHelpers, Sources};
 
 /// A death is buried this long after it at the earliest, so the terminal close that follows
 /// the certificate lands first. Snapshots and manual burials go at once.
@@ -28,7 +25,7 @@ pub const MAX_ATTEMPTS: u32 = 5;
 /// How often the queue is checked.
 const DRAIN_EVERY: Duration = Duration::from_secs(30);
 const RECONCILE_EVERY_MS: i64 = 10 * 60 * 1000;
-const PRUNE_EVERY_MS: i64 = 24 * 60 * 60 * 1000;
+const ARCHIVE_EVERY_MS: i64 = 24 * 60 * 60 * 1000;
 const GIT_DEADLINE: Duration = Duration::from_secs(2);
 /// Ghosts still owed a eulogy that a reconcile tick takes on, besides those just buried.
 const EULOGY_BACKLOG: usize = 3;
@@ -243,12 +240,12 @@ pub struct Report {
     pub settled: usize,
     pub retried: usize,
     pub failed: usize,
-    pub pruned: usize,
+    pub archived: usize,
     /// Ghosts owed a eulogy, for the eulogist.
     pub eulogies: Vec<String>,
 }
 
-/// Reconciles when due, drains the queue, prunes when due and finds the ghosts owed a eulogy.
+/// Reconciles when due, drains the queue, archives when due and finds the ghosts owed a eulogy.
 /// Each step is guarded, so a panic in one never keeps the state from being saved.
 pub fn run(job: &Job) -> Report {
     let mut report = Report::default();
@@ -322,20 +319,18 @@ pub fn run(job: &Job) -> Report {
             &mut report,
         )
     });
-    if job.now_ms - state.last_prune_ms >= PRUNE_EVERY_MS {
-        match guarded("pruning", || {
-            graveyard.prune(job.now_ms, &RetentionPolicy::default())
+    if job.inputs.fresh
+        && graveyard.daily_enabled()
+        && job.now_ms - state.last_prune_ms >= ARCHIVE_EVERY_MS
+    {
+        match guarded("archiving", || {
+            graveyard.daily_archive(job.now_ms, &job.data_dir)
         }) {
-            Some(Ok(pruned)) => {
-                report.pruned = pruned.ghosts.len();
-                for failure in &pruned.failed {
-                    log::warn!("graveyard: prune: {failure}");
-                }
-                state.last_prune_ms = job.now_ms;
-            }
-            Some(Err(e)) => log::warn!("graveyard: prune: {e:#}"),
+            Some(Ok(n)) => report.archived = n,
+            Some(Err(e)) => log::warn!("graveyard: archive: {e}"),
             None => {}
         }
+        state.last_prune_ms = job.now_ms;
     }
     if let Err(e) = state.save(&job.data_dir) {
         log::warn!("graveyard: saving the reconciler state: {e}");
@@ -504,7 +499,12 @@ pub fn drain(
                 entry.note = Some(ghost.ghost_id.clone());
                 report.buried.push(ghost.ghost_id.clone());
             }
-            Err(e) if e.is::<AlreadyBuried>() || e.is::<Forgotten>() || e.is::<OnlyHelpers>() => {
+            Err(e)
+                if e.is::<AlreadyBuried>()
+                    || e.is::<Forgotten>()
+                    || e.is::<OnlyHelpers>()
+                    || e.is::<super::DedicatedHome>() =>
+            {
                 log::info!("graveyard: {}: {e}", entry.id);
                 entry.state = State::Done;
                 entry.note = Some(e.to_string());

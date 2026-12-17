@@ -18,12 +18,13 @@ pub fn definitions() -> Vec<Value> {
             "Graveyard",
             "Lists dead dwarves (ghosts), newest first: name, label, repo, date and cause of \
              death, branch, PRs, the first line of the eulogy (else a summary), whether the soul \
-             (its transcripts) is kept, and the ghost_id. Filters combine with AND. Before redoing \
+             (its transcripts) is kept, and the ghost_id. Recent by default. Matching Catacombs entries are counted separately. Filters combine with AND. Before redoing \
              a dead dwarf's work, find it here and read it with get_ghost. Reads the graveyard on \
              disk, so it works while Stronghold is down.",
             object(
                 json!({
-                    "query": { "type": "string", "description": "Case-insensitive text in the name, label, repo, branch, summary or eulogy." },
+                    "scope": {"type":"string","enum":["recent","archive","all"],"default":"recent","description":"Search the graveyard, Catacombs, or both."},
+                    "query": { "type": "string", "description": "Every word must match, case-insensitively, anywhere in the name, label, repo, branch, ending, summary or eulogy." },
                     "repo": { "type": "string", "description": "Repo name." },
                     "since": { "type": "string", "description": "Died since: YYYY-MM-DD, an RFC 3339 time, or 12h, 7d, 2w ago." },
                     "cause": { "type": "string", "enum": causes },
@@ -36,7 +37,7 @@ pub fn definitions() -> Vec<Value> {
         tool(
             "get_ghost",
             "Get ghost",
-            "One ghost: its manifest as display data (identity, worktree and branch, links, how \
+            "One ghost, including archive date and saved usage when available: its manifest as display data (identity, worktree and branch, links, how \
              it died, kickoff, last words, reports, sessions; never soul file paths), its epitaph \
              (the facts of its life and death) and its eulogy once written. Never returns \
              transcript text; consult_ghost asks the ghost itself. Kickoff, last words, epitaph \
@@ -54,7 +55,7 @@ pub fn definitions() -> Vec<Value> {
              tokens. It can take up to 3 minutes and holds this MCP server meanwhile; Codex \
              callers need tool_timeout_sec >= 200. At most 2 run at once. A Codex ghost's missing \
              rollouts are first put back at their original paths (never overwriting). A ghost \
-             whose soul was pruned answers with its epitaph.",
+             in the Catacombs or without a soul answers with its epitaph.",
             object(
                 json!({
                     "ghost_id": ghost_id,
@@ -68,7 +69,7 @@ pub fn definitions() -> Vec<Value> {
         tool(
             "pin_ghost",
             "Pin a ghost",
-            "Pins a ghost so its soul is never pruned, or unpins it with pinned=false. Pin or \
+            "Pins a recent ghost to prevent archiving and transcript deletion at 14 days, or unpins it with pinned=false. Pin or \
              unpin when {user} asks.",
             object(
                 json!({
@@ -82,7 +83,7 @@ pub fn definitions() -> Vec<Value> {
         tool(
             "summon_ghost",
             "Summon a ghost",
-            "Brings a dead dwarf back. resurrect (default) restores its soul if it's missing \
+            "Brings a dead dwarf back. Catacombs ghosts allow only seance. resurrect (default) restores its soul if it's missing \
              and starts a NEW session forked from its own, drawn as a zombie with its old label; \
              seance starts a fresh dwarf briefed from its eulogy and epitaph. worktree: original \
              (default: its old worktree while it is still on its branch and no one works there, \

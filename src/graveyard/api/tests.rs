@@ -93,7 +93,7 @@ fn fake_claude(bin: &Path, body: &str) -> Runner {
 }
 
 fn ids(reply: &GraveyardReply) -> Vec<String> {
-    let GraveyardReply::List(lines) = reply else {
+    let GraveyardReply::List(lines, _) = reply else {
         panic!("not a list: {reply:?}");
     };
     lines.iter().map(|l| l.ghost_id.clone()).collect()
@@ -190,7 +190,7 @@ fn listing_is_newest_first_and_filters_combine() {
     assert_eq!(list(json!({"query": "test/docs"})), [docs], "branch");
 
     let reply = ask(&fx, "graveyard", json!({}), &runner);
-    let GraveyardReply::List(lines) = &reply else {
+    let GraveyardReply::List(lines, _) = &reply else {
         unreachable!()
     };
     assert_eq!(lines[2].prs, [pr]);
@@ -318,7 +318,7 @@ fn pin_and_forget_act_on_living_ghosts_only() {
     let id = ghost.ghost_id.as_str();
     let runner = no_cli();
     let line = |fx: &Fixture| {
-        let GraveyardReply::List(lines) = ask(fx, "graveyard", json!({}), &runner) else {
+        let GraveyardReply::List(lines, _) = ask(fx, "graveyard", json!({}), &runner) else {
             unreachable!()
         };
         lines.into_iter().next()
@@ -822,6 +822,7 @@ fn tools_and_methods_parse_to_the_same_requests() {
     assert_eq!(
         tool,
         GraveyardRequest::List(Filter {
+            scope: crate::graveyard::Scope::Recent,
             query: Some("login".into()),
             repo: Some("app".into()),
             since_ms: None,
@@ -1049,4 +1050,66 @@ fn notes_come_first_and_a_ghost_cannot_fake_the_end_of_its_answer() {
     assert_ne!(mark, "000000000000");
     assert_eq!(lines.last().unwrap(), &format!(">>>ghost {mark}"));
     assert_eq!(lines[open + 1..lines.len() - 1].join("\n"), forged);
+}
+
+#[test]
+fn archive_scope_counts_every_match_before_limiting_and_matches_across_fields() {
+    let fx = Fixture::new();
+    let runner = no_cli();
+    let mut ids_by_age = vec![];
+    for i in 0..3 {
+        let id = bury_plain(
+            &fx,
+            &format!("t{i}"),
+            "login",
+            "demo",
+            Cause::Closed,
+            DIED - i * DAY,
+            None,
+        );
+        write_eulogy(&fx, &id, "Mithril");
+        if i > 0 {
+            fx.graveyard
+                .update(&id, |_, m| {
+                    m.archived_at_ms = Some(DIED);
+                    m.stats = Some(crate::graveyard::ArchiveStats {
+                        tool_calls: Some(3),
+                        ..Default::default()
+                    });
+                    Ok(())
+                })
+                .unwrap();
+        }
+        ids_by_age.push(id);
+    }
+    let list = |scope: &str| {
+        ask(
+            &fx,
+            "graveyard",
+            json!({"query":"MITHRIL demo login","scope":scope}),
+            &runner,
+        )
+    };
+    let recent = ask(
+        &fx,
+        "graveyard",
+        json!({"query":"demo mithril","limit":1}),
+        &runner,
+    );
+    assert_eq!(ids(&recent), ids_by_age[..1]);
+    assert!(
+        recent
+            .text()
+            .ends_with("2 more in the Catacombs (scope: archive)")
+    );
+    assert_eq!(recent.json()["more_in_archive"], 2);
+    assert_eq!(ids(&list("archive")), ids_by_age[1..]);
+    assert_eq!(ids(&list("all")), ids_by_age);
+    assert_eq!(
+        ask_err(&fx, "graveyard", json!({"scope":"bad"})),
+        ErrorCode::InvalidParams
+    );
+    let detail = ask(&fx, "get_ghost", json!({"ghost_id":ids_by_age[1]}), &runner);
+    assert_eq!(detail.json()["ghost"]["stats"]["tool_calls"], 3);
+    assert!(detail.text().contains("tool calls 3"));
 }

@@ -708,6 +708,8 @@ fn dwarf_destinations_prefer_live_then_grave_then_explain_missing() {
     let mut plot = Plot::default();
     plot.graves.push(Grave {
         entry: IndexEntry {
+            archived_at_ms: None,
+            stats: None,
             ghost_id: "grave-worker".into(),
             name: Some("Vigdis".into()),
             label: "worker".into(),
@@ -754,6 +756,8 @@ fn a_card_owner_leads_to_its_terminal_then_its_name_then_its_grave() {
     };
     let grave = |id: &str, name: &str, node: &str, died: i64| Grave {
         entry: IndexEntry {
+            archived_at_ms: None,
+            stats: None,
             ghost_id: id.into(),
             name: Some(name.into()),
             label: name.into(),
