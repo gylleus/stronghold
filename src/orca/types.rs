@@ -305,6 +305,9 @@ pub struct Terminal {
     /// Host process evidence, populated by the poller, never trusted from JSON.
     #[serde(skip)]
     pub agent_process: super::processes::AgentProcess,
+    /// Start of the same locally observed foreground CLI, never from pane metadata.
+    #[serde(skip)]
+    pub agent_started_ms: Option<i64>,
     pub worktree_id: Option<String>,
     pub worktree_path: Option<String>,
     /// Full ref, e.g. `refs/heads/main`.

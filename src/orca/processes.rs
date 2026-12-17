@@ -85,9 +85,43 @@ fn identity(command: &str) -> Option<AgentIdentity> {
     }
 }
 
+#[cfg(test)]
 fn presence(root: u32, processes: &[Process]) -> AgentProcess {
+    observation(root, processes).0
+}
+
+pub type Observation = (AgentProcess, Option<i64>);
+
+#[cfg(target_os = "macos")]
+fn started_ms(pid: u32) -> Option<i64> {
+    let mut info = std::mem::MaybeUninit::<libc::proc_bsdinfo>::uninit();
+    let size = std::mem::size_of_val(&info) as i32;
+    // SAFETY: the buffer matches PROC_PIDTBSDINFO and is used only after a full write.
+    let info = unsafe {
+        if libc::proc_pidinfo(
+            pid as i32,
+            libc::PROC_PIDTBSDINFO,
+            0,
+            info.as_mut_ptr().cast(),
+            size,
+        ) != size
+        {
+            return None;
+        }
+        info.assume_init()
+    };
+    (info.pbi_pid == pid)
+        .then_some((info.pbi_start_tvsec * 1000 + info.pbi_start_tvusec / 1000) as i64)
+}
+
+#[cfg(not(target_os = "macos"))]
+fn started_ms(_: u32) -> Option<i64> {
+    None
+}
+
+fn observation(root: u32, processes: &[Process]) -> Observation {
     let Some(root_process) = processes.iter().find(|p| p.pid == root) else {
-        return AgentProcess::Unknown;
+        return (AgentProcess::Unknown, None);
     };
     let mut descendants = BTreeSet::from([root]);
     loop {
@@ -107,6 +141,7 @@ fn presence(root: u32, processes: &[Process]) -> AgentProcess {
         .filter_map(|p| {
             identity(&p.command).map(|agent| {
                 (
+                    p.pid,
                     agent,
                     p.group > 0
                         && p.group == root_process.foreground_group
@@ -114,9 +149,9 @@ fn presence(root: u32, processes: &[Process]) -> AgentProcess {
                 )
             })
         })
-        .max_by_key(|(_, foreground)| *foreground)
-        .map_or(AgentProcess::Absent, |(agent, foreground)| {
-            AgentProcess::Running { agent, foreground }
+        .max_by_key(|(_, _, foreground)| *foreground)
+        .map_or((AgentProcess::Absent, None), |(pid, agent, foreground)| {
+            (AgentProcess::Running { agent, foreground }, started_ms(pid))
         })
 }
 
@@ -155,6 +190,17 @@ impl OrcaClient {
         &self,
         terminals: &[Terminal],
     ) -> Result<BTreeMap<String, AgentProcess>, OrcaError> {
+        Ok(self
+            .agent_observations(terminals)?
+            .into_iter()
+            .map(|(h, (p, _))| (h, p))
+            .collect())
+    }
+
+    pub fn agent_observations(
+        &self,
+        terminals: &[Terminal],
+    ) -> Result<BTreeMap<String, Observation>, OrcaError> {
         let diagnostics: Diagnostics = self.call(&["diagnostics", "memory"])?;
         let output = Command::new("ps")
             .args(["-axo", "pid=,ppid=,pgid=,tpgid=,comm="])
@@ -174,7 +220,7 @@ impl OrcaClient {
             .filter(|t| t.execution_host_id.as_deref() == Some("local"))
             .filter_map(|t| {
                 let root = roots.get(t.pty_id.as_deref()?)?;
-                Some((t.handle.clone(), presence(*root, &processes)))
+                Some((t.handle.clone(), observation(*root, &processes)))
             })
             .collect())
     }

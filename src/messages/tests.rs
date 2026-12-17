@@ -24,7 +24,7 @@ fn fixture() -> (tempfile::TempDir, Store) {
     (dir, store)
 }
 fn seed(s: &Store) {
-    s.import(&[Event::report(
+    s.mirror(&[Event::report(
         &question("Round tax per order or per line?", 1),
         Kind::Report,
         1,
@@ -124,10 +124,14 @@ fn rate_limit_survives_reload_resume_and_summon() {
     status("old", "B", "agent", 2);
     status("old", "B", "agent", 3);
     status("old", "C", "agent", 4);
-    s.reconcile(&[("term:old".into(), Some("sid".into()))], 5)
-        .unwrap();
-    s.reconcile(&[("term:raised".into(), Some("sid".into()))], 6)
-        .unwrap();
+    let live = |h: &str, id: &str| {
+        identity::Live::from_terminal(
+            &fleet(&s, h, AgentIdentity::Claude).terminals[0],
+            Some(id.into()),
+        )
+    };
+    s.reconcile(&[live("old", "sid")], 5).unwrap();
+    s.reconcile(&[live("raised", "sid")], 6).unwrap();
     status("raised", "D", "auto", 7);
     status("raised", "E", "auto", 3_600_001);
     let mut risen = crate::risen::fixture("new");
@@ -136,8 +140,7 @@ fn rate_limit_survives_reload_resume_and_summon() {
         .mark(risen)
         .unwrap();
     fs::remove_file(s.dir.join(crate::risen::FILE)).unwrap();
-    s.reconcile(&[("term:new".into(), Some("new_sid".into()))], 8)
-        .unwrap();
+    s.reconcile(&[live("new", "new_sid")], 8).unwrap();
     let v = Store::new(&s.dir).read().unwrap();
     assert_eq!(v.latest("term:old"), "term:new");
     assert_eq!(v.session("term:new"), Some("new_sid"));
@@ -161,6 +164,9 @@ fn fleet(s: &Store, handle: &str, agent: AgentIdentity) -> Fleet {
     Fleet {
         terminals: vec![Terminal {
             handle: handle.into(),
+            tab_id: Some(handle.into()),
+            leaf_id: Some("leaf".into()),
+            agent_started_ms: Some(1),
             connected: true,
             writable: true,
             incarnation_id: Some("inc".into()),
@@ -181,6 +187,7 @@ fn send(s: &Store, fleet: &Fleet, now: i64) -> Box<Envelope> {
     let Plan::Send(e) = plans.remove(0) else {
         panic!("expected a send")
     };
+    e.claim(s, vec![], now).unwrap().unwrap();
     e
 }
 fn screen(h: &str, body: &str) -> TerminalRead {
@@ -235,6 +242,9 @@ fn idle_and_working_accept_empty_composers_but_prompts_menus_and_drafts_hold() {
             assert_eq!(e.screen(&screen("old", body)), Err(Stage::Prompt), "{body}");
         }
         assert_eq!(e.screen(&screen("old", draft)), Err(Stage::Draft));
+        let mut hidden_draft = screen("old", idle);
+        hidden_draft.draft = Some("unsubmitted".into());
+        assert_eq!(e.screen(&hidden_draft), Err(Stage::Draft));
         assert_eq!(e.screen(&screen("different", idle)), Err(Stage::Unverified));
         assert!(e.same_session(&f.terminals[0], Some("sid")));
         assert!(!e.same_session(&f.terminals[0], Some("another")));
@@ -267,6 +277,45 @@ fn dead_lost_then_raised_and_parked() {
     assert!(matches!(s.poll(&f,6).unwrap().as_slice(),[Plan::Wake(n)] if n=="term:new"));
     f.parked.clear();
     assert_eq!(send(&s, &f, 7).target.handle, "new");
+}
+
+#[test]
+fn claude_multiline_paste_is_one_receipt_only_with_a_complete_matching_wrapper() {
+    let (_d, s) = fixture();
+    seed(&s);
+    let f = fleet(&s, "old", AgentIdentity::Claude);
+    let picture = s.attach_bytes(b"pic", "png").unwrap();
+    s.reply("M-1", "One\nTwo\nThree", vec![picture], 2).unwrap();
+    let e = send(&s, &f, 3);
+    let paste = format!(
+        "\n\n<pasted_content id=\"2705\">\n{}\n</pasted_content id=\"2705\">\n",
+        e.line()
+    );
+    for other in [format!("quote {paste}"), paste.replacen("2705", "1", 1)] {
+        append(&s, &[json!({"type":"user","message":{"content":other}})]);
+        assert!(
+            e.cursor
+                .as_ref()
+                .unwrap()
+                .scan(e.line(), 2, 4)
+                .unwrap()
+                .read_at
+                .is_none()
+        );
+    }
+    append(
+        &s,
+        &[
+            json!({"type":"user","message":{"content":paste}}),
+            json!({"type":"assistant","message":{"id":"final","stop_reason":"end_turn","content":[{"type":"text","text":"Red circle"}]}}),
+            json!({"type":"system","subtype":"turn_duration"}),
+        ],
+    );
+    assert!(s.poll(&f, 90_000).unwrap().is_empty());
+    let v = s.read().unwrap();
+    assert_eq!(v.deliveries["M-2"].attempts, 1);
+    assert_eq!(v.messages[2].reply_to.as_deref(), Some("M-2"));
+    assert_eq!(v.messages[2].text, "Red circle");
 }
 
 #[test]
@@ -322,9 +371,16 @@ fn codex_joins_the_report_and_skips_the_closing_message() {
         s.reply("M-1", "Per order", vec![], 2).unwrap();
         let e = send(&s, &f, 3);
         assert!(s.poll(&f, 100).unwrap().is_empty());
-        let next = send(&s, &f, 16_000);
+        assert!(s.poll(&f, 16_000).unwrap().is_empty());
+        let next = send(&s, &f, 120_005);
         assert_eq!(next.line(), e.line());
         assert!(next.delivery.retry_at_ms > 31_000);
+        let queue = screen(
+            "old",
+            "• Messages to be submitted after next tool call (press esc to interrupt and send immediately)\n  ↳ Per order\n› Ask Codex to do anything\n  GPT-6-Astra low · ~/work",
+        );
+        assert_eq!(e.screen(&queue), Ok(()));
+        assert_eq!(next.screen(&queue), Err(Stage::Retry));
         append(
             &s,
             &[
@@ -337,7 +393,7 @@ fn codex_joins_the_report_and_skips_the_closing_message() {
         );
         if reporting {
             let report = question("Where next?", 17_000);
-            s.import(&[Event::report(&report, Kind::Report, 17_000)])
+            s.mirror(&[Event::report(&report, Kind::Report, 17_000)])
                 .unwrap();
             append(
                 &s,
@@ -368,10 +424,9 @@ fn codex_joins_the_report_and_skips_the_closing_message() {
     }
 }
 #[test]
-fn interruption_compaction_or_resume_does_not_consume_a_later_answer() {
+fn interruption_or_foreign_session_does_not_consume_a_later_answer() {
     for boundary in [
         json!({"type":"user","message":{"content":"[Request interrupted by user]"}}),
-        json!({"type":"system","subtype":"compact_boundary"}),
         json!({"type":"session_meta","payload":{"id":"other"}}),
         json!({"type":"event_msg","payload":{"type":"turn_aborted"}}),
     ] {
@@ -427,7 +482,7 @@ fn chat_targets_only_the_latest_open_question_and_never_resends() {
     let first = question("First?", 2);
     let mut second = question("Second?", 3);
     second.from_ask = true;
-    s.import(&[
+    s.mirror(&[
         Event::report(&first, Kind::Report, 2),
         Event::report(&second, Kind::Report, 3),
     ])
@@ -444,6 +499,7 @@ fn chat_targets_only_the_latest_open_question_and_never_resends() {
     s.poll(&f, 8).unwrap();
     assert!(s.addressed_elsewhere(&second, Some(6)).unwrap());
     assert!(!s.addressed_elsewhere(&second, Some(9)).unwrap());
+    assert!(!s.addressed_elsewhere(&second, None).unwrap());
     s.chat("old", "Two", 9, f.sessions.get("old").cloned())
         .unwrap();
     assert!(s.poll(&f, 100_000).unwrap().is_empty());
@@ -464,7 +520,7 @@ fn concurrent_import_and_status_writers_keep_unknown_fields_and_unique_ids() {
             let store = s.clone();
             scope.spawn(move || {
                 store
-                    .import(&[Event::report(&question("Next?", i), Kind::Report, i)])
+                    .mirror(&[Event::report(&question("Next?", i), Kind::Report, i)])
                     .unwrap();
                 crate::status_summary::update(&store.dir.join("status-summaries"), "old", |c| {
                     c.explicit = Some(crate::status_summary::Summary {
@@ -501,7 +557,7 @@ fn an_unread_reply_follows_a_summon_after_the_old_session_is_archived() {
     fs::remove_file(s.dir.join("session.jsonl")).unwrap();
     let retried = send(&s, &new, 16_000);
     assert_eq!(retried.target.handle, "new");
-    assert_eq!(retried.cursor.session, "next");
+    assert_eq!(retried.cursor.as_ref().unwrap().session, "next");
     assert_eq!(retried.line(), e.line());
 }
 
@@ -533,4 +589,401 @@ fn karl_starts_a_thread_without_a_quote_or_an_implicit_answer() {
     assert_eq!(t[1].state, State::Settled);
     assert_eq!(t[1].messages[1].reply_to.as_ref(), Some(&m.id));
     assert_eq!(v.deliveries[&m.id].stage, Stage::Answered);
+}
+
+fn codex_fleet(s: &Store, handles: &[&str], started: i64, now: i64) -> Fleet {
+    use crate::{
+        claude::ClaudeData,
+        codex::{CodexTracker, rollouts::tests::WT},
+    };
+    let terminals: Vec<_> = handles
+        .iter()
+        .map(|h| {
+            let mut t = fleet(s, h, AgentIdentity::Codex).terminals.remove(0);
+            t.worktree_path = Some(WT.into());
+            t.agent_started_ms = Some(started);
+            t
+        })
+        .collect();
+    let data = ClaudeData {
+        identity_terminals: terminals.clone(),
+        codex: CodexTracker::new(s.dir.join("rollouts")).refresh(&terminals, now),
+        ..Default::default()
+    };
+    Fleet::capture(
+        &crate::clan::ClanData {
+            terminals,
+            ..Default::default()
+        },
+        &data,
+        now,
+    )
+}
+
+fn rollout(s: &Store, id: &str, at: i64) -> PathBuf {
+    use crate::codex::rollouts::tests::{WT, write_rollout};
+    write_rollout(
+        &s.dir.join("rollouts"),
+        "2026/12/17",
+        id,
+        WT,
+        json!("cli"),
+        at,
+    )
+}
+fn record(path: &std::path::Path, v: serde_json::Value) {
+    writeln!(
+        fs::OpenOptions::new().append(true).open(path).unwrap(),
+        "{v}"
+    )
+    .unwrap();
+}
+
+#[test]
+fn old_codex_rollout_cannot_retarget_pending_reply_and_resume_needs_a_new_turn() {
+    let (_d, s) = fixture();
+    seed(&s);
+    let at = crate::control::server::now_ms();
+    let p = rollout(&s, "first", at);
+    let a = codex_fleet(&s, &["old"], at - 1000, at);
+    s.poll(&a, at).unwrap();
+    s.reply("M-1", "Only for A", vec![], at).unwrap();
+    let gone = Fleet {
+        complete: true,
+        ..Default::default()
+    };
+    s.poll(&gone, at + 1).unwrap();
+    let start = at + 3000;
+    let b = codex_fleet(&s, &["new"], start, start);
+    assert!(b.sessions.is_empty());
+    assert!(s.poll(&b, start).unwrap().is_empty());
+    assert_eq!(s.read().unwrap().latest("term:old"), "term:old");
+    crate::codex::rollouts::tests::set_mtime(&p, start + 1);
+    assert!(
+        codex_fleet(&s, &["new"], start, start + 1)
+            .sessions
+            .is_empty()
+    );
+    record(
+        &p,
+        json!({"timestamp":(start+2).to_string(),"type":"event_msg","payload":{"type":"task_started","turn_id":"resumed"}}),
+    );
+    crate::codex::rollouts::tests::set_mtime(&p, start + 2);
+    let resumed = codex_fleet(&s, &["new"], start, start + 3);
+    assert_eq!(resumed.sessions["new"].0, "first");
+    assert!(s.poll(&resumed, start + 4).unwrap().is_empty());
+    assert_eq!(s.read().unwrap().latest("term:old"), "term:old");
+    rollout(&s, "stale", at - 10_000);
+    assert!(
+        codex_fleet(&s, &["new"], start, start + 5)
+            .ambiguous
+            .is_empty()
+    );
+}
+
+#[test]
+fn ambiguous_codex_click_survives_restart_and_one_or_two_terminals_never_guess() {
+    for hits in 0..=2 {
+        let (_d, s) = fixture();
+        seed(&s);
+        let at = crate::control::server::now_ms();
+        let paths = [rollout(&s, "one", at - 50), rollout(&s, "two", at)];
+        let handles: &[&str] = if hits == 1 {
+            &["old"]
+        } else {
+            &["old", "other"]
+        };
+        let mut f = codex_fleet(&s, handles, at - 1000, at);
+        s.reply("M-1", "Once", vec![], at).unwrap();
+        assert!(s.poll(&f, at + 1).unwrap().is_empty());
+        assert!(s.read().unwrap().deliveries["M-2"].can_send_anyway());
+        assert!(
+            s.approve("M-2", at + 2, |_| Err(io::Error::other("gone")))
+                .is_err()
+        );
+        let live = f.terminals[0].clone();
+        let mut changed = live.clone();
+        changed.incarnation_id = Some("replaced".into());
+        assert!(s.approve("M-2", at + 2, |_| Ok(changed.clone())).is_err());
+        s.approve("M-2", at + 2, |_| Ok(live.clone())).unwrap();
+        assert!(
+            s.approve("M-2", at + 3, |_| panic!("already approved"))
+                .is_err()
+        );
+        let s = Store::new(&s.dir);
+        f.terminals[0] = changed;
+        assert!(s.poll(&f, at + 4).unwrap().is_empty());
+        assert!(!s.read().unwrap().deliveries["M-2"].can_send_anyway());
+        f.terminals[0] = live;
+        f.busy_input.insert("old".into());
+        assert!(s.poll(&f, at + 5).unwrap().is_empty());
+        assert_eq!(s.read().unwrap().deliveries["M-2"].stage, Stage::Draft);
+        f.busy_input.clear();
+        let Plan::Send(e) = s.poll(&f, at + 6).unwrap().remove(0) else {
+            panic!()
+        };
+        assert_eq!(e.screen(&screen("old", "› draft")), Err(Stage::Draft));
+        assert_eq!(
+            e.screen(&screen(
+                "old",
+                include_str!("../../tests/fixtures/screens/codex_model_switch_synthetic.txt")
+            )),
+            Err(Stage::Prompt)
+        );
+        record(
+            &paths[1],
+            json!({"type":"event_msg","payload":{"type":"user_message","message":e.line()}}),
+        );
+        let cursors = e
+            .delivery
+            .approved()
+            .unwrap()
+            .candidates(s.dir.join("rollouts"), at + 7)
+            .unwrap();
+        assert_eq!(cursors.len(), 2);
+        assert!(e.claim(&s, cursors.clone(), at + 8).unwrap().is_some());
+        assert!(e.claim(&s, cursors, at + 9).unwrap().is_none());
+        for path in paths.iter().take(hits) {
+            record(
+                path,
+                json!({"type":"event_msg","payload":{"type":"user_message","message":e.line()}}),
+            );
+            record(
+                path,
+                json!({"type":"event_msg","payload":{"type":"task_complete","last_agent_message":"Just once."}}),
+            );
+        }
+        let s = Store::new(&s.dir);
+        for tick in [at + 150_000, at + 300_000] {
+            assert!(s.poll(&f, tick).unwrap().is_empty());
+        }
+        let v = s.read().unwrap();
+        assert_eq!(
+            v.deliveries["M-2"].stage,
+            [Stage::NoReceipt, Stage::Answered, Stage::MultipleReceipts][hits]
+        );
+        assert_eq!(v.messages.len(), if hits == 1 { 3 } else { 2 });
+        assert!(v.session("term:old").is_none());
+        s.send("term:old", "Next", vec![], at + 300_001).unwrap();
+        assert!(s.poll(&f, at + 300_002).unwrap().is_empty());
+        assert!(
+            s.read().unwrap().deliveries[&format!("M-{}", v.messages.len() + 1)].can_send_anyway()
+        );
+    }
+}
+
+#[test]
+fn starting_or_unreadable_is_not_an_override_offer() {
+    let (_d, s) = fixture();
+    let mut f = fleet(&s, "old", AgentIdentity::Codex);
+    s.send("term:old", "Hold", vec![], 1).unwrap();
+    fs::remove_file(s.dir.join("session.jsonl")).unwrap();
+    for at in [2, 3] {
+        assert!(s.poll(&f, at).unwrap().is_empty());
+        assert!(!s.read().unwrap().deliveries["M-1"].can_send_anyway());
+        assert!(s.send_anyway("M-1", at).is_err());
+        f.sessions.clear();
+    }
+}
+
+#[test]
+fn same_claude_process_can_clear_then_raise_but_a_new_process_cannot_repin() {
+    let (_d, s) = fixture();
+    let mut f = fleet(&s, "old", AgentIdentity::Claude);
+    s.poll(&f, 1).unwrap();
+    f.sessions.get_mut("old").unwrap().0 = "clear".into();
+    f.terminals[0].agent_started_ms = Some(2);
+    s.poll(&f, 2).unwrap();
+    assert_eq!(s.read().unwrap().session("term:old"), Some("sid"));
+    f.terminals[0].agent_started_ms = Some(1);
+    s.send("term:old", "After clear", vec![], 3).unwrap();
+    let e = send(&s, &f, 4);
+    assert_eq!(e.cursor.unwrap().session, "clear");
+    let mut raised = fleet(&s, "raised", AgentIdentity::Claude);
+    raised.sessions.get_mut("raised").unwrap().0 = "clear".into();
+    assert_eq!(send(&s, &raised, 30_000).target.handle, "raised");
+    assert_eq!(s.read().unwrap().latest("term:old"), "term:raised");
+}
+
+#[test]
+fn queued_input_dies_with_its_incarnation_even_when_the_file_is_resumed() {
+    let (_d, s) = fixture();
+    let f = fleet(&s, "old", AgentIdentity::Claude);
+    s.send("term:old", "Queued", vec![], 1).unwrap();
+    let e = send(&s, &f, 2);
+    append(
+        &s,
+        &[json!({"type":"queue-operation","operation":"enqueue","content":e.line()})],
+    );
+    assert!(s.poll(&f, 30_000).unwrap().is_empty());
+    let raised = fleet(&s, "raised", AgentIdentity::Claude);
+    let retry = send(&s, &raised, 40_000);
+    assert_eq!(retry.line(), e.line());
+    assert_eq!(retry.target.handle, "raised");
+    assert_eq!(send(&s, &raised, 100_000).target.handle, "raised");
+}
+
+#[test]
+fn two_inputs_across_compaction_get_one_closing_message_in_both_threads() {
+    let (_d, s) = fixture();
+    seed(&s);
+    s.mirror(&[Event::report(&question("Second?", 2), Kind::Report, 2)])
+        .unwrap();
+    let f = fleet(&s, "old", AgentIdentity::Claude);
+    s.reply("M-1", "One", vec![], 3).unwrap();
+    let first = send(&s, &f, 4);
+    append(
+        &s,
+        &[json!({"type":"user","message":{"content":first.line()}})],
+    );
+    s.reply("M-2", "Two", vec![], 5).unwrap();
+    let second = send(&s, &f, 6);
+    append(
+        &s,
+        &[
+            json!({"type":"system","subtype":"compact_boundary"}),
+            json!({"type":"user","isCompactSummary":true,"message":{"content":"summary"}}),
+            json!({"type":"attachment","attachment":{"type":"queued_command","commandMode":"prompt","prompt":second.line()}}),
+            json!({"type":"assistant","message":{"id":"final","stop_reason":"end_turn","content":[{"type":"text","text":"Did both."}]}}),
+            json!({"type":"system","subtype":"turn_duration"}),
+        ],
+    );
+    for at in [7, 8] {
+        s.poll(&f, at).unwrap();
+    }
+    let v = s.read().unwrap();
+    assert_eq!(v.messages.len(), 5);
+    assert_eq!(v.threads("term:old").len(), 2);
+    for id in ["M-3", "M-4"] {
+        assert_eq!(v.deliveries[id].stage, Stage::Answered);
+    }
+    for thread in v.threads("term:old") {
+        assert_eq!(thread.messages.last().unwrap().text, "Did both.");
+        assert_eq!(thread.state, State::Settled);
+    }
+}
+
+#[test]
+fn read_then_proven_absent_is_terminal_and_slash_commands_are_not_answers() {
+    let (_d, s) = fixture();
+    seed(&s);
+    let f = fleet(&s, "old", AgentIdentity::Claude);
+    s.chat("old", " /clear", 2, None).unwrap();
+    assert_eq!(s.read().unwrap().messages.len(), 1);
+    s.reply("M-1", "One", vec![], 3).unwrap();
+    let e = send(&s, &f, 4);
+    append(&s, &[json!({"type":"user","message":{"content":e.line()}})]);
+    s.poll(&f, 5).unwrap();
+    let mut gone = Fleet::default();
+    s.poll(&gone, 6).unwrap();
+    assert_eq!(s.read().unwrap().deliveries["M-2"].stage, Stage::Read);
+    gone.complete = true;
+    s.poll(&gone, 7).unwrap();
+    append(
+        &s,
+        &[
+            json!({"type":"event_msg","payload":{"type":"task_complete","last_agent_message":"Late"}}),
+        ],
+    );
+    s.poll(&f, 8).unwrap();
+    let v = s.read().unwrap();
+    assert_eq!(v.deliveries["M-2"].stage, Stage::ClosedBeforeAnswer);
+    assert_eq!(v.threads("term:old")[0].state, State::Settled);
+    assert_eq!(v.messages.len(), 2);
+}
+
+#[test]
+fn first_history_import_only_keeps_active_reports_and_close_is_not_chat() {
+    let (_d, s) = fixture();
+    let path = s.dir.join(crate::agent_reports::FILE);
+    let mut active = question("Open?", 2);
+    active.from_ask = true;
+    Reports::open(&path)
+        .unwrap()
+        .accept(active.clone())
+        .unwrap();
+    let old = question("Old?", 1);
+    let events = [
+        Event::report(&old, Kind::Report, 1),
+        Event::report(&active, Kind::Report, 2),
+    ];
+    s.import(&events).unwrap();
+    let v = s.read().unwrap();
+    assert_eq!(v.messages.iter().filter(|m| v.is_open(m)).count(), 1);
+    assert!(v.settled["M-2"].old);
+    Reports::open(&path)
+        .unwrap()
+        .acknowledge_closed(&["old".into()], None, None)
+        .unwrap();
+    let v = s.read().unwrap();
+    assert!(v.settled["M-1"].unanswered);
+    assert!(!v.settled["M-1"].in_chat);
+    let current = question("New?", 3);
+    s.mirror(&[Event::report(&current, Kind::Report, 3)])
+        .unwrap();
+    s.import(&[Event::report(&current, Kind::Report, 3)])
+        .unwrap();
+    let v = s.read().unwrap();
+    assert!(v.is_open(v.message("M-3").unwrap()));
+}
+
+#[test]
+fn repeated_holds_do_not_write_leases_or_increment_attempts() {
+    let (_d, s) = fixture();
+    s.send("term:old", "One", vec![], 1).unwrap();
+    let f = fleet(&s, "old", AgentIdentity::Claude);
+    let mut poller = Poller::default();
+    let mut size = None;
+    for at in [2, 30_000, 60_000, 120_000] {
+        let Plan::Send(e) = poller.poll(&s, &f, at).unwrap().remove(0) else {
+            panic!()
+        };
+        let mut d = e.delivery.clone();
+        d.stage = e
+            .screen(&screen(
+                "old",
+                include_str!("../../tests/fixtures/screens/claude_permission_bash_synthetic.txt"),
+            ))
+            .unwrap_err();
+        assert_eq!(d.stage, Stage::Prompt);
+        assert_eq!(d.attempts, 0);
+        s.hold(e.previous.as_ref(), d).unwrap();
+        let len = s.log.path.metadata().unwrap().len();
+        assert_eq!(*size.get_or_insert(len), len);
+    }
+    send(&s, &f, 150_000);
+    assert_eq!(s.read().unwrap().deliveries["M-1"].attempts, 1);
+}
+
+#[test]
+fn broken_message_log_leaves_legacy_writers_operational() {
+    let (_d, s) = fixture();
+    fs::create_dir(s.dir.join(FILE)).unwrap();
+    let statuses = s.dir.join("status-summaries");
+    crate::status_summary::update(&statuses, "old", |c| {
+        c.explicit = Some(crate::status_summary::Summary {
+            text: "x".into(),
+            source: "agent".into(),
+            updated_at_ms: 1,
+        })
+    })
+    .unwrap();
+    assert!(
+        crate::status_summary::load(&statuses, "old")
+            .unwrap()
+            .explicit
+            .is_some()
+    );
+    let path = s.dir.join(crate::agent_reports::FILE);
+    Reports::open(&path)
+        .unwrap()
+        .accept(question("Open?", 1))
+        .unwrap();
+    assert_eq!(Reports::open(&path).unwrap().reports.len(), 1);
+    assert_eq!(History::new(&s.dir).read().unwrap().events.len(), 1);
+    let path = s.dir.join(crate::risen::FILE);
+    crate::risen::Risings::load(path.clone())
+        .mark(crate::risen::fixture("new"))
+        .unwrap();
+    assert_eq!(crate::risen::Risings::load(path).entries().len(), 1);
 }

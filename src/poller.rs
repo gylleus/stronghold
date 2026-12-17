@@ -115,7 +115,7 @@ pub trait ClanSource: Send + 'static {
     fn agent_processes(
         &self,
         _terminals: &[Terminal],
-    ) -> Result<BTreeMap<String, crate::orca::processes::AgentProcess>, OrcaError> {
+    ) -> Result<BTreeMap<String, crate::orca::processes::Observation>, OrcaError> {
         Ok(BTreeMap::new())
     }
     fn terminals(&self) -> Result<Vec<Terminal>, OrcaError>;
@@ -166,8 +166,8 @@ impl ClanSource for OrcaClient {
     fn agent_processes(
         &self,
         terminals: &[Terminal],
-    ) -> Result<BTreeMap<String, crate::orca::processes::AgentProcess>, OrcaError> {
-        OrcaClient::agent_processes(self, terminals)
+    ) -> Result<BTreeMap<String, crate::orca::processes::Observation>, OrcaError> {
+        OrcaClient::agent_observations(self, terminals)
     }
 
     fn terminals(&self) -> Result<Vec<Terminal>, OrcaError> {
@@ -919,7 +919,7 @@ impl PollState {
                     for terminal in &self.data.terminals {
                         if let Some(process) = evidence.get(&terminal.handle) {
                             let mut observed = terminal.clone();
-                            observed.agent_process = process.clone();
+                            (observed.agent_process, observed.agent_started_ms) = process.clone();
                             self.process_evidence
                                 .insert(terminal.handle.clone(), observed);
                         }
@@ -935,6 +935,7 @@ impl PollState {
         }
         for terminal in &mut self.data.terminals {
             terminal.agent_process = crate::orca::processes::AgentProcess::Unknown;
+            terminal.agent_started_ms = None;
             if self
                 .process_checked_ms
                 .is_some_and(|at| wall_ms.saturating_sub(at) <= 15_000)
@@ -943,6 +944,7 @@ impl PollState {
                 && observed.pty_id == terminal.pty_id
             {
                 terminal.agent_process = observed.agent_process.clone();
+                terminal.agent_started_ms = observed.agent_started_ms;
                 match &terminal.agent_process {
                     crate::orca::processes::AgentProcess::Running { agent, .. } => {
                         terminal.agent_identity = Some(agent.clone())
@@ -1413,12 +1415,15 @@ mod tests {
         fn agent_processes(
             &self,
             _: &[Terminal],
-        ) -> Result<BTreeMap<String, crate::orca::processes::AgentProcess>, OrcaError> {
+        ) -> Result<BTreeMap<String, crate::orca::processes::Observation>, OrcaError> {
             self.with(|s| {
                 if s.fail_processes {
                     Err(api_error("process scan unavailable"))
                 } else {
-                    Ok(s.process_evidence.clone())
+                    Ok(s.process_evidence
+                        .iter()
+                        .map(|(k, v)| (k.clone(), (v.clone(), None)))
+                        .collect())
                 }
             })
         }

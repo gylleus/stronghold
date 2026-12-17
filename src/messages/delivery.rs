@@ -11,12 +11,13 @@ use crate::{
 use std::collections::HashSet;
 
 #[derive(Default, Debug)]
-pub(crate) struct Fleet {
-    pub terminals: Vec<Terminal>,
-    pub parked: HashSet<String>,
-    pub busy_input: HashSet<String>,
-    pub sessions: HashMap<String, (String, PathBuf)>,
-    pub complete: bool,
+pub struct Fleet {
+    pub(crate) terminals: Vec<Terminal>,
+    pub(crate) parked: HashSet<String>,
+    pub(crate) busy_input: HashSet<String>,
+    pub(crate) sessions: HashMap<String, (String, PathBuf)>,
+    pub(crate) ambiguous: HashSet<String>,
+    pub(crate) complete: bool,
 }
 impl Fleet {
     pub fn capture(data: &crate::clan::ClanData, claude: &ClaudeData, now: i64) -> Self {
@@ -28,8 +29,19 @@ impl Fleet {
         for t in &fleet.terminals {
             let h = &t.handle;
             if !claude.identity_terminals.iter().any(|a| {
-                a.handle == *h && a.pty_id == t.pty_id && a.incarnation_id == t.incarnation_id
+                a.handle == *h
+                    && a.agent_started_ms == t.agent_started_ms
+                    && a.pty_id == t.pty_id
+                    && a.incarnation_id == t.incarnation_id
             }) {
+                continue;
+            }
+            if t.effective_identity() == Some(&AgentIdentity::Codex) && t.agent_started_ms.is_none()
+            {
+                continue;
+            }
+            if claude.codex.get(h).is_some_and(|c| c.rollout.ambiguous) {
+                fleet.ambiguous.insert(h.clone());
                 continue;
             }
             let Some(path) = claude.prompt_conversation_path(h) else {
@@ -59,7 +71,8 @@ impl Fleet {
         view: &Snapshot,
         m: &Message,
         lost: &[String],
-    ) -> Result<(PromptTarget, Cursor), Stage> {
+        approved: Option<&anyway::Override>,
+    ) -> Result<(PromptTarget, Option<Cursor>), Stage> {
         let node = view.latest(m.dwarf());
         let Some(t) = view.current_terminal(&node, &self.terminals) else {
             return Err(if lost.contains(&node) {
@@ -71,6 +84,9 @@ impl Fleet {
             });
         };
         let h = &t.handle;
+        if approved.is_some_and(|a| !a.matches(t)) {
+            return Err(Stage::Unverified);
+        }
         if self.parked.contains(h) {
             return Err(Stage::Waking);
         }
@@ -78,6 +94,9 @@ impl Fleet {
             return Err(Stage::Draft);
         }
         let target = PromptTarget::from_terminal(t).ok_or(Stage::Unverified)?;
+        if approved.is_some() {
+            return Ok((target, None));
+        }
         let (id, path) = self.sessions.get(h).ok_or(Stage::Unverified)?;
         if !t.connected
             || !t.writable
@@ -89,11 +108,11 @@ impl Fleet {
         let offset = path.metadata().map_err(|_| Stage::Unverified)?.len();
         Ok((
             target,
-            Cursor {
+            Some(Cursor {
                 session: id.clone(),
                 path: path.clone(),
                 offset,
-            },
+            }),
         ))
     }
 }
@@ -101,11 +120,13 @@ impl Fleet {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Envelope {
     pub target: PromptTarget,
-    pub(super) cursor: Cursor,
+    pub(super) cursor: Option<Cursor>,
+    pub(super) started_ms: Option<i64>,
+    pub(super) previous: Option<Delivery>,
     pub(super) delivery: Delivery,
     pub(super) text: String,
 }
-pub(crate) enum Plan {
+pub enum Plan {
     Wake(String),
     Send(Box<Envelope>),
 }
@@ -152,6 +173,8 @@ impl Delivery {
             retry_at_ms: 0,
             read_at_ms: None,
             cursors: vec![],
+            anyway: None,
+            typed_into: None,
         }
     }
     pub(super) fn receipt(
@@ -160,6 +183,7 @@ impl Delivery {
         since: i64,
         now: i64,
         current: Option<&Path>,
+        target: Option<&PromptTarget>,
     ) -> io::Result<Option<Receipt>> {
         let mut error = None;
         for cursor in &self.cursors {
@@ -167,7 +191,13 @@ impl Delivery {
             // summon, but its queue cannot deliver to the new terminal.
             let former = current.is_some_and(|p| p != cursor.path);
             match cursor.scan(text, since, now) {
-                Ok(receipt) if receipt.read_at.is_some() || (receipt.queued && !former) => {
+                Ok(receipt)
+                    if receipt.read_at.is_some()
+                        || (receipt.queued
+                            && !former
+                            && target.is_some()
+                            && self.typed_into.as_ref() == target) =>
+                {
                     return Ok(Some(receipt));
                 }
                 Ok(_) => {}
@@ -185,7 +215,7 @@ impl Delivery {
 /// Reuse the decoded log between app ticks. Any process can append, so
 /// the fingerprint is sampled before the locked read, never afterwards.
 #[derive(Default)]
-pub(crate) struct Poller {
+pub struct Poller {
     version: Option<Version>,
     view: Snapshot,
     lost: Vec<String>,
@@ -194,7 +224,7 @@ pub(crate) struct Poller {
 #[derive(PartialEq)]
 struct Version {
     files: [Option<(u64, std::time::SystemTime)>; 3],
-    live: Vec<(String, Option<String>)>,
+    live: Vec<identity::Live>,
 }
 impl Poller {
     pub fn poll(&mut self, store: &Store, fleet: &Fleet, now: i64) -> io::Result<Vec<Plan>> {
@@ -207,8 +237,8 @@ impl Poller {
                 .terminals
                 .iter()
                 .map(|t| {
-                    (
-                        format!("term:{}", t.handle),
+                    identity::Live::from_terminal(
+                        t,
                         fleet.sessions.get(&t.handle).map(|(id, _)| id.clone()),
                     )
                 })
@@ -233,6 +263,9 @@ impl Store {
         at: i64,
         session: Option<(String, PathBuf)>,
     ) -> io::Result<()> {
+        if text.trim_start().starts_with(['/', '!']) {
+            return Ok(());
+        }
         let node = format!("term:{handle}");
         let parent = self.write(|w| {
             let Some(parent) = w
@@ -311,80 +344,134 @@ impl Store {
             let mut d = previous
                 .cloned()
                 .unwrap_or_else(|| Delivery::new(&m.id, now, Stage::Unverified));
-            let target = fleet.target(view, m, lost);
-            let current = target.as_ref().ok().map(|(_, c)| c.path.as_path());
-            match d.receipt(&text, m.at_ms, now, current) {
+            let closed =
+                fleet.complete && view.current_terminal(m.dwarf(), &fleet.terminals).is_none();
+            if self.check_attempt(m, &d, &text, now, closed)? {
+                continue;
+            }
+            let target = fleet.target(view, m, lost, d.approved());
+            let current = target
+                .as_ref()
+                .ok()
+                .and_then(|(_, c)| c.as_ref())
+                .map(|c| c.path.as_path());
+            match d.receipt(
+                &text,
+                m.at_ms,
+                now,
+                current,
+                target.as_ref().ok().map(|(t, _)| t),
+            ) {
                 Ok(Some(r)) => {
-                    self.observe(m, d, r, now)?;
+                    if closed && r.read_at.is_some() && r.end.is_none() {
+                        self.closed_before_answer(&d, r.read_at, now)?;
+                    } else {
+                        self.observe(m, d, r, now)?;
+                    }
                     continue;
                 }
                 Err(e) => {
                     log::debug!("message receipt unavailable: {e}");
-                    if target.is_ok() {
-                        continue;
+                    if closed && d.read_at_ms.is_some() {
+                        self.closed_before_answer(&d, d.read_at_ms, now)?;
                     }
+                    continue;
                 }
                 Ok(None) => {}
             }
+            if closed && d.read_at_ms.is_some() {
+                self.closed_before_answer(&d, d.read_at_ms, now)?;
+                continue;
+            }
             if d.read_at_ms.is_some()
                 || m.kind == "chat"
-                || !queued.insert(view.latest(m.dwarf()))
                 || now < d.retry_at_ms
+                || !queued.insert(view.latest(m.dwarf()))
             {
                 continue;
             }
             d.at_ms = now;
-            match &target {
+            if d.approved().is_none() {
+                d.anyway = match &target {
+                    Err(Stage::Unverified) => view
+                        .current_terminal(m.dwarf(), &fleet.terminals)
+                        .filter(|t| fleet.ambiguous.contains(&t.handle))
+                        .and_then(anyway::Override::hold),
+                    _ => None,
+                };
+            }
+            match target {
                 Err(stage) => {
-                    if *stage == Stage::Waking {
+                    if stage == Stage::Waking {
                         plans.push(Plan::Wake(view.latest(m.dwarf())))
                     }
-                    if previous.is_some_and(|p| p.stage == *stage) {
-                        continue;
-                    }
-                    d.stage = *stage;
+                    d.stage = stage;
+                    self.hold(previous, d)?;
                 }
-                Ok((_, cursor)) => {
-                    if !d
-                        .cursors
-                        .iter()
-                        .any(|c| c.session == cursor.session && c.path == cursor.path)
-                    {
-                        d.cursors.push(cursor.clone());
-                    }
-                    d.stage = Stage::Sending;
-                    d.attempts = d.attempts.saturating_add(1);
-                    d.retry_at_ms = now + (15_000_i64 << (d.attempts - 1).min(5));
+                Ok((target, cursor)) => {
+                    // Plans carry no lease. Only a clear composer can reserve a send.
+                    plans.push(Plan::Send(Box::new(Envelope {
+                        target,
+                        cursor,
+                        started_ms: view
+                            .current_terminal(m.dwarf(), &fleet.terminals)
+                            .and_then(|t| t.agent_started_ms),
+                        previous: previous.cloned(),
+                        delivery: d,
+                        text,
+                    })));
                 }
-            }
-            let saved = self.write(|w| {
-                if w.view.deliveries.get(&m.id) != previous || w.view.settled.contains_key(&m.id) {
-                    return Ok(false);
-                }
-                w.push(Record::Delivery(d.clone()))?;
-                Ok(true)
-            })?;
-            if saved && let Ok((target, cursor)) = target {
-                plans.push(Plan::Send(Box::new(Envelope {
-                    target,
-                    cursor,
-                    delivery: d,
-                    text,
-                })));
             }
         }
         Ok(plans)
     }
 
-    fn observe(&self, m: &Message, mut d: Delivery, r: Receipt, now: i64) -> io::Result<()> {
-        let already_read = d.read_at_ms.is_some();
+    pub(super) fn hold(&self, previous: Option<&Delivery>, d: Delivery) -> io::Result<()> {
+        if previous.is_some_and(|p| p.stage == d.stage && p.anyway == d.anyway) {
+            return Ok(());
+        }
+        self.write(|w| {
+            if w.view.deliveries.get(&d.id) == previous && !w.view.settled.contains_key(&d.id) {
+                w.push(Record::Delivery(d))?;
+            }
+            Ok(())
+        })
+    }
+
+    pub(super) fn closed_before_answer(
+        &self,
+        d: &Delivery,
+        read: Option<i64>,
+        now: i64,
+    ) -> io::Result<()> {
+        self.write(|w| {
+            if w.view.deliveries.get(&d.id) == Some(d) && !w.view.settled.contains_key(&d.id) {
+                let mut end = d.clone();
+                end.read_at_ms = end.read_at_ms.or(read);
+                end.stage = Stage::ClosedBeforeAnswer;
+                end.at_ms = now;
+                w.push(Record::Delivery(end))?;
+                w.settle(&d.id, now, false)?;
+            }
+            Ok(())
+        })
+    }
+
+    pub(super) fn observe(
+        &self,
+        m: &Message,
+        mut d: Delivery,
+        r: Receipt,
+        now: i64,
+    ) -> io::Result<()> {
+        let already_read = d.stage == Stage::Read && d.read_at_ms.is_some();
         if (already_read && r.end.is_none() && r.reports.is_empty())
             || (r.queued && d.stage == Stage::Sent)
         {
             return Ok(());
         }
         self.write(|w| {
-            if w.view.settled.contains_key(&m.id) {
+            if w.view.settled.contains_key(&m.id) || w.view.deliveries.get(&m.id) != Some(&d) {
                 return Ok(());
             }
             if r.queued {
@@ -403,7 +490,7 @@ impl Store {
                 .view
                 .messages
                 .iter()
-                .any(|p| p.report_id.is_some() && p.reply_to.as_ref() == Some(&m.id));
+                .any(|p| p.report_id.is_some() && w.view.answers(p, &m.id));
             // Some rollouts record the MCP call indirectly. Only use
             // timestamps as evidence when both boundaries came from the
             // session, and only for this exact sender.
@@ -413,7 +500,7 @@ impl Store {
                 .iter()
                 .filter(|p| {
                     if p.report_id.is_none()
-                        || p.reply_to.is_some()
+                        || w.view.answers(p, &m.id)
                         || p.at_ms < m.at_ms
                         || p.at_ms > at.saturating_add(1000)
                     {
@@ -423,7 +510,7 @@ impl Store {
                         .started_at
                         .zip(r.ended_at)
                         .is_some_and(|(start, end)| p.at_ms >= start && p.at_ms <= end);
-                    (r.reports.contains(&p.text) || during)
+                    (during || (r.reports.contains(&p.text) && p.reply_to.is_none()))
                         && w.view.latest(p.dwarf()) == w.view.latest(m.dwarf())
                 })
                 .map(|p| p.id.clone())
@@ -456,7 +543,7 @@ impl Store {
                     } else {
                         "answer"
                     };
-                    w.add(Message {
+                    let answer = w.add(Message {
                         at_ms: at,
                         from: m.to.clone(),
                         to: KARL.into(),
@@ -464,9 +551,15 @@ impl Store {
                         text,
                         reply_to: Some(m.id.clone()),
                         card: m.card.clone(),
-                        source: Some(format!("answer:{}", m.id)),
+                        source: r.answer_key.or_else(|| Some(format!("answer:{}", m.id))),
                         ..Default::default()
                     })?;
+                    if w.view.message(&answer).and_then(|a| a.reply_to.as_ref()) != Some(&m.id) {
+                        w.push(Record::Joined {
+                            id: answer,
+                            reply_to: m.id.clone(),
+                        })?;
+                    }
                     d.stage = Stage::Answered;
                 }
                 w.push(Record::Delivery(d))?;
