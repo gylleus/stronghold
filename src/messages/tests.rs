@@ -235,6 +235,9 @@ fn idle_and_working_accept_empty_composers_but_prompts_menus_and_drafts_hold() {
             assert_eq!(e.screen(&screen("old", body)), Err(Stage::Prompt), "{body}");
         }
         assert_eq!(e.screen(&screen("old", draft)), Err(Stage::Draft));
+        let mut hidden_draft = screen("old", idle);
+        hidden_draft.draft = Some("unsubmitted".into());
+        assert_eq!(e.screen(&hidden_draft), Err(Stage::Draft));
         assert_eq!(e.screen(&screen("different", idle)), Err(Stage::Unverified));
         assert!(e.same_session(&f.terminals[0], Some("sid")));
         assert!(!e.same_session(&f.terminals[0], Some("another")));
@@ -267,6 +270,37 @@ fn dead_lost_then_raised_and_parked() {
     assert!(matches!(s.poll(&f,6).unwrap().as_slice(),[Plan::Wake(n)] if n=="term:new"));
     f.parked.clear();
     assert_eq!(send(&s, &f, 7).target.handle, "new");
+}
+
+#[test]
+fn claude_multiline_paste_is_one_receipt_only_with_a_complete_matching_wrapper() {
+    let (_d, s) = fixture();
+    seed(&s);
+    let f = fleet(&s, "old", AgentIdentity::Claude);
+    let picture = s.attach_bytes(b"pic", "png").unwrap();
+    s.reply("M-1", "One\nTwo\nThree", vec![picture], 2).unwrap();
+    let e = send(&s, &f, 3);
+    let paste = format!(
+        "\n\n<pasted_content id=\"2705\">\n{}\n</pasted_content id=\"2705\">\n",
+        e.line()
+    );
+    for other in [format!("quote {paste}"), paste.replacen("2705", "1", 1)] {
+        append(&s, &[json!({"type":"user","message":{"content":other}})]);
+        assert!(e.cursor.scan(e.line(), 2, 4).unwrap().read_at.is_none());
+    }
+    append(
+        &s,
+        &[
+            json!({"type":"user","message":{"content":paste}}),
+            json!({"type":"assistant","message":{"id":"final","stop_reason":"end_turn","content":[{"type":"text","text":"Red circle"}]}}),
+            json!({"type":"system","subtype":"turn_duration"}),
+        ],
+    );
+    assert!(s.poll(&f, 90_000).unwrap().is_empty());
+    let v = s.read().unwrap();
+    assert_eq!(v.deliveries["M-2"].attempts, 1);
+    assert_eq!(v.messages[2].reply_to.as_deref(), Some("M-2"));
+    assert_eq!(v.messages[2].text, "Red circle");
 }
 
 #[test]
@@ -325,6 +359,12 @@ fn codex_joins_the_report_and_skips_the_closing_message() {
         let next = send(&s, &f, 16_000);
         assert_eq!(next.line(), e.line());
         assert!(next.delivery.retry_at_ms > 31_000);
+        let queue = screen(
+            "old",
+            "• Messages to be submitted after next tool call (press esc to interrupt and send immediately)\n  ↳ Per order\n› Ask Codex to do anything\n  GPT-6-Astra low · ~/work",
+        );
+        assert_eq!(e.screen(&queue), Ok(()));
+        assert_eq!(next.screen(&queue), Err(Stage::Retry));
         append(
             &s,
             &[

@@ -38,6 +38,30 @@ fn text(v: &Value) -> Option<String> {
         .collect();
     (!texts.is_empty()).then(|| texts.join("\n"))
 }
+// Claude Code records multiline pastes with an ID on *both* tags. Match
+// only a complete wrapper so a quotation inside another prompt cannot count.
+fn matches_prompt(input: &str, needle: &str, claude: bool) -> bool {
+    let input = input.trim();
+    let needle = needle.trim();
+    if input == needle {
+        return true;
+    }
+    if !claude {
+        return false;
+    }
+    let Some((id, rest)) = input
+        .strip_prefix("<pasted_content id=\"")
+        .and_then(|s| s.split_once("\">\n"))
+    else {
+        return false;
+    };
+    !id.is_empty()
+        && id.bytes().all(|c| c.is_ascii_digit())
+        && rest
+            .strip_suffix(&format!("\n</pasted_content id=\"{id}\">"))
+            .is_some_and(|body| body.trim() == needle)
+}
+
 fn prompt(v: &Value) -> Option<String> {
     let p = &v["payload"];
     match v["type"].as_str()? {
@@ -145,20 +169,19 @@ impl Cursor {
             }
             let at = timestamp(&v);
             if typ == "queue-operation" && receipt.read_at.is_none() {
-                if v["operation"] == "enqueue"
-                    && text(&v["content"]).as_deref() == Some(needle)
+                if text(&v["content"]).is_some_and(|s| matches_prompt(&s, needle, true))
                     && at.is_none_or(|t| t >= since)
                 {
-                    receipt.queued = true;
-                } else if v["operation"] == "remove"
-                    && text(&v["content"]).as_deref() == Some(needle)
-                {
-                    receipt.queued = false;
+                    match v["operation"].as_str() {
+                        Some("enqueue") => receipt.queued = true,
+                        Some("remove") => receipt.queued = false,
+                        _ => {}
+                    }
                 }
                 continue;
             }
             if let Some(input) = prompt(&v) {
-                let matched = input.trim() == needle.trim();
+                let matched = matches_prompt(&input, needle, matches!(typ, "user" | "attachment"));
                 if receipt.read_at.is_none() {
                     if !matched
                         || at.is_some_and(|t| t < since)

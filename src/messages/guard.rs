@@ -68,6 +68,9 @@ impl Envelope {
         {
             return Err(Stage::Unverified);
         }
+        if screen.draft.as_ref().is_some_and(|s| !s.is_empty()) {
+            return Err(Stage::Draft);
+        }
         if crate::prompt::resolve(&screen.tail, agent, &[]).is_some() {
             return Err(Stage::Prompt);
         }
@@ -99,6 +102,18 @@ impl Envelope {
             if !footer {
                 return Err(Stage::Draft);
             }
+        }
+        // Codex can display a queued message before writing a user record.
+        // On retry, defer while that queue is visible. Only the transcript
+        // can promote the delivery to Read.
+        if self.target.agent == AgentIdentity::Codex
+            && self.delivery.attempts > 1
+            && screen.tail[..row].windows(2).any(|lines| {
+                lines[0].contains("Messages to be submitted after next tool call")
+                    && lines[1].trim_start().starts_with('↳')
+            })
+        {
+            return Err(Stage::Retry);
         }
         // A working CLI can still queue a line. Its spinner alone does not
         // disqualify an otherwise empty composer.
