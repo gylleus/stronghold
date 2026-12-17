@@ -243,7 +243,7 @@ impl History {
         lock.lock_shared()?;
         fs::read(&self.path).map(|b| decode(&b))
     }
-    fn lock_file(&self) -> io::Result<File> {
+    pub(crate) fn lock_file(&self) -> io::Result<File> {
         fs::create_dir_all(
             self.path
                 .parent()
@@ -261,6 +261,35 @@ impl History {
         if events.is_empty() {
             return Ok(());
         }
+        self.append_locked(true, |bytes, pending| {
+            let mut ids: BTreeSet<_> = decode(bytes).events.into_iter().map(|e| e.id).collect();
+            for event in events {
+                if ids.insert(event.id.clone()) {
+                    serde_json::to_writer(&mut *pending, event)?;
+                    pending.push(b'\n');
+                }
+            }
+            Ok(())
+        })?;
+        // Never hold the history lock while updating the derived log. Chronicle
+        // also replays on changes, including writes by older MCP processes.
+        if events
+            .iter()
+            .any(|e| e.report.is_some() || e.finish.is_some())
+            && let Err(e) = crate::messages::Store::new(self.path.parent().unwrap()).import(events)
+        {
+            log::warn!("mirroring history into messages: {e}");
+        }
+        Ok(())
+    }
+
+    /// Common append protocol for history and messages. The callback sees all
+    /// previous bytes under the writer lock and can only append new records.
+    pub(crate) fn append_locked<T>(
+        &self,
+        sync_retry: bool,
+        write: impl FnOnce(&[u8], &mut Vec<u8>) -> io::Result<T>,
+    ) -> io::Result<T> {
         let lock = self.lock_file()?;
         lock.lock()?;
         let mut file = OpenOptions::new()
@@ -271,13 +300,10 @@ impl History {
             .open(&self.path)?;
         let mut bytes = Vec::new();
         file.read_to_end(&mut bytes)?;
-        let mut ids: BTreeSet<_> = decode(&bytes).events.into_iter().map(|e| e.id).collect();
         let mut pending = Vec::new();
-        for event in events {
-            if ids.insert(event.id.clone()) {
-                serde_json::to_writer(&mut pending, event)?;
-                pending.push(b'\n');
-            }
+        let result = write(&bytes, &mut pending)?;
+        if pending.is_empty() && !sync_retry {
+            return Ok(result);
         }
         if !pending.is_empty() {
             // Preserve a torn final write, separating it from the next complete record.
@@ -289,7 +315,7 @@ impl History {
         // Also sync deduplicated retries: a previous write may have failed at fsync.
         file.sync_all()?;
         File::open(self.path.parent().unwrap())?.sync_all()?;
-        Ok(())
+        Ok(result)
     }
     /// Leaves the legacy file intact. Re-running also imports finishes from an older app.
     pub fn migrate_finishes(&self, path: &Path) -> io::Result<()> {

@@ -351,6 +351,11 @@ impl StrongholdApp {
         let settings = self.whip_window.notifications().clone();
         for q in queued {
             let fresh = q.is_fresh(now);
+            if let Some(dir) = path.parent()
+                && let Err(e) = crate::messages::Store::new(dir).notice(&q.notice, q.at_ms)
+            {
+                log::warn!("saving queued notification: {e}");
+            }
             let n = self.queued_incoming(&q.notice);
             let outcome = self.notifications.center.dispatch_queued(
                 n.clone(),
@@ -775,6 +780,13 @@ impl StrongholdApp {
             .as_ref()
             .map(|(id, label)| (id.as_str(), label.as_str()));
         let outcome = self.raise(notice.incoming(node));
+        if outcome.id().is_some()
+            && let Some(path) = crate::agent_reports::default_path()
+            && let Err(e) =
+                crate::messages::Store::new(path.parent().unwrap()).notice(&notice, now_ms())
+        {
+            log::warn!("saving notification: {e}");
+        }
         let quiet = self.whip_window.notifications().quiets(notice.severity);
         // An `alerts` call right after this reply sees the new entry.
         self.publish_control_status();
