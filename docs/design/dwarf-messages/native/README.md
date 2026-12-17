@@ -9,6 +9,7 @@ The selected A inbox is rendered by the real `terminal_panel` and `ui::messages`
 | Answer saved, Next available | [Dark](answered-dark.png) | [Light](answered-light.png) |
 | Earlier statuses and finished threads | [Dark](history-dark.png) | [Light](history-light.png) |
 | Dead dwarf history | [Dark](tova-dark.png) | [Light](tova-light.png) |
+| Raised dwarf, waiting for Open | [Dark](tova-back-dark.png) | [Light](tova-back-light.png) |
 | No messages | [Dark](orrin-dark.png) | [Light](orrin-light.png) |
 | Narrow pane, 340 pt | [Dark](mobile-dark.png) | [Light](mobile-light.png) |
 | Standalone pane, 560 pt | [Dark](popout-dark.png) | [Light](popout-light.png) |
@@ -43,4 +44,18 @@ Chat was disabled in the original captures because the example passed no convers
 
 Full-size comparisons: [Inbox](comparison-a-dvalin.png), [before answering](comparison-a-replying.png), [after answering](comparison-a-answered.png), [todo](comparison-a-todo.png), [Tova](comparison-a-tova.png). The combined comparison contains all five, with A, native dark, and native light beside one another.
 
-Checked 2026-12-17: `cargo fmt --check`, `cargo clippy --all-targets` (no warnings), and `RUST_TEST_THREADS=4 cargo test` passed with an isolated `STRONGHOLD_DATA_DIR`; 3,929 tests passed and 24 were ignored. The 34 pane captures were refreshed; all five full-size A comparisons, narrow pane, status history, and Chat were inspected. The debug build measured 0.347 ms median / 0.726 ms p95 inbox layout, 2.982 ms p95 Needs you projection, and 13.468 ms for the one-time background model projection at 2,000 messages.
+Checked 2026-12-17: `cargo fmt --check`, `cargo clippy --all-targets` (no warnings), and `RUST_TEST_THREADS=1 cargo test` passed with an isolated `STRONGHOLD_DATA_DIR`; 3,956 tests passed and 24 were ignored. The 34 pane captures were refreshed; all five full-size A comparisons, narrow pane, status history, and Chat were inspected. The debug build measured 0.620 ms median / 0.977 ms p95 inbox layout, 3.800 ms p95 Needs you projection, and 21.601 ms for the one-time background model projection at 2,000 messages.
+
+The review regressions pin each view to its dwarf and each draft to the exact message it answers. Multiple open questions show separate options and a “Reply to:” line; “Reply to this” changes that target without discarding the other draft. Root changes and raises preserve draft keys, focus, pictures, and pending work. Send stays held until the saved reply appears in the model, and while pictures are attaching. Option and Done replies leave typed drafts intact.
+
+Headless checks also cover popped-out paste routing, drops without a pointer position, releasing unused textures, prompt-to-Screen navigation, and notification/thread links. A reader-thread test proves an unchanged store produces neither updates nor repaint requests. The last chosen tab stays selected across dwarves; explicit message navigation opens Messages.
+
+The counts-only migration check uses `examples/messages_needs_audit.rs`. It requires an isolated copy of `history.jsonl`, `agent-reports.json`, `envoy-items.json`, `needs-dismissals.json`, `roster.json`, and `messages.jsonl` if present, plus an empty `.messages-audit-copy` marker. It uses copied roster membership for liveness, never calls Orca, and only prints counts and categorical mismatch reasons:
+
+```sh
+STRONGHOLD_DATA_DIR="$(mktemp -d)" cargo run --example messages_needs_audit -- COPY_DIRECTORY
+```
+
+The copied-data comparison on 2026-12-17 found **5 before, 5 after, 5 unchanged, 0 additions, 0 removals**. Synthetic cases separately check a second live question, closed and parked dwarves, snoozed todos, old report dismissals and undo, and preserving bot report rows.
+
+Draft targets are captured at the first character or picture and survive new questions, reopening, failed saves, and raises. A different open question makes the composer name its saved target. A raised dwarf leaves the history window open with “Tova is back.” and an explicit Open button; incoming snapshots never select it. Decoder failures stay attached to their picture across navigation and reader recovery.

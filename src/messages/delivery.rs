@@ -261,13 +261,21 @@ impl Check {
 
 #[derive(PartialEq)]
 struct Version {
-    files: [Option<(u64, std::time::SystemTime)>; 3],
+    files: [Option<(u64, std::time::SystemTime)>; 4],
+    owners: Option<Vec<crate::board::Owner>>,
     live: Vec<identity::Live>,
 }
 impl Poller {
     pub fn poll(&mut self, store: &Store, fleet: &Fleet, now: i64) -> io::Result<Vec<Plan>> {
         let version = Version {
-            files: [FILE, "fallen.json", crate::risen::FILE].map(|name| {
+            owners: fleet.complete.then(|| fleet.owners.clone()),
+            files: [
+                FILE,
+                "fallen.json",
+                crate::risen::FILE,
+                crate::board::BOARD_FILE,
+            ]
+            .map(|name| {
                 let meta = store.dir.join(name).metadata().ok()?;
                 Some((meta.len(), meta.modified().ok()?))
             }),
@@ -284,6 +292,14 @@ impl Poller {
         };
         if self.version.as_ref() != Some(&version) {
             (self.lost, self.view) = store.reconcile(&version.live, now)?;
+            if fleet.complete
+                && let Some(board) = store.board()
+            {
+                let matches = self.view.named_matches(&board, fleet, &self.lost);
+                if matches != self.view.named_owners {
+                    store.write(|w| w.push(Record::NamedOwners { matches }))?;
+                }
+            }
             self.version = Some(version);
         }
         let view = &self.view;
@@ -418,6 +434,14 @@ impl Store {
                     fleet,
                     lost,
                 );
+                // An incomplete list isn't evidence of an owner change. Hold
+                // without invalidating the last route, approval or backoff.
+                if !fleet.complete
+                    && matches!(route, Err(Stage::Unverified))
+                    && (d.route.is_some() || d.stage == Stage::Dead)
+                {
+                    continue;
+                }
                 if d.route.as_deref() != route.as_ref().ok() {
                     d.anyway = None;
                     d.retry_at_ms = 0;
@@ -536,6 +560,12 @@ impl Store {
                 }
                 Ok((target, cursor)) => {
                     if !queued.insert(target.handle.clone()) {
+                        // A prior message has this terminal's next screen check.
+                        // Don't keep showing a lane or an owner that changed.
+                        if m.kind == "comment" {
+                            d.stage = Stage::Retry;
+                            self.hold(previous.as_ref(), d)?;
+                        }
                         continue;
                     }
                     // Plans carry no lease. Only a clear composer can reserve a send.
@@ -649,12 +679,20 @@ impl Store {
                     (during || (r.reports.contains(&p.text) && p.reply_to.is_none()))
                         && w.view.latest(p.dwarf()) == w.view.latest(m.dwarf())
                 })
-                .map(|p| p.id.clone())
+                .map(|p| (p.id.clone(), p.at_ms))
                 .collect();
-            for id in ids {
+            let board = std::cell::OnceCell::new();
+            let answer_card = |view: &Snapshot, at| {
+                let parent = view.message(&m.id)?;
+                let b = board.get_or_init(|| self.board()).as_ref()?;
+                view.card_for(b, parent.dwarf(), None, at, parent.card.as_deref())
+            };
+            for (id, reported_at) in ids {
+                let card = answer_card(&w.view, reported_at);
                 w.push(Record::Joined {
                     id,
                     reply_to: m.id.clone(),
+                    card,
                 })?;
                 joined = true;
             }
@@ -686,7 +724,8 @@ impl Store {
                         kind: kind.into(),
                         text,
                         reply_to: Some(m.id.clone()),
-                        card: m.card.clone(),
+                        // Only a card conversation can move to another card.
+                        card: m.card.as_ref().and_then(|_| answer_card(&w.view, at)),
                         source: r.answer_key.or_else(|| Some(format!("answer:{}", m.id))),
                         ..Default::default()
                     })?;
@@ -694,6 +733,7 @@ impl Store {
                         w.push(Record::Joined {
                             id: answer,
                             reply_to: m.id.clone(),
+                            card: None,
                         })?;
                     }
                     d.stage = Stage::Answered;

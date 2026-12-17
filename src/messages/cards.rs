@@ -74,12 +74,109 @@ fn active<'a>(board: Option<&'a Board>, m: &Message) -> Result<&'a Card, Stage> 
     let c = board
         .and_then(|b| b.card(m.card.as_deref()?.parse().ok()?))
         .ok_or(Stage::CardUnavailable)?;
+    active_lane(c)?;
+    Ok(c)
+}
+
+fn active_lane(c: &Card) -> Result<(), Stage> {
     match c.lane.as_str() {
-        "in_progress" | "in_review" | "ready_to_merge" => Ok(c),
+        "in_progress" | "in_review" | "ready_to_merge" => Ok(()),
         "backlog" => Err(Stage::Backlog),
         "todo" => Err(Stage::ToDo),
         "done" => Err(Stage::Done),
         _ => Err(Stage::CardUnavailable),
+    }
+}
+
+fn distinctive(name: &str) -> bool {
+    let name = crate::model::label::strip_spinner(name);
+    crate::model::label::display_label(name).is_some()
+        && !matches!(
+            name.to_ascii_lowercase().as_str(),
+            "dwarf"
+                | "claude"
+                | "claude code"
+                | "codex"
+                | "openai codex"
+                | "codex ready"
+                | "claude ready"
+                | "claude code ready"
+                | "worker"
+                | "coordinator"
+                | "terminal"
+                | "agent"
+                | "attendant"
+                | "envoy"
+                | "lorekeeper"
+                | "inspector"
+                | "shell"
+                | "bash"
+                | "zsh"
+        )
+}
+
+impl Snapshot {
+    fn saved_owner(&self, owner: &Owner) -> Option<String> {
+        owner
+            .terminal
+            .as_ref()
+            .map(|h| self.latest(&format!("term:{h}")))
+    }
+
+    fn owner_node(&self, owner: &Owner, fleet: &Fleet, lost: &[String]) -> Result<String, Stage> {
+        let saved = self.saved_owner(owner);
+        if let Some(node) = &saved
+            && self.current_terminal(node, &fleet.terminals).is_some()
+        {
+            return Ok(node.clone());
+        }
+        // Only a complete list proves absence and uniqueness. A saved
+        // terminal that is present needs neither inference.
+        if !fleet.complete {
+            return Err(Stage::Unverified);
+        }
+        if let Some(node) = saved
+            && lost.contains(&node)
+        {
+            return Ok(node);
+        }
+        if !distinctive(&owner.name) {
+            return Err(Stage::Dead);
+        }
+        let mut named = fleet
+            .owners
+            .iter()
+            .filter(|o| o.name == owner.name)
+            .filter_map(|o| o.terminal.as_deref());
+        let handle = named.next().ok_or(Stage::Dead)?;
+        if named.next().is_some() {
+            return Err(Stage::Unverified);
+        }
+        Ok(format!("term:{handle}"))
+    }
+}
+
+// Report writers may run in a separate MCP process. Share only the exceptions
+// proved by the poller, never assume a reporter is the sole bearer of its name.
+pub(super) type NamedOwners = HashMap<String, (Owner, String)>;
+
+impl Snapshot {
+    pub(super) fn named_matches(
+        &self,
+        board: &Board,
+        fleet: &Fleet,
+        lost: &[String],
+    ) -> NamedOwners {
+        board
+            .cards()
+            .iter()
+            .filter_map(|c| {
+                let owner = c.owner.as_ref()?;
+                let node = self.owner_node(owner, fleet, lost).ok()?;
+                (self.saved_owner(owner).as_ref() != Some(&node))
+                    .then(|| (c.id.to_string(), (owner.clone(), node)))
+            })
+            .collect()
     }
 }
 
@@ -99,37 +196,7 @@ impl Route {
     ) -> Result<Self, Stage> {
         let c = active(board, m)?;
         let owner = c.owner.as_ref().ok_or(Stage::NoOwner)?;
-        let saved = owner
-            .terminal
-            .as_ref()
-            .map(|h| view.latest(&format!("term:{h}")));
-        let node = if let Some(node) = saved.filter(|node| {
-            lost.contains(node) || view.current_terminal(node, &fleet.terminals).is_some()
-        }) {
-            node
-        } else {
-            // The same exact live label used by the board. A partial poll
-            // cannot prove that the remembered terminal has gone away.
-            if owner.terminal.is_some() && !fleet.complete {
-                return Err(Stage::Unverified);
-            }
-            let mut named = fleet
-                .owners
-                .iter()
-                .filter(|o| o.name == owner.name)
-                .filter_map(|o| o.terminal.as_deref());
-            let Some(handle) = named.next() else {
-                return Err(if fleet.complete {
-                    Stage::Dead
-                } else {
-                    Stage::Unverified
-                });
-            };
-            if named.next().is_some() {
-                return Err(Stage::Unverified);
-            }
-            format!("term:{handle}")
-        };
+        let node = view.owner_node(owner, fleet, lost)?;
         Ok(Self {
             node,
             title: title(c),
@@ -200,20 +267,48 @@ impl Snapshot {
         label: &str,
         at: i64,
     ) -> Option<String> {
+        self.card_for(board, from, Some(label), at, None)
+    }
+
+    /// Keep a direct answer on its active card while the sender still owns it.
+    /// Otherwise prefer terminal matches, then active lanes and recent claims.
+    pub(super) fn card_for(
+        &self,
+        board: &Board,
+        from: &str,
+        label: Option<&str>,
+        at: i64,
+        answering: Option<&str>,
+    ) -> Option<String> {
+        let answering = answering.and_then(|id| id.parse::<CardId>().ok());
         let node = self.latest(from);
         board
             .cards()
             .iter()
             .filter_map(|c| {
                 let owner = c.owner.as_ref()?;
-                let owns = match &owner.terminal {
-                    Some(h) => self.latest(&format!("term:{h}")) == node,
-                    None => label != "Dwarf" && label == owner.name,
-                };
                 let claimed = assignment(c).map_or(0, |(_, at)| at);
-                (owns && claimed <= at).then_some((claimed, c.id))
+                if claimed > at {
+                    return None;
+                }
+                let direct = self.saved_owner(owner).as_ref() == Some(&node);
+                if !direct
+                    && !self
+                        .named_owners
+                        .get(&c.id.to_string())
+                        .is_some_and(|(saved, target)| {
+                            saved == owner
+                                && label.is_none_or(|name| name == owner.name)
+                                && self.latest(target) == node
+                        })
+                {
+                    return None;
+                }
+                let active = active_lane(c).is_ok();
+                let preferred = active && answering == Some(c.id);
+                Some((preferred, direct, active, claimed, c.id))
             })
             .max()
-            .map(|(_, id)| id.to_string())
+            .map(|(_, _, _, _, id)| id.to_string())
     }
 }

@@ -33,8 +33,11 @@ pub struct Model {
     pub deliveries: HashMap<String, Delivery>,
     pub aliases: HashMap<String, String>,
     pub open: Vec<Message>,
+    open_ids: HashSet<String>,
+    notices: HashMap<String, HashMap<String, (i64, String)>>,
     pub incomplete: bool,
     pub reports: HashSet<String>,
+    pub report_rules: HashMap<String, (crate::agent_reports::Report, String)>,
     pub delivery_lines: HashMap<String, String>,
     pub(super) choices: HashMap<String, super::choices::Choices>,
 }
@@ -100,6 +103,7 @@ impl Model {
                 && !snapshot.settled.contains_key(&m.id)
                 && !answered.contains(m.id.as_str());
             if open {
+                model.open_ids.insert(m.id.clone());
                 model.open.push(m.clone());
             }
             for root_id in roots {
@@ -172,6 +176,29 @@ impl Model {
         for dwarf in model.dwarves.values_mut() {
             dwarf.statuses.sort_by_key(|s| s.at_ms);
         }
+        for message in snapshot.messages.iter().filter(|m| m.from != KARL) {
+            let index = model
+                .notices
+                .entry(snapshot.latest(message.dwarf()))
+                .or_default();
+            let mut keys = vec![
+                message.text.as_str(),
+                message.text.lines().next().unwrap_or_default(),
+            ];
+            if message.kind == "notify"
+                && let Some((_, body)) = message.text.split_once('\n')
+            {
+                keys.push(body);
+            }
+            for key in keys {
+                let slot = index
+                    .entry(key.into())
+                    .or_insert_with(|| (message.at_ms, message.id.clone()));
+                if message.at_ms > slot.0 {
+                    *slot = (message.at_ms, message.id.clone());
+                }
+            }
+        }
         model.delivery_lines = snapshot
             .deliveries
             .iter()
@@ -179,6 +206,35 @@ impl Model {
             .collect();
         model.deliveries = snapshot.deliveries;
         model
+    }
+
+    /// Legacy presentation policy survives the move to durable messages.
+    /// Call on the reader thread with history first, current reports last.
+    pub fn with_reports(
+        mut self,
+        reports: impl IntoIterator<Item = crate::agent_reports::Report>,
+    ) -> Self {
+        for mut report in reports {
+            if crate::model::label::display_label(&report.label).is_none()
+                || report
+                    .origin
+                    .terminal_handle
+                    .as_deref()
+                    .or(report.origin.pane_key.as_deref())
+                    .or(report.origin.tab_id.as_deref())
+                    == Some(report.label.as_str())
+            {
+                report.label = "Dwarf".into();
+            }
+            let revision = crate::attention::needs::fingerprint(&report);
+            self.report_rules
+                .insert(report.id.clone(), (report, revision));
+        }
+        self
+    }
+
+    pub fn is_open(&self, id: &str) -> bool {
+        self.open_ids.contains(id)
     }
 
     pub fn latest<'a>(&'a self, dwarf: &'a str) -> &'a str {
@@ -191,6 +247,13 @@ impl Model {
         self.threads
             .get(self.roots.get(id).map_or(id, String::as_str))
     }
+    pub fn notice_with_title(&self, target: &str, title: &str, body: &str) -> Option<(&str, &str)> {
+        if target.starts_with("message:") {
+            return self.notice(target, body);
+        }
+        self.notice(target, format!("{title}\n{body}").trim_end())
+            .or_else(|| self.notice(target, body))
+    }
     pub fn notice(&self, target: &str, body: &str) -> Option<(&str, &str)> {
         if let Some(id) = target.strip_prefix("message:") {
             let thread = self.thread(id)?;
@@ -201,19 +264,9 @@ impl Model {
         } else {
             format!("term:{target}")
         };
-        self.threads
-            .values()
-            .filter(|t| t.dwarf == self.latest(&target))
-            .flat_map(|t| &t.messages)
-            .filter(|m| {
-                m.from != KARL
-                    && (m.text == body
-                        || m.text
-                            .strip_prefix(body)
-                            .is_some_and(|tail| tail.starts_with('\n')))
-            })
-            .max_by_key(|m| m.at_ms)
-            .map(|m| (self.latest(m.dwarf()), m.id.as_str()))
+        let (_, id) = self.notices.get(self.latest(&target))?.get(body)?;
+        let thread = self.thread(id)?;
+        Some((&thread.dwarf, id))
     }
 }
 
@@ -232,23 +285,52 @@ pub fn merge_needs(
     model: &Model,
     snapshot: Option<&crate::model::ClanSnapshot>,
     dismissals: &crate::attention::dismissals::Dismissals,
+    now_ms: i64,
 ) {
     use crate::attention::needs::{Group, NeedsItem, NeedsKind, NeedsTarget};
-    summary
-        .items
-        .retain(|i| i.report_id().is_none_or(|id| !model.reports.contains(id)));
+    summary.items.retain(|i| {
+        i.report_id().is_none_or(|id| {
+            !model.reports.contains(id)
+                || model
+                    .report_rules
+                    .get(id)
+                    .is_some_and(|(r, _)| crate::attention::needs::is_bot_report(r))
+        })
+    });
     for message in &model.open {
         let dwarf = model.latest(message.dwarf());
-        if snapshot.is_some_and(|s| !s.nodes.iter().any(|n| n.id.as_str() == dwarf && n.live)) {
+        if snapshot.is_some_and(|s| {
+            !s.nodes
+                .iter()
+                .any(|n| n.id.as_str() == dwarf && n.live && !n.is_parked())
+        }) {
             continue;
+        }
+        let legacy = message
+            .report_id
+            .as_ref()
+            .and_then(|id| model.report_rules.get(id));
+        if let Some((report, _)) = legacy {
+            let reporter = snapshot
+                .map(|s| crate::attention::needs::Reporter::of(s, dwarf))
+                .unwrap_or(crate::attention::needs::Reporter {
+                    live: Some(true),
+                    envoy: false,
+                });
+            if !crate::attention::needs::report_needs_karl(report, reporter, now_ms) {
+                continue;
+            }
         }
         let name = snapshot
             .and_then(|s| s.nodes.iter().find(|n| n.id.as_str() == dwarf))
             .map(|n| n.label.as_str())
             .unwrap_or("Dwarf");
         let mut item = NeedsItem {
-            key: format!("message:{}", message.id),
-            revision: message.id.clone(),
+            key: legacy.map_or_else(
+                || format!("message:{}", message.id),
+                |(r, _)| format!("report:{}", r.id),
+            ),
+            revision: legacy.map_or_else(|| message.id.clone(), |(_, r)| r.clone()),
             dismissed: false,
             dwarf: Some((dwarf.into(), name.into())),
             group: Group::Dwarf,
@@ -301,9 +383,14 @@ pub fn age(now: i64, at: i64) -> String {
     }
 }
 
+/// Shared delivery wording for the Messages pane and Board comments.
 pub fn delivery(delivery: Option<&Delivery>, name: &str) -> String {
     use crate::messages::Stage;
     match delivery.map(|d| d.stage) {
+        Some(Stage::Backlog | Stage::ToDo) => "Saved on the card until work starts.".into(),
+        Some(Stage::Done) => "Saved as a note. The card is done.".into(),
+        Some(Stage::NoOwner) => "Waits for someone to own the card.".into(),
+        Some(Stage::CardUnavailable) => "The card is gone, so this wasn't sent.".into(),
         Some(Stage::Read | Stage::Answered) => {
             let at = delivery
                 .and_then(|d| d.read_at_ms)
@@ -336,9 +423,6 @@ pub fn delivery(delivery: Option<&Delivery>, name: &str) -> String {
         }
         Some(Stage::Sent) => "Reads it at the next step".into(),
         Some(Stage::Sending) => "Sending to the dwarf…".into(),
-        Some(
-            Stage::Backlog | Stage::ToDo | Stage::Done | Stage::NoOwner | Stage::CardUnavailable,
-        ) => "Saved on the card. Not sent yet.".into(),
         Some(Stage::Draft) | None => "Saved. Waiting to deliver.".into(),
     }
 }

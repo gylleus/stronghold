@@ -90,9 +90,19 @@ impl Snapshot {
             .as_deref()
             .and_then(|id| self.message(id))
             .unwrap_or(m);
-        self.links.iter().any(|l| {
-            l.replaced_at.is_some_and(|at| addressed.at_ms < at) && self.latest(&l.new) == node
-        })
+        // A held comment hasn't selected a CLI yet. Once reserved, the
+        // comment and replies to it belong to that same conversation.
+        if addressed.kind == "comment" && addressed.to.is_empty() {
+            return false;
+        }
+        let since = self
+            .comment_reserved_at
+            .get(&addressed.id)
+            .copied()
+            .unwrap_or(addressed.at_ms);
+        self.links
+            .iter()
+            .any(|l| l.replaced_at.is_some_and(|at| since < at) && self.latest(&l.new) == node)
     }
     pub fn session(&self, node: &str) -> Option<&str> {
         self.links.iter().rev().find_map(|l| {

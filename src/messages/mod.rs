@@ -155,7 +155,15 @@ enum Record {
     Settled(Settlement),
     Imported,
     Link(Link),
-    Joined { id: String, reply_to: String },
+    NamedOwners {
+        matches: cards::NamedOwners,
+    },
+    Joined {
+        id: String,
+        reply_to: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        card: Option<String>,
+    },
 }
 
 #[derive(Default, Debug, Clone)]
@@ -169,6 +177,8 @@ pub struct Snapshot {
     ids: HashMap<String, usize>,
     sources: HashMap<String, String>,
     also_answers: HashMap<String, Vec<String>>,
+    comment_reserved_at: HashMap<String, i64>,
+    named_owners: cards::NamedOwners,
     next: u64,
     imported: bool,
 }
@@ -223,12 +233,14 @@ impl Snapshot {
                     && self.messages[*i].to.is_empty()
                 {
                     self.messages[*i].to = format!("term:{}", target.handle);
+                    self.comment_reserved_at.insert(d.id.clone(), d.at_ms);
                 }
                 self.deliveries.insert(d.id.clone(), d);
             }
             Record::Link(l) => self.links.push(l),
             Record::Status(s) => self.statuses.push(s),
-            Record::Joined { id, reply_to } => {
+            Record::NamedOwners { matches } => self.named_owners = matches,
+            Record::Joined { id, reply_to, card } => {
                 if let Some(i) = self.ids.get(&id) {
                     if let Some(first) = &self.messages[*i].reply_to {
                         if *first != reply_to {
@@ -236,6 +248,16 @@ impl Snapshot {
                         }
                     } else {
                         self.messages[*i].reply_to = Some(reply_to);
+                        if let Some(card) = card {
+                            self.messages[*i].card = Some(card.clone());
+                            // Karl can have answered before the turn scanner
+                            // linked this report to its initiating comment.
+                            for child in self.messages.iter_mut().skip(*i + 1) {
+                                if child.from == KARL && child.reply_to.as_ref() == Some(&id) {
+                                    child.card = Some(card.clone());
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -477,8 +499,15 @@ impl Store {
                     .view
                     .message(parent)
                     .ok_or_else(|| io::Error::other("unknown message"))?;
-                message.to = p.dwarf().into();
                 message.card = p.card.clone();
+                if p.kind == "comment" && p.to.is_empty() {
+                    // There is no dwarf to reply to yet. Resolve both notes
+                    // independently when the card becomes deliverable.
+                    message.kind = "comment".into();
+                    message.reply_to = None;
+                } else {
+                    message.to = p.dwarf().into();
+                }
             }
             let id = w.add(message)?;
             Ok(w.view.message(&id).unwrap().clone())
