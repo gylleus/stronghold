@@ -45,6 +45,8 @@ pub enum BoardChange {
         lane: String,
         note: Option<String>,
     },
+    /// A note on the card's thread from the calling dwarf: `board_move_card` with no lane.
+    Note { card: CardId, text: String },
     /// Makes the caller the card's owner, or `owner` (a dwarf's name or terminal handle).
     Claim { card: CardId, owner: Option<String> },
 }
@@ -54,7 +56,7 @@ impl BoardRequest {
     pub fn method(&self) -> &'static str {
         match self.change {
             BoardChange::Create { .. } => CREATE,
-            BoardChange::Move { .. } => MOVE,
+            BoardChange::Move { .. } | BoardChange::Note { .. } => MOVE,
             BoardChange::Claim { .. } => CLAIM,
         }
     }
@@ -80,6 +82,10 @@ impl BoardRequest {
                 "id": card.to_string(),
                 "lane": lane,
                 "note": note,
+            }),
+            BoardChange::Note { card, text } => json!({
+                "id": card.to_string(),
+                "note": text,
             }),
             BoardChange::Claim { card, owner } => json!({
                 "id": card.to_string(),
@@ -153,11 +159,21 @@ fn move_card(params: &Value) -> Result<BoardChange, ControlError> {
             "a note has at most {MAX_NOTE_CHARS} characters"
         )));
     }
-    Ok(BoardChange::Move {
-        card,
-        lane: p.required_str("lane")?.trim().to_owned(),
-        note: note.map(str::to_owned),
-    })
+    let lane = p.str("lane")?.map(str::trim).filter(|l| !l.is_empty());
+    match (lane, note) {
+        (Some(lane), note) => Ok(BoardChange::Move {
+            card,
+            lane: lane.to_owned(),
+            note: note.map(str::to_owned),
+        }),
+        (None, Some(text)) => Ok(BoardChange::Note {
+            card,
+            text: text.to_owned(),
+        }),
+        (None, None) => Err(ControlError::invalid_params(
+            "give a lane to move the card, or a note to leave on it",
+        )),
+    }
 }
 
 fn claim(params: &Value) -> Result<BoardChange, ControlError> {
@@ -228,6 +244,10 @@ mod tests {
                 lane: "done".into(),
                 note: Some("merged".into()),
             },
+            BoardChange::Note {
+                card: CardId(12),
+                text: "Found the cause in render.rs".into(),
+            },
             BoardChange::Claim {
                 card: CardId(12),
                 owner: None,
@@ -292,6 +312,7 @@ mod tests {
                 serde_json::json!({"id": "B-1", "lane": "done", "origin": 3}),
             ),
             (CLAIM, serde_json::json!({"id": "card one"})),
+            (MOVE, serde_json::json!({"id": "B-1", "lane": " "})),
             (CLAIM, serde_json::json!({"id": "B-1", "owner": name})),
         ] {
             assert!(

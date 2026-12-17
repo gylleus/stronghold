@@ -9,6 +9,7 @@ use stronghold::board::{Actor, Board, CardDraft, CardId, Owner};
 use stronghold::graveyard::watch::{Ending, Grave, Plot};
 use stronghold::graveyard::{Agent, Cause, EulogyState, IndexEntry};
 use stronghold::model::{ClanSnapshot, Node, NodeId, NodeKind, NodeState};
+use stronghold::ui::board::thread::{Author, CardMessage, Report};
 use stronghold::ui::board::{BoardView, Roster};
 use stronghold::ui::theme;
 
@@ -116,6 +117,55 @@ fn board() -> Board {
     board
 }
 
+/// B-5's conversation: a comment, Ulf's answer to it, and a question he reports.
+fn thread() -> Vec<CardMessage> {
+    let ulf = Author::Dwarf(Owner {
+        name: "Ulf Lanewright".into(),
+        terminal: Some("term_ulf".into()),
+    });
+    let comment = "The side panel feels heavy in light mode. Can it sit on the canvas colour?";
+    let ago = |minutes: i64| {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_millis() as i64);
+        now - minutes * 60_000
+    };
+    vec![
+        CardMessage {
+            id: "M-31".into(),
+            at_ms: ago(42),
+            author: Author::You,
+            text: comment.into(),
+            pictures: vec!["/tmp/side-panel-light.png".into()],
+            report: None,
+            answers: None,
+            receipt: Some("Read 16:12".into()),
+        },
+        CardMessage {
+            id: "M-32".into(),
+            at_ms: ago(31),
+            author: ulf.clone(),
+            text: "Done: the panel now uses the canvas colour with a hairline, in both themes."
+                .into(),
+            pictures: Vec::new(),
+            report: None,
+            answers: Some(("M-31".into(), comment.into())),
+            receipt: None,
+        },
+        CardMessage {
+            id: "M-33".into(),
+            at_ms: ago(6),
+            author: ulf,
+            text: "Should the lane select move the card to the top of its new lane, or the bottom?"
+                .into(),
+            pictures: Vec::new(),
+            report: Some(Report::Question),
+            answers: None,
+            receipt: None,
+        },
+    ]
+}
+
 /// Ulf working, Solveig waiting on the user, Brokk parked; Hild is in the Graveyard.
 fn clan() -> (ClanSnapshot, Plot) {
     let mut clan = ClanSnapshot::default();
@@ -197,6 +247,7 @@ fn main() {
     let board = board();
     let (clan, plot) = clan();
     let roster = Roster::new(Some(&clan), &plot);
+    let talk = thread();
     let repos = BTreeSet::from(["recommendations".to_owned()]);
     let pencil = stronghold::ui::icons::PENCIL.to_string();
     for (name, size, dark) in [
@@ -215,7 +266,11 @@ fn main() {
         view.focused = true;
         let mut draw = |ui: &mut egui::Ui| {
             egui::CentralPanel::default().show(ui, |ui| {
-                view.show(ui, Ok(&board), &repos, None, &roster);
+                let thread = match view.open_card() {
+                    Some(CardId(5)) => &talk[..],
+                    _ => &[],
+                };
+                view.show(ui, Ok(&board), &repos, None, &roster, thread);
             });
         };
         let mut capture = headless::Capture::new(&gpu, &ctx, size);

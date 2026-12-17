@@ -72,6 +72,33 @@ impl<'a> Roster<'a> {
         dwarves
     }
 
+    /// The dwarf at `node` (`term:<handle>`), as an owner: live, else from its grave.
+    pub fn owner_of_node(&self, node: &str) -> Option<Owner> {
+        let live = self
+            .snapshot
+            .into_iter()
+            .flat_map(|s| &s.nodes)
+            .find(|n| n.id.as_str() == node)
+            .and_then(Owner::of);
+        live.or_else(|| {
+            let grave = self
+                .plot?
+                .graves
+                .iter()
+                .filter(|g| g.entry.node_id == node)
+                .max_by_key(|g| g.entry.died_at_ms)?;
+            let name = grave
+                .entry
+                .name
+                .clone()
+                .unwrap_or(grave.entry.label.clone());
+            Some(Owner {
+                name,
+                terminal: node.strip_prefix("term:").map(str::to_owned),
+            })
+        })
+    }
+
     /// The seed of `node`'s face in the hold: its own, or a risen dwarf's from before it died.
     fn face(&self, node: &Node) -> (u64, bool) {
         match self.snapshot.and_then(|s| s.risen.get(&node.id)) {

@@ -15,6 +15,7 @@ mod attachments;
 mod cards;
 mod delivery;
 mod guard;
+mod notes;
 mod turn;
 pub use delivery::Envelope;
 #[doc(hidden)]

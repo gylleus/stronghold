@@ -206,8 +206,9 @@ biased by earlier cards, and one stuck card blocks the whole lane.
 Status: design for cards B-4 (comments and attachments) and B-5 (a cleaner opened card with an
 assignee), 2026-12-15. On 2026-12-16 Karl chose direction B, a conversation with a side panel.
 **Built on 2026-12-17:** the assignee and the reading view (steps 1 and 2 of the
-[smallest version](#smallest-useful-first-version)). The card's thread waits for B-3's store,
-which Solveig is building; on 2026-12-17 the shared model dropped `read_messages` and `reply`.
+[smallest version](#smallest-useful-first-version)), then the card's thread and comment box on
+B-3's store, with Solveig's delivery hooks (step 3). On 2026-12-17 the shared model dropped
+`read_messages` and `reply`.
 Mockups: [design/board-card/](design/board-card/README.md). How it works today:
 [board.md](board.md).
 
@@ -324,7 +325,7 @@ deliverer exist.
 
 | The card is in | The owner is | What happens to your comment |
 |---|---|---|
-| Backlog or To do | anyone, or nobody | It's saved and nobody is told. It's part of the card's spec, like the brief, and whoever starts the card gets the whole thread in its brief. |
+| Backlog or To do | anyone, or nobody | It's saved and nobody is told. When work starts, it's typed to the owner, after the brief, with its own receipt (see "What a new owner gets"). |
 | In progress, In review or Ready to merge | idle or working | Stronghold types the comment into the owner's terminal, with a path for each picture. A dwarf that's working picks it up as soon as it can, without dropping its work. |
 | the same | at a prompt or menu | It's held until the prompt is answered, because nothing is ever typed into a menu. |
 | the same | parked | **(default)** Stronghold wakes the owner, then delivers it. A comment on an active card means "act on this". |
@@ -355,7 +356,7 @@ Delivery is at least once and survives a restart of Stronghold, as B-3 describes
   the one it claimed last; there is no `card` argument.
 - **Notifications:** as in B-3. A plain reply notifies you quietly and stays out of Needs you,
   unless it asks something. There are no unread counters; a dot on the tile marks a new message
-  since you last opened the card.
+  since you last opened the card (not built yet).
 - **The King** comments only when you ask it to, and its comments show the crown.
 - **One flat list:** a card's thread is all its messages in time order. A reply shows a one-line
   quote of the message it answers.
@@ -364,8 +365,19 @@ Delivery is at least once and survives a restart of Stronghold, as B-3 describes
   and leaves the card where it is. A move's note shows in the thread too. This is how a dwarf
   that doesn't own a card notes something it found there.
 - **What reaches the owner:** only your comments and the King's are typed into its terminal.
-  **(default)** Other dwarves' notes ride along with the next comment you send ("Also on B-4:
-  Solveig: …"), and whoever starts the card gets the whole thread in its brief.
+  **(default, not built yet)** Other dwarves' notes ride along with the next comment you send
+  ("Also on B-4: Solveig: …"), and whoever starts the card gets the rest of the thread in its
+  brief. Both need the deliverer; until then a note is for you to read.
+- **What a new owner gets** (settled 2026-12-17, so nothing arrives twice): the brief carries the
+  thread except your comments that haven't been typed to anyone else. Those are typed to the new
+  owner by the deliverer, one at a time with their own receipts, and the brief leaves them out.
+  That covers comments held on Backlog or To do, on a card with no owner, and on a Done card that's
+  reopened. The brief keeps everything else: the description, the history, other dwarves' notes,
+  reports, and your comments typed to an earlier owner with that owner's answers. A comment typed
+  to an earlier owner who never confirmed it stays with that owner, so the new one sees it only in
+  the brief. The brief builder tells them apart by `Message::to`, which the deliverer sets when it
+  reserves a comment for someone: empty, or the new owner, means it will be typed; another dwarf
+  means it went to them. The store needs no change for this.
 
 ### Attachments on a card
 
@@ -391,8 +403,8 @@ Delivery is at least once and survives a restart of Stronghold, as B-3 describes
 - `board_claim_card {id, owner?}`, and `owner?` on `board_create_card` (built 2026-12-17).
 - No tools for comments or replies: delivery is typed text, and the answer is the owner's closing
   message or its report, as in B-3.
-- **(default)** `board_move_card {id, lane?, note?}`: a note without a lane goes on the card's
-  thread.
+- `board_move_card {id, lane?, note?}`: a note without a lane goes on the card's thread (built
+  2026-12-17, as `Store::card_note`).
 
 ### Smallest useful first version
 
@@ -402,7 +414,8 @@ Delivery is at least once and survives a restart of Stronghold, as B-3 describes
    folded details on the right; editing as a separate step. **Built 2026-12-17**, without the
    thread. Until the thread exists the brief shows whole; the 4-line cut and "Show more" come with
    it, since they're there to keep the thread in view.
-3. **The card's thread,** once B-3's store and deliverer exist (Solveig is building them):
+3. **The card's thread,** on B-3's store and deliverer. **Built 2026-12-17**; ⌘V pasting comes with
+   B-3's Messages tab, and thumbnails with its picture loading:
    - comments with pasted or dropped pictures;
    - delivery to the owner on active cards: held at a prompt, a parked owner woken, and your
      choice when the owner is dead;

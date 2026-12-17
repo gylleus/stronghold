@@ -18,12 +18,17 @@ use crate::model::label::display_label;
 use crate::model::{ClanSnapshot, NO_REPO, NodeKind};
 use crate::ui::board::{Action, BoardView, Roster};
 
+mod comments;
+use comments::{Comments, Done};
+
 pub(super) struct AppBoard {
     pub view: BoardView,
     /// The error when the saved board couldn't be read; nothing is saved over it.
     board: Result<Board, String>,
     path: PathBuf,
     save_error: Option<String>,
+    /// The open card's thread, and comments being saved.
+    comments: Comments,
 }
 
 impl AppBoard {
@@ -36,11 +41,13 @@ impl AppBoard {
         if let Err(e) = &board {
             log::warn!("board: {e}");
         }
+        let dir = path.parent().map(Path::to_path_buf).unwrap_or_default();
         Self {
             view: BoardView::default(),
             board,
             path,
             save_error: None,
+            comments: Comments::start(dir),
         }
     }
 
@@ -53,8 +60,8 @@ impl AppBoard {
             Action::Move { card, lane, before } => board.move_card(card, &lane, before, by, now_ms),
             Action::Delete(id) => board.delete(id).map(|()| true),
             Action::Assign { card, owner } => board.assign(card, owner, by, now_ms),
-            // The app opens the dwarf; the board doesn't change.
-            Action::OpenOwner(_) => Ok(false),
+            // The app opens the dwarf or file, and saves comments; the board doesn't change.
+            Action::OpenOwner(_) | Action::OpenFile(_) | Action::Comment { .. } => Ok(false),
         };
         match changed {
             Ok(true) => self.save_error = save(board, &self.path),
@@ -148,6 +155,31 @@ impl AppBoard {
                     "card": card_json(board, card),
                 });
                 (reply, moved)
+            }
+            BoardChange::Note { card, text } => {
+                board
+                    .card(card)
+                    .ok_or_else(|| ControlError::not_found(format!("there is no card {card}")))?;
+                let Actor::Agent {
+                    terminal: Some(handle),
+                    ..
+                } = &by
+                else {
+                    return Err(ControlError::invalid_params(
+                        "only a dwarf leaves a note on a card, and Stronghold couldn't tell which \
+                         dwarf called",
+                    ));
+                };
+                let dir = self.path.parent().unwrap_or(Path::new("."));
+                let note = crate::messages::Store::new(dir)
+                    .card_note(&card.to_string(), &format!("term:{handle}"), &text, now_ms)
+                    .map_err(|e| ControlError::failed(format!("the note wasn't saved: {e}")))?;
+                let reply = json!({
+                    "noted": true,
+                    "message": note.id,
+                    "card": card_json(board, card),
+                });
+                (reply, false)
             }
             BoardChange::Claim { card, owner: _ } => {
                 let owner = owner.ok_or_else(|| ControlError::failed("no owner to make"))?;
@@ -287,7 +319,7 @@ fn claimed_owner(
     let (named, claim) = match change {
         BoardChange::Create { owner, .. } => (owner.as_deref(), false),
         BoardChange::Claim { owner, .. } => (owner.as_deref(), true),
-        BoardChange::Move { .. } => return Ok(None),
+        BoardChange::Move { .. } | BoardChange::Note { .. } => return Ok(None),
     };
     let owner = match (named, king) {
         (Some(text), _) => named_owner(snapshot, text)?,
@@ -358,12 +390,27 @@ impl StrongholdApp {
         let board = &mut self.board;
         board.follow_owners(self.snapshot.as_ref(), &plot, now_ms);
         let roster = Roster::new(self.snapshot.as_ref(), &plot);
+        let open = board.view.open_card();
+        for done in board.comments.poll(open, now_ms) {
+            if let Done::Failed { card, draft, error } = done {
+                board.view.comment_failed(card, draft, error);
+            }
+        }
+        let open_card = open
+            .zip(board.board.as_ref().ok())
+            .and_then(|(id, b)| b.card(id));
+        let thread = match (&board.comments.read, open_card) {
+            (Some((_, read)), Some(card)) => comments::thread(read, card, &roster),
+            (None, Some(card)) => comments::thread(&Default::default(), card, &roster),
+            _ => Vec::new(),
+        };
         let action = board.view.show(
             ui,
             board.board.as_ref().map_err(String::as_str),
             &repos,
             board.save_error.as_deref(),
             &roster,
+            &thread,
         );
         match action {
             Some(Action::OpenOwner(owner)) => {
@@ -375,6 +422,11 @@ impl StrongholdApp {
                 );
                 self.open_dwarf_at(to);
             }
+            Some(Action::OpenFile(path)) => {
+                let at = crate::file_paths::Location { path, line: None };
+                crate::ui::file_viewer::request_open(ui.ctx(), at);
+            }
+            Some(Action::Comment { card, draft }) => board.comments.comment(card, draft, now_ms),
             Some(action) => board.apply(action, now_ms),
             None => {}
         }
@@ -499,6 +551,33 @@ mod tests {
         };
         let error = app.agent_change(missing, ulf(), None, 4).unwrap_err();
         assert_eq!(error.code, ErrorCode::NotFound);
+    }
+
+    #[test]
+    fn a_dwarf_s_note_goes_on_the_card_s_thread_and_moves_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(BOARD_FILE);
+        let mut app = AppBoard::load(path.clone());
+        app.apply(create("a"), 1);
+        let note = |card: u64| BoardChange::Note {
+            card: CardId(card),
+            text: "Found the cause in render.rs".into(),
+        };
+        let reply = app.agent_change(note(1), ulf(), None, 2).unwrap();
+        assert_eq!(reply["noted"], true);
+        let snapshot = crate::messages::Store::new(dir.path()).read().unwrap();
+        let thread = snapshot.card_thread("B-1");
+        let [saved] = &thread[..] else {
+            panic!("{thread:?}")
+        };
+        assert_eq!(saved.from, "term:term_ulf");
+        assert_eq!(saved.text, "Found the cause in render.rs");
+        let card = Board::load(&path).unwrap();
+        assert_eq!(card.card(CardId(1)).unwrap().history.len(), 1, "no move");
+        let king = app.agent_change(note(1), Actor::King, None, 3).unwrap_err();
+        assert!(king.message.contains("only a dwarf"), "{}", king.message);
+        let missing = app.agent_change(note(9), ulf(), None, 3).unwrap_err();
+        assert_eq!(missing.code, ErrorCode::NotFound);
     }
 
     #[test]
