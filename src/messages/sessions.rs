@@ -78,22 +78,20 @@ fn interactive(
     start: i64,
 ) -> Option<(String, PathBuf)> {
     let pane = HookMappings::pane_key(t)?;
-    // The hook timestamp is truncated to seconds. A nested claude -p inherits
-    // ORCA_PANE_KEY but its transcript says sdk-cli, not cli.
-    for r in records
+    // Timestamps are truncated to seconds. A nested claude -p inherits the
+    // pane key and may have no transcript at all. Skip it and keep looking.
+    records
         .iter()
         .rev()
         .filter(|r| r.pane_key.as_ref() == Some(&pane) && r.at >= start / 1000 * 1000)
-    {
-        let path = r.transcript_path.as_ref()?;
-        if path.file_stem()?.to_str()? != r.session_id {
-            return None;
-        }
-        if r.source.as_deref() == Some("clear") || cli(path, &r.session_id)? {
-            return Some((r.session_id.clone(), path.clone()));
-        }
-    }
-    None
+        .find_map(|r| {
+            let path = r.transcript_path.as_ref()?;
+            if path.file_stem()?.to_str()? != r.session_id {
+                return None;
+            }
+            (r.source.as_deref() == Some("clear") || cli(path, &r.session_id)?)
+                .then(|| (r.session_id.clone(), path.clone()))
+        })
 }
 
 fn cli(path: &Path, session: &str) -> Option<bool> {

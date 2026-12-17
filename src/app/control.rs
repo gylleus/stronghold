@@ -578,6 +578,12 @@ impl StrongholdApp {
                 return Err(e);
             }
         };
+        if !attended
+            && let Some(text) = input.text.as_deref()
+            && let Err(e) = self.attention.agent_input(&handle, text)
+        {
+            log::warn!("recording agent input: {e}");
+        }
         let action = Action::Send {
             handle: handle.clone(),
             input,
@@ -589,7 +595,10 @@ impl StrongholdApp {
         if woke {
             context["woke"] = json!(true);
         }
-        let _ = self.submit_control_actions(vec![action], reply, context, false);
+        let sent = self.submit_control_actions(vec![action.clone()], reply, context, false);
+        if attended && what == "send" {
+            self.attention.track_reply(sent[0], &action);
+        }
         Ok(())
     }
 

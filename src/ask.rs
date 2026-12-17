@@ -7,9 +7,10 @@
 //! Envoy asks live in role-owned reports; unrelated batches never answer those items.
 //! Other agents show NeedsInput for either source
 //! (see [`crate::model::ClanSnapshot::mark_waiting`]),
-//! which the dashboard and the needs-input notification pick up. An ask is answered once the
-//! transcript shows a prompt after it; for agents without a Claude transcript (Codex), once
-//! the terminal has produced output [`ASK_SETTLE_MS`] after it.
+//! which the dashboard and the needs-input notification pick up. Explicit asks follow the durable
+//! report so a repaint or an automated prompt cannot answer them.
+
+pub(crate) mod replies;
 
 use std::collections::BTreeMap;
 
@@ -24,9 +25,6 @@ use crate::finish::{clip, origin_of};
 use crate::notify::Severity;
 use crate::review::mark::Origin;
 
-/// Output this long after an ask, from an agent whose transcript isn't read, counts as the
-/// conversation having moved on.
-pub const ASK_SETTLE_MS: i64 = 2 * 60_000;
 /// Longest question kept.
 pub const MAX_QUESTION_CHARS: usize = 500;
 /// Longest context kept.
@@ -209,10 +207,11 @@ impl Asks {
     }
 
     /// Drops answered asks and those whose terminal is gone; `true` when any was dropped.
-    pub fn prune(&mut self, data: &ClanData, claude: Option<&ClaudeData>) -> bool {
+    pub fn prune(&mut self, data: &ClanData, queue: &crate::attention::AttentionQueue) -> bool {
         let before = self.by_handle.len();
-        self.by_handle
-            .retain(|handle, ask| !answered(handle, ask, data, claude));
+        self.by_handle.retain(|handle, ask| {
+            data.terminal(handle).is_some() && !queue.settled(handle, ask.at_ms)
+        });
         self.by_handle.len() != before
     }
 
@@ -246,25 +245,6 @@ impl Asks {
         }
         out
     }
-}
-
-/// Whether `ask` no longer stands: its terminal left, the user answered in the transcript, or (with
-/// no transcript to read) the terminal went on well after it.
-pub(crate) fn answered(
-    handle: &str,
-    ask: &PendingAsk,
-    data: &ClanData,
-    claude: Option<&ClaudeData>,
-) -> bool {
-    let Some(terminal) = data.terminal(handle) else {
-        return true;
-    };
-    if let Some(turn) = claude.and_then(|c| c.turn(handle)) {
-        return turn.last_prompt_ms.is_some_and(|p| p > ask.at_ms);
-    }
-    terminal
-        .activity_ms()
-        .is_some_and(|out| out > ask.at_ms + ASK_SETTLE_MS)
 }
 
 #[cfg(test)]
@@ -314,44 +294,19 @@ mod tests {
     }
 
     #[test]
-    fn an_ask_stands_until_karl_prompts_the_session() {
+    fn later_output_does_not_answer_a_question() {
         let mut asks = Asks::new();
         asks.insert("t1", ask());
-        let data = data(&[("t1", Some(AT + 10 * ASK_SETTLE_MS))]);
-        // The agent's own output after the ask doesn't answer it; only a prompt does.
-        let before = claude(
-            "t1",
-            Turn {
-                last_prompt_ms: Some(AT - 1),
-                question: None,
-            },
-        );
-        assert!(!asks.prune(&data, Some(&before)));
-        assert_eq!(asks.waiting(&data, Some(&before))["t1"], "Which DB?");
-        let after = claude(
-            "t1",
-            Turn {
-                last_prompt_ms: Some(AT + 1),
-                question: None,
-            },
-        );
-        assert!(asks.prune(&data, Some(&after)));
-        assert!(asks.waiting(&data, Some(&after)).is_empty());
-    }
-
-    #[test]
-    fn without_a_transcript_later_output_answers_it() {
-        let mut asks = Asks::new();
-        asks.insert("t1", ask());
-        assert!(!asks.prune(&data(&[("t1", Some(AT + 1_000))]), None));
-        assert!(asks.prune(&data(&[("t1", Some(AT + ASK_SETTLE_MS + 1))]), None));
+        let data = data(&[("t1", Some(AT + 900_000))]);
+        assert!(!asks.prune(&data, &Default::default()));
+        assert_eq!(asks.waiting(&data, None)["t1"], "Which DB?");
     }
 
     #[test]
     fn an_ask_ends_with_its_terminal() {
         let mut asks = Asks::new();
         asks.insert("t1", ask());
-        assert!(asks.prune(&data(&[]), None));
+        assert!(asks.prune(&data(&[]), &Default::default()));
     }
 
     #[test]

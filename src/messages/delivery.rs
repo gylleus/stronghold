@@ -348,16 +348,9 @@ impl Store {
                     m.kind == "question"
                         && m.at_ms <= at
                         && w.view.latest(m.dwarf()) == node
-                        && (w.view.is_open(m)
-                            || w.view
-                                .settled
-                                .get(&m.id)
-                                .is_some_and(|s| s.in_chat && s.at_ms >= at)
-                                && !w
-                                    .view
-                                    .messages
-                                    .iter()
-                                    .any(|r| r.reply_to.as_ref() == Some(&m.id)))
+                        // finish_reply can acknowledge before Chat records the send.
+                        && w.view.settled.get(&m.id).is_none_or(|s| s.at_ms >= at)
+                        && !w.view.messages.iter().any(|r| r.reply_to.as_ref() == Some(&m.id))
                 })
                 .max_by_key(|m| m.at_ms)
                 .map(|m| (m.id.clone(), m.card.clone()))

@@ -133,10 +133,8 @@ fn target(
             now,
         ),
         AgentIdentity::Codex => {
-            let mut data = claude::ClaudeData {
-                identity_terminals: vec![t.clone()],
-                ..Default::default()
-            };
+            let mut data = claude::ClaudeData::default();
+            data.identity_terminals = vec![t.clone()];
             (data.codex, recent) = CodexTracker::new(codex::default_sessions_root())
                 .refresh_with_rollouts(std::slice::from_ref(t), now);
             data

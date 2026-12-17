@@ -209,6 +209,7 @@ fn role_report(key: String, thread: Option<String>, at_ms: i64) -> Report {
         label: "Envoy".into(),
         acknowledged: false,
         from_ask: false,
+        agent_inputs: Vec::new(),
         envoy: Some(EnvoyItem {
             kind: EnvoyItemKind::Draft,
             key,
