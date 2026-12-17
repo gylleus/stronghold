@@ -23,7 +23,7 @@ pub const ROOM: &str = "Audience";
 /// dwarf's counts from the report, since when it closed isn't stored.
 pub const ARCHIVED_KEPT_MS: i64 = 30 * crate::wrap_up::DAY_MS;
 /// A report reads Closed this long on fresh polls before retention may acknowledge it.
-const CLOSED_SETTLE_MS: i64 = 10 * 60_000;
+pub(crate) const CLOSED_SETTLE_MS: i64 = 10 * 60_000;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Entry {

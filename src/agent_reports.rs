@@ -438,6 +438,13 @@ impl Store {
                         .is_some_and(|(id, _)| id == t)
             });
             if matches && !report.acknowledged && report.envoy.is_none() {
+                if report.kind == "question"
+                    && let Some(dir) = self.path.parent()
+                    && let Err(e) = crate::messages::Store::new(dir)
+                        .unanswered(&report.id, crate::control::server::now_ms())
+                {
+                    log::warn!("recording unanswered question: {e}");
+                }
                 report.acknowledged = true;
                 changed = true;
             }

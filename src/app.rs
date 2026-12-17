@@ -11,6 +11,7 @@ mod call;
 mod chat;
 mod chronicle;
 mod control;
+mod correspondence;
 mod dictation;
 pub mod envoy;
 mod envoy_session;
@@ -210,6 +211,7 @@ pub struct StrongholdApp {
     /// Manual whips in flight, their confirmation popover and result toast.
     whip_now: whip_now::WhipNowState,
     mail_wake: mail::MailWake,
+    correspondence: correspondence::Correspondence,
     /// "New dwarf…" dialog, spawns in flight and the new node to select.
     spawn: spawn::AppSpawn,
     /// ⌘E push-to-talk dictation.
@@ -371,6 +373,7 @@ impl StrongholdApp {
             chat,
             whip_now: whip_now::WhipNowState::default(),
             mail_wake: mail::MailWake::default(),
+            correspondence: correspondence::Correspondence::new(crate::claude::hook::data_dir()),
             spawn: spawn::AppSpawn::start(ctx),
             dictation: dictation::AppDictation::new(ctx),
             talk,
@@ -1629,6 +1632,7 @@ impl eframe::App for StrongholdApp {
         self.poll_review(ctx);
         self.poll_envoy();
         self.poll_mail();
+        self.poll_correspondence();
         self.linear.poll();
         self.poll_envoy_visuals(ctx);
         self.poll_lorekeeper(ctx);
@@ -1681,6 +1685,7 @@ impl eframe::App for StrongholdApp {
             if result.outcome.is_ok()
                 && let crate::actions::Action::CheckedSend { handle, .. } = &result.action
             {
+                self.record_chat(&result);
                 self.remove_attention(&NodeId::terminal(handle));
             }
             if self.input.on_result(&result, now_ms()) {

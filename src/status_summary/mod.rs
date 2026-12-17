@@ -153,7 +153,20 @@ pub fn update(root: &Path, handle: &str, edit: impl FnOnce(&mut Cached)) -> anyh
         .open(path.with_extension("lock"))?;
     lock.lock()?;
     let mut cached = load(root, handle)?;
+    let before = (cached.explicit.clone(), cached.automatic.clone());
     edit(&mut cached);
+    if root.ends_with("status-summaries")
+        && let Some(dir) = root.parent()
+    {
+        for (old, new) in [(before.0, &cached.explicit), (before.1, &cached.automatic)] {
+            if &old != new
+                && let Some(summary) = new
+                && let Err(e) = crate::messages::Store::new(dir).status(handle, summary)
+            {
+                log::warn!("mirroring dwarf status: {e}");
+            }
+        }
+    }
     crate::lorekeeper::write_json(&path, &cached)
 }
 
