@@ -854,6 +854,8 @@ fn summon(gpu: &headless::Gpu, out: &str) {
     capture.click("Resurrect…", &mut draw);
     let confirm = "Resurrect Thrarik Flintbrow";
     capture.wait_for(confirm, 30, &mut draw);
+    // Let the plan finish scrolling before clicking its request field.
+    capture.idle(0.5, &mut draw);
     capture.click(
         "Optional: what it should do first. Without one it reports where it left off and waits.",
         &mut draw,

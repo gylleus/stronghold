@@ -199,3 +199,32 @@ fn numbered_homes_and_descendants_never_reach_burial() {
     }
     assert!(fx.graveyard.list().unwrap().is_empty());
 }
+
+#[test]
+fn failed_index_append_keeps_soul_and_the_manifest_prevents_recapture() {
+    let fx = Fixture::new();
+    let g = bury(&fx);
+    let yard = &fx.graveyard;
+    let c = plan(yard).moves.remove(0);
+    let stats = stats::count(&c.dir, &c.manifest).unwrap();
+    let index = yard.root().join(store::INDEX_FILE);
+    let backup = yard.root().join("previous-index");
+    fs::rename(&index, &backup).unwrap();
+    fs::create_dir(&index).unwrap();
+    assert!(yard.mark(&c, stats).is_err());
+    assert!(g.dir.join("soul").is_dir());
+    fs::remove_dir(&index).unwrap();
+    fs::rename(backup, index).unwrap();
+    assert!(yard.entry(&g.ghost_id).unwrap().archived_at_ms.is_none());
+    assert!(
+        yard.bury(&cert(Agent::Claude), &fx.sources)
+            .unwrap_err()
+            .is::<crate::graveyard::AlreadyBuried>()
+    );
+    assert!(yard.restore_soul(&g.ghost_id, &fx.sources).is_err());
+    assert_eq!(apply(yard).unwrap(), 1);
+    assert_eq!(yard.entry(&g.ghost_id).unwrap().stats, Some(stats));
+    assert!(!g.dir.join("soul").exists());
+    let detail = yard.detail(&g.ghost_id).unwrap();
+    assert!(detail.epitaph.contains("séance") && !detail.epitaph.contains("--resume"));
+}

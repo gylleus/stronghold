@@ -156,8 +156,18 @@ pub struct Ghost {
 
 impl Ghost {
     fn at(dir: PathBuf, manifest: Manifest) -> Self {
+        let mut epitaph = fs::read_to_string(dir.join("epitaph.md")).unwrap_or_default();
+        // Keep the historical file intact, but never offer its stale resume command.
+        if manifest.archived_at_ms.is_some()
+            && let Some(at) = epitaph.rfind("\n## How to summon\n")
+        {
+            epitaph.truncate(at);
+            epitaph.push_str(
+                "\n## How to summon\n\nOnly by séance, from this epitaph and the eulogy.\n",
+            );
+        }
         Self {
-            epitaph: fs::read_to_string(dir.join("epitaph.md")).unwrap_or_default(),
+            epitaph,
             manifest,
             dir,
         }
@@ -382,7 +392,7 @@ impl Graveyard {
         let mut owners = Vec::new();
         found.retain(|f| {
             let owner = entries.iter().find(|e| {
-                f.role != Role::Lineage
+                (f.role != Role::Lineage || e.archived_at_ms.is_some())
                     && Some(e.ghost_id.as_str()) != target.map(|t| t.ghost_id.as_str())
                     && e.sessions.contains(&f.id)
             });
@@ -634,7 +644,7 @@ impl Graveyard {
         apply: bool,
     ) -> Result<Vec<RestoredFile>> {
         let (entry, dir, manifest) = self.load_existing(ghost_id)?;
-        if !entry.soul_kept {
+        if !entry.soul_kept || manifest.archived_at_ms.is_some() {
             bail!("the soul of {ghost_id} was pruned; summon it by séance");
         }
         let roots = [&sources.claude_projects, &sources.codex_sessions];

@@ -43,12 +43,19 @@ impl Plan {
             } else {
                 "14 days elapsed, checks clear"
             };
-            // Only stable identifiers, never labels, summaries or transcript excerpts.
+            // Character names only. A label or summary can contain private task details.
+            let name = c
+                .entry
+                .name
+                .as_deref()
+                .filter(|n| super::epitaph::plausible_name(n))
+                .unwrap_or("Unnamed dwarf");
             println!(
-                "{}  {}  {} bytes  {reason}",
-                c.entry.ghost_id,
+                "{}  {name}  {} ({} bytes)  {reason}  {}",
                 super::epitaph::local_time(c.entry.died_at_ms),
-                c.bytes
+                cli::mb(c.bytes),
+                c.bytes,
+                c.entry.ghost_id.escape_default()
             );
         }
         for (reason, n) in &self.held {
