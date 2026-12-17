@@ -12,6 +12,7 @@
 //! includes that same message in each relevant thread. Message ids are permanent.
 mod anyway;
 mod attachments;
+mod cards;
 mod delivery;
 mod guard;
 mod turn;
@@ -42,7 +43,7 @@ pub struct Message {
     pub at_ms: i64,
     pub from: String,
     pub to: String,
-    /// question, blocked, todo, done, notify, finish, message, reply, chat or answer.
+    /// question, blocked, todo, done, notify, finish, message, comment, reply, chat or answer.
     pub kind: String,
     pub text: String,
     pub url: Option<String>,
@@ -88,6 +89,13 @@ pub struct Thread<'a> {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Stage {
+    /// A card note waiting for the lane to become active.
+    Backlog,
+    ToDo,
+    Done,
+    NoOwner,
+    /// Missing card, unreadable board or unknown lane.
+    CardUnavailable,
     Prompt,
     Draft,
     Waking,
