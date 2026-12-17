@@ -33,6 +33,7 @@ pub mod kit;
 pub mod ledger;
 pub mod linear;
 pub mod message_list;
+pub mod messages;
 pub mod needs_panel;
 pub mod needs_pill;
 pub mod notifications;

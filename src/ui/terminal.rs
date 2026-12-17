@@ -178,6 +178,7 @@ struct Pending {
 /// terminal handle, in-flight actions and the interrupt guard.
 #[derive(Debug)]
 pub struct InputPanelState {
+    pub messages: Option<crate::ui::messages::Panel>,
     drafts: HashMap<String, String>,
     statuses: HashMap<String, InputStatus>,
     answers: HashMap<String, AnswerStatus>,
@@ -200,6 +201,7 @@ pub struct InputPanelState {
 impl Default for InputPanelState {
     fn default() -> Self {
         Self {
+            messages: None,
             drafts: HashMap::new(),
             statuses: HashMap::new(),
             answers: HashMap::new(),
@@ -218,6 +220,13 @@ impl Default for InputPanelState {
 }
 
 impl InputPanelState {
+    pub fn with_messages() -> Self {
+        Self {
+            messages: Some(Default::default()),
+            ..Self::default()
+        }
+    }
+
     pub fn set_suggestions(&mut self, suggestions: HashMap<String, Suggestion>) {
         self.suggestions = suggestions;
     }
@@ -230,6 +239,9 @@ impl InputPanelState {
 
     pub fn review_command(&mut self, handle: String, command: String) {
         self.show_screen = false;
+        if let Some(panel) = self.messages.as_mut() {
+            panel.active = false;
+        }
         self.command_review = Some((handle, command));
     }
 
@@ -643,11 +655,56 @@ pub fn terminal_panel(
             .and_then(|view| view.transcript.model.as_deref()),
         has_chat,
     };
+    if messages_node(node)
+        && let Some(panel) = state.messages.as_mut()
+    {
+        panel.select(node.id.as_str());
+    }
     pane_header(ui, &header, state, &mut response);
-    crate::status_summary::show_chat(ui, node, now_ms, &mut state.summary_collapsed);
+    if !messages_active(state, node) {
+        crate::status_summary::show_chat(ui, node, now_ms, &mut state.summary_collapsed);
+    }
     tab_strip(ui, &header, state, review_rows, &mut response);
     ui.add_space(space::XS);
 
+    if messages_active(state, node) {
+        if let Some(pending) = screen
+            .filter(|s| s.error.is_none())
+            .and_then(|s| s.pending_prompt.as_deref())
+        {
+            let max_height = ui.available_height() * 0.6;
+            prompt_card::show(
+                ui,
+                prompt_card::Card {
+                    name: &node.label,
+                    prompt: pending,
+                    terminal,
+                    transcript: prompt_transcript,
+                    screen,
+                    state,
+                    blocked: input_block_reason(terminal, screen),
+                    max_height,
+                    now_ms,
+                    requests: &mut response.requests,
+                },
+            );
+        } else if sampled_pending.is_some() || sampled_prompt.is_some() {
+            notice(
+                ui,
+                icons::HOURGLASS_HIGH,
+                Tone::Warning,
+                "Reading the prompt…",
+            );
+        }
+        state.messages.as_mut().unwrap().show(
+            ui,
+            node.id.as_str(),
+            &node.label,
+            !node.live,
+            now_ms,
+        );
+        return response;
+    }
     let agent = AgentKind::from_identity(node.agent.as_ref());
     let Some(handle) = handle else {
         if conversation.is_some() {
@@ -1218,6 +1275,16 @@ fn overflow_menu(
     });
 }
 
+fn messages_node(node: &Node) -> bool {
+    !matches!(
+        node.kind,
+        NodeKind::King | NodeKind::Envoy | NodeKind::Subagent
+    )
+}
+fn messages_active(state: &InputPanelState, node: &Node) -> bool {
+    messages_node(node) && state.messages.as_ref().is_some_and(|p| p.active)
+}
+
 /// Chat and Screen as underline tabs, a disabled one greyed out; the dwarf's PR links sit at
 /// the strip's right end.
 fn tab_strip(
@@ -1244,8 +1311,23 @@ fn tab_strip(
             .layout(egui::Layout::left_to_right(egui::Align::Max)),
     );
     strip.spacing_mut().item_spacing.x = space::XL + 2.0;
-    let chat = has_chat && !state.show_screen && !state.show_scrollback;
-    let screen = (state.show_screen || !has_chat) && !state.show_scrollback;
+    let messages = messages_active(state, node);
+    if messages_node(node)
+        && let Some(panel) = state.messages.as_mut()
+    {
+        let unread = panel.unread(node.id.as_str());
+        strip.horizontal(|ui| {
+            if kit::tabs(ui, &[("Messages", None)], if messages { 0 } else { 1 }).is_some() {
+                panel.active = true;
+                panel.mark_seen(node.id.as_str());
+            }
+            if unread {
+                kit::dot(ui, Tone::Accent);
+            }
+        });
+    }
+    let chat = !messages && has_chat && !state.show_screen && !state.show_scrollback;
+    let screen = !messages && (state.show_screen || !has_chat) && !state.show_scrollback;
     for (label, enabled, on, show_screen) in [
         (CHAT_TAB, has_chat, chat, false),
         (SCREEN_TAB, handle.is_some(), screen, true),
@@ -1258,6 +1340,9 @@ fn tab_strip(
             .inner
             .is_some();
         if clicked {
+            if let Some(panel) = state.messages.as_mut() {
+                panel.active = false;
+            }
             state.show_screen = show_screen;
             state.show_scrollback = false;
         }

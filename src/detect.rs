@@ -9,6 +9,7 @@ mod connection;
 mod legacy;
 use crate::orca::AgentIdentity;
 pub use connection::connection_error;
+pub(crate) use legacy::parse_option;
 
 /// What kind of input a waiting terminal asks for.
 #[derive(Debug, Clone, PartialEq, Eq)]
