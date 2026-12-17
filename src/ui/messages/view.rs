@@ -1,6 +1,6 @@
 use super::{Command, Panel, model};
 use crate::{
-    messages::{KARL, Stage, State},
+    messages::{KARL, State},
     ui::{
         icons,
         kit::{self, Kind},
@@ -17,6 +17,7 @@ pub(super) fn show(
     dead: bool,
     now: i64,
 ) {
+    let name = name.split_whitespace().next().unwrap_or(name);
     let model = panel.model.clone();
     let thread = panel.thread.as_deref().and_then(|id| model.thread(id));
     if !dead
@@ -148,11 +149,11 @@ pub(super) fn show(
                     let choices = (!dead && thread.waiting.as_deref() == Some(&message.id))
                         .then(|| model.choices.get(&message.id))
                         .flatten();
-                    kit::text(
+                    message_text(
                         ui,
+                        &message.id,
                         choices.map_or(&message.text, |c| &c.question),
-                        ty::BODY,
-                        t.p.text,
+                        message.from != KARL && choices.is_none(),
                     );
                     if let Some(choices) = choices {
                         for (i, option) in choices.options.iter().enumerate() {
@@ -169,23 +170,27 @@ pub(super) fn show(
                             ][i];
                             let enabled = !panel.pending.contains_key(&thread.id);
                             let shortcut = enabled
+                                && !panel.shortcuts_blocked
                                 && !ui.ctx().text_edit_focused()
                                 && !egui::Popup::is_any_open(ui.ctx())
+                                && ui.ctx().memory(|m| m.top_modal_layer().is_none())
                                 && ui.input_mut(|input| {
                                     input.consume_key(egui::Modifiers::NONE, key)
                                 });
-                            let recommended = option.to_lowercase().contains("recommended");
+                            let lower = option.to_lowercase();
+                            let recommended =
+                                lower.contains("recommended") && !lower.contains("not recommended");
                             let clicked = ui
                                 .add_enabled_ui(enabled, |ui| {
-                                    kit::button(
-                                        if recommended {
-                                            Kind::Primary
-                                        } else {
-                                            Kind::Secondary
-                                        },
-                                        option,
+                                    let t = tokens::of(ui);
+                                    ui.add(
+                                        egui::Button::new(RichText::new(option).color(
+                                            if recommended { t.p.on_accent } else { t.p.text },
+                                        ))
+                                        .wrap()
+                                        .fill(if recommended { t.p.accent } else { t.p.raised })
+                                        .corner_radius(tokens::radius::MD),
                                     )
-                                    .show(ui)
                                 })
                                 .inner
                                 .clicked();
@@ -199,6 +204,17 @@ pub(super) fn show(
                     if let Some(url) = &message.url {
                         ui.hyperlink(url);
                     }
+                    if message.kind == "todo"
+                        && let Some(action) = &message.action
+                        && !message.text.contains(action)
+                        && message.url.as_ref() != Some(action)
+                    {
+                        if message.action_type.as_deref() == Some("link") {
+                            ui.hyperlink(action);
+                        } else {
+                            kit::text(ui, action, ty::SMALL, t.p.text_secondary);
+                        }
+                    }
                     for path in &message.attachments {
                         picture(ui, panel, path, false);
                     }
@@ -210,38 +226,42 @@ pub(super) fn show(
                             .map(|s| s.replace("{dwarf}", name))
                             .unwrap_or_else(|| "Saved. Waiting to deliver.".into());
                         kit::text(ui, &line, ty::SMALL, t.p.text_secondary);
-                        if delivery.is_some_and(|d| d.stage == Stage::Unverified)
-                            && kit::button(Kind::Ghost, "Answer in Chat")
-                                .show(ui)
+                        if !dead
+                            && panel.delivery_override_allowed
+                            && delivery.is_some_and(|d| d.can_send_anyway())
+                            && ui
+                                .add_enabled_ui(!panel.approving.contains(&message.id), |ui| {
+                                    kit::button(Kind::Secondary, "Send anyway").show(ui)
+                                })
+                                .inner
                                 .clicked()
                         {
-                            panel.outbox.push(Command::Chat {
-                                dwarf: dwarf.into(),
-                                text: message.text.clone(),
-                            });
+                            panel.approving.insert(message.id.clone());
+                            panel.outbox.push(Command::SendAnyway(message.id.clone()));
                         }
                     }
-                    if !dead && thread.waiting.as_deref() == Some(&message.id) {
-                        if message.kind == "todo" {
-                            ui.horizontal_wrapped(|ui| {
-                                if kit::button(Kind::Primary, "Done").show(ui).clicked() {
-                                    panel.drafts.entry(thread.id.clone()).or_default().text =
-                                        "Done".into();
-                                    panel.submit(dwarf, &thread.id, Some(message.id.clone()));
-                                }
-                                if let Some(command) = &message.action
-                                    && message.action_type.as_deref() == Some("command")
-                                    && kit::button(Kind::Secondary, "Run in terminal")
-                                        .show(ui)
-                                        .clicked()
-                                {
-                                    panel.outbox.push(Command::Run {
-                                        dwarf: dwarf.into(),
-                                        command: command.clone(),
-                                    });
-                                }
-                            });
-                        }
+                    if !dead
+                        && thread.waiting.as_deref() == Some(&message.id)
+                        && message.kind == "todo"
+                    {
+                        ui.horizontal_wrapped(|ui| {
+                            if kit::button(Kind::Primary, "Done").show(ui).clicked() {
+                                panel.drafts.entry(thread.id.clone()).or_default().text =
+                                    "Done".into();
+                                panel.submit(dwarf, &thread.id, Some(message.id.clone()));
+                            }
+                            if let Some(command) = &message.action
+                                && message.action_type.as_deref() == Some("command")
+                                && kit::button(Kind::Secondary, "Run in terminal")
+                                    .show(ui)
+                                    .clicked()
+                            {
+                                panel.outbox.push(Command::Run {
+                                    dwarf: dwarf.into(),
+                                    command: command.clone(),
+                                });
+                            }
+                        });
                     }
                 }
                 if thread.settled_in_chat {
@@ -258,6 +278,22 @@ pub(super) fn show(
                         });
                     }
                 }
+                if thread.old {
+                    kit::text(
+                        ui,
+                        "From earlier history",
+                        ty::SMALL,
+                        tokens::of(ui).p.text_secondary,
+                    );
+                }
+                if thread.unanswered {
+                    kit::text(
+                        ui,
+                        "Closed without an answer",
+                        ty::SMALL,
+                        tokens::of(ui).p.text_secondary,
+                    );
+                }
             });
     } else {
         if let Some(d) = model.dwarf(dwarf) {
@@ -266,18 +302,26 @@ pub(super) fn show(
                     .show(ui, |ui| {
                         ui.set_width(ui.available_width());
                         ui.style_mut().interaction.selectable_labels = false;
-                        kit::caption(ui, "STATUS");
+                        ui.horizontal(|ui| {
+                            kit::icon_text(ui, icons::SPARKLE, 16.0, tokens::of(ui).p.accent_text);
+                            kit::text(
+                                ui,
+                                &format!("Status · {}", model::age(now, status.at_ms)),
+                                ty::SMALL,
+                                tokens::of(ui).p.text_tertiary,
+                            );
+                            kit::icon_text(
+                                ui,
+                                if panel.statuses_open {
+                                    icons::CARET_DOWN
+                                } else {
+                                    icons::ARROW_RIGHT
+                                },
+                                16.0,
+                                tokens::of(ui).p.accent_text,
+                            );
+                        });
                         kit::text(ui, &status.text, ty::BODY, tokens::of(ui).p.text);
-                        kit::text(
-                            ui,
-                            &format!(
-                                "{}  {}",
-                                model::age(now, status.at_ms),
-                                if panel.statuses_open { "⌃" } else { "⌄" }
-                            ),
-                            ty::SMALL,
-                            tokens::of(ui).p.text_tertiary,
-                        );
                     })
                     .response;
                 if ui
@@ -424,7 +468,7 @@ pub(super) fn show(
     }
     if let Some(path) = panel.enlarged.clone() {
         let mut open = true;
-        egui::Window::new(path.file_name().unwrap_or_default().to_string_lossy())
+        egui::Window::new(picture_name(&path))
             .id(egui::Id::new("message-picture"))
             .open(&mut open)
             .show(ui.ctx(), |ui| {
@@ -442,6 +486,44 @@ pub(super) fn show(
     }
 }
 
+fn message_text(ui: &mut egui::Ui, message: &str, text: &str, collapsible: bool) {
+    let cut = text
+        .char_indices()
+        .nth(600)
+        .map_or(text.len(), |(i, _)| i)
+        .min(
+            text.match_indices('\n')
+                .nth(5)
+                .map_or(text.len(), |(i, _)| i),
+        );
+    if !collapsible || cut == text.len() {
+        kit::text(ui, text, ty::BODY, tokens::of(ui).p.text);
+        return;
+    }
+    let id = ui.id().with(("message-expanded", message));
+    let expanded = ui.data_mut(|d| d.get_temp::<bool>(id)).unwrap_or(false);
+    kit::text(
+        ui,
+        if expanded { text } else { &text[..cut] },
+        ty::BODY,
+        tokens::of(ui).p.text,
+    );
+    if kit::button(
+        Kind::Ghost,
+        if expanded {
+            "Show less"
+        } else {
+            "Read more…"
+        },
+    )
+    .small()
+    .show(ui)
+    .clicked()
+    {
+        ui.data_mut(|d| d.insert_temp(id, !expanded));
+    }
+}
+
 fn composer(
     ui: &mut egui::Ui,
     panel: &mut Panel,
@@ -452,58 +534,84 @@ fn composer(
 ) {
     let busy = panel.pending.contains_key(key);
     let t = tokens::of(ui);
-    kit::card_frame(ui.ctx()).show(ui, |ui| {
-        let draft = panel.drafts.entry(key.into()).or_default();
-        let response = ui.add(
-            egui::TextEdit::multiline(&mut draft.text)
-                .hint_text(hint)
-                .desired_rows(2)
-                .desired_width(f32::INFINITY)
-                .frame(egui::Frame::NONE),
-        );
-        let send_key = response.has_focus()
-            && ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::Enter));
-        panel.paste_target = response.has_focus().then(|| (response.id, key.to_owned()));
-        let paste = !cfg!(target_os = "macos")
-            && response.has_focus()
-            && ui.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::Paste(_))));
-        if paste {
-            panel.outbox.push(Command::Paste { key: key.into() });
-        }
-        let pictures = draft.pictures.clone();
-        for path in pictures {
-            if picture(ui, panel, &path, true) {
-                panel
-                    .drafts
-                    .get_mut(key)
-                    .unwrap()
-                    .pictures
-                    .retain(|p| p != &path);
+    kit::card_frame(ui.ctx())
+        .fill(t.p.panel)
+        .inner_margin(egui::Margin::same(space::SM as i8))
+        .show(ui, |ui| {
+            let mut send = false;
+            ui.horizontal(|ui| {
+                if kit::icon_button(icons::PAPERCLIP)
+                    .show(ui)
+                    .on_hover_text("Add picture")
+                    .clicked()
+                {
+                    panel.outbox.push(Command::Pick { key: key.into() });
+                }
+                let draft = panel.drafts.entry(key.into()).or_default();
+                let width = (ui.available_width() - 40.0).max(40.0);
+                let response = ui.add_sized(
+                    [width, 28.0],
+                    egui::TextEdit::multiline(&mut draft.text)
+                        .id(super::input_id(key))
+                        .hint_text(hint)
+                        .desired_rows(1)
+                        .desired_width(width)
+                        .frame(egui::Frame::NONE)
+                        .return_key(Some(egui::KeyboardShortcut::new(
+                            egui::Modifiers::SHIFT,
+                            egui::Key::Enter,
+                        ))),
+                );
+                send = response.has_focus()
+                    && ui.input_mut(|i| {
+                        // consume_key intentionally ignores extra Shift/Alt modifiers.
+                        // Match the event exactly so Shift-Enter only inserts a newline.
+                        let mut send = false;
+                        i.events.retain(|event| {
+                            let submit = matches!(event, egui::Event::Key {
+                                key: egui::Key::Enter, pressed: true, modifiers, ..
+                            } if !modifiers.shift && !modifiers.alt);
+                            send |= submit;
+                            !submit
+                        });
+                        send
+                    });
+                panel.paste_target = response.has_focus().then(|| (response.id, key.to_owned()));
+                if !cfg!(target_os = "macos")
+                    && response.has_focus()
+                    && ui.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::Paste(_))))
+                {
+                    panel.outbox.push(Command::Paste { key: key.into() });
+                }
+                let enabled =
+                    !busy && (!draft.text.trim().is_empty() || !draft.pictures.is_empty());
+                send |= ui
+                    .add_enabled_ui(enabled, |ui| {
+                        kit::icon_button(icons::ARROW_UP)
+                            .show(ui)
+                            .on_hover_text("Send (Enter)")
+                    })
+                    .inner
+                    .clicked();
+            });
+            let pictures = panel.drafts[key].pictures.clone();
+            for path in pictures {
+                if picture(ui, panel, &path, true) {
+                    panel
+                        .drafts
+                        .get_mut(key)
+                        .unwrap()
+                        .pictures
+                        .retain(|p| p != &path);
+                }
             }
-        }
-        ui.horizontal(|ui| {
-            if kit::icon_button(icons::PLUS)
-                .show(ui)
-                .on_hover_text("Add picture")
-                .clicked()
-            {
-                panel.outbox.push(Command::Pick { key: key.into() });
-            }
-            let draft = &panel.drafts[key];
-            let enabled = !busy && (!draft.text.trim().is_empty() || !draft.pictures.is_empty());
-            if ui
-                .add_enabled_ui(enabled, |ui| kit::button(Kind::Primary, "Send").show(ui))
-                .inner
-                .clicked()
-                || send_key
-            {
+            if send {
                 panel.submit(dwarf, key, parent);
             }
             if busy {
                 kit::text(ui, "Saving…", ty::SMALL, t.p.text_secondary);
             }
         });
-    });
 }
 
 fn picture(ui: &mut egui::Ui, panel: &mut Panel, path: &std::path::Path, removable: bool) -> bool {
@@ -523,7 +631,7 @@ fn picture(ui: &mut egui::Ui, panel: &mut Panel, path: &std::path::Path, removab
         } else if panel.requested_images.insert(path.into()) {
             panel.outbox.push(Command::Load(path.into()));
         }
-        ui.label(RichText::new(path.file_name().unwrap_or_default().to_string_lossy()).small());
+        ui.label(RichText::new(picture_name(path)).small());
         if let Some(error) = panel.image_errors.get(path) {
             ui.label(error);
         }
@@ -535,4 +643,17 @@ fn picture(ui: &mut egui::Ui, panel: &mut Panel, path: &std::path::Path, removab
         }
     });
     remove
+}
+
+fn picture_name(path: &std::path::Path) -> String {
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    if path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .is_some_and(|s| s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit()))
+    {
+        "Picture".into()
+    } else {
+        name.into_owned()
+    }
 }

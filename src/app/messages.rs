@@ -19,10 +19,11 @@ enum Update {
     Attached(String, Result<PathBuf, String>),
     Image(PathBuf, Result<egui::ColorImage, String>),
     Error(String),
+    Approved(String, Result<(), String>),
 }
 
 pub(super) struct Messages {
-    commands: Sender<Command>,
+    commands: Sender<Option<Command>>,
     updates: Receiver<Update>,
     pub dead: Option<(String, String)>,
     paste: paste::Paste,
@@ -40,12 +41,20 @@ impl Messages {
             let mut initial = true;
             loop {
                 let command = match rx.recv_timeout(Duration::from_millis(500)) {
-                    Ok(c) => Some(c),
+                    Ok(Some(c)) => Some(c),
+                    Ok(None) => break,
                     Err(crossbeam_channel::RecvTimeoutError::Timeout) => None,
                     Err(_) => break,
                 };
                 if let Some(command) = command {
                     match command {
+                        Command::SendAnyway(id) => {
+                            let result = store
+                                .send_anyway(&id, super::now_ms())
+                                .map_err(|e| e.to_string());
+                            let _ = tx.send(Update::Approved(id, result));
+                            initial = true;
+                        }
                         Command::Send {
                             dwarf,
                             key,
@@ -84,7 +93,7 @@ impl Messages {
                             let errors = tx.clone();
                             std::thread::spawn(move || match pick() {
                                 Ok(Some(path)) => {
-                                    let _ = sender.send(Command::Attach { key, path });
+                                    let _ = sender.send(Some(Command::Attach { key, path }));
                                 }
                                 Ok(None) => {}
                                 Err(e) => {
@@ -149,9 +158,13 @@ fn decode(path: &Path) -> Result<egui::ColorImage, String> {
     reader.limits(limits);
     let image = reader
         .decode()
-        .map_err(|_| "Could not read this picture.".to_owned())?
-        .thumbnail(2048, 2048)
-        .to_rgba8();
+        .map_err(|_| "Could not read this picture.".to_owned())?;
+    let image = if image.width() > 2048 || image.height() > 2048 {
+        image.thumbnail(2048, 2048)
+    } else {
+        image
+    }
+    .to_rgba8();
     Ok(egui::ColorImage::from_rgba_unmultiplied(
         [image.width() as usize, image.height() as usize],
         image.as_raw(),
@@ -197,6 +210,12 @@ fn pick() -> Result<Option<PathBuf>, String> {
 
 impl StrongholdApp {
     pub(super) fn poll_messages(&mut self, ctx: &egui::Context) {
+        if let Some(selected) = &self.selected
+            && self.messages.dead.is_none()
+            && let Some(panel) = self.input.messages.as_mut()
+        {
+            panel.select(selected.as_str());
+        }
         if self.messages.paste.take()
             && let Some(panel) = self.input.messages.as_ref().filter(|p| p.active)
             && let Some((id, key)) = &panel.paste_target
@@ -205,7 +224,7 @@ impl StrongholdApp {
             let _ = self
                 .messages
                 .commands
-                .send(Command::Paste { key: key.clone() });
+                .send(Some(Command::Paste { key: key.clone() }));
         }
         let updates: Vec<_> = self.messages.updates.try_iter().collect();
         for update in updates {
@@ -217,6 +236,7 @@ impl StrongholdApp {
                     panel.update(model.clone());
                     self.clear_message_notices(&old, &model);
                     if ready {
+                        let mut seen = std::collections::HashSet::new();
                         let new: Vec<_> = model
                             .threads
                             .values()
@@ -227,6 +247,7 @@ impl StrongholdApp {
                                     && m.report_id.is_none()
                                     && m.kind != "notify"
                             })
+                            .filter(|m| seen.insert(m.id.clone()))
                             .cloned()
                             .collect();
                         for message in new {
@@ -265,6 +286,10 @@ impl StrongholdApp {
                 },
                 Update::Image(path, image) => panel.image_ready(ctx, path, image),
                 Update::Error(e) => panel.error = Some(e),
+                Update::Approved(id, result) => {
+                    panel.approving.remove(&id);
+                    panel.error = result.err();
+                }
             }
         }
         let commands = self
@@ -300,7 +325,7 @@ impl StrongholdApp {
                     self.open_dwarf_at(destination);
                 }
                 command => {
-                    let _ = self.messages.commands.send(command);
+                    let _ = self.messages.commands.send(Some(command));
                 }
             }
         }
@@ -352,5 +377,38 @@ impl StrongholdApp {
             }
             _ => self.messages.dead = Some((dwarf, "Dwarf".into())),
         }
+    }
+}
+
+impl Drop for Messages {
+    fn drop(&mut self) {
+        let _ = self.commands.send(None);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn pictures_are_decoded_off_thread_and_invalid_files_are_rejected() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("receipt.png");
+        image::RgbaImage::from_pixel(32, 24, image::Rgba([255, 255, 255, 255]))
+            .save(&path)
+            .unwrap();
+        let decoded = std::thread::spawn(move || decode(&path).unwrap())
+            .join()
+            .unwrap();
+        assert_eq!(decoded.size, [32, 24]);
+        let text = dir.path().join("not-a-picture.png");
+        std::fs::write(&text, "hello").unwrap();
+        assert!(decode(&text).is_err());
+        assert!(decode(dir.path()).is_err());
+        let large = dir.path().join("large.png");
+        std::fs::File::create(&large)
+            .unwrap()
+            .set_len(20 * 1024 * 1024 + 1)
+            .unwrap();
+        assert!(decode(&large).is_err());
     }
 }

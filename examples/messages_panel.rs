@@ -13,7 +13,7 @@ use stronghold::{
     },
 };
 
-const NOW: i64 = 1_798_395_120_000;
+const NOW: i64 = 1_797_520_320_000;
 fn message(
     id: &str,
     from: &str,
@@ -100,7 +100,14 @@ fn fixture(state: &str) -> Snapshot {
     ];
     if matches!(
         state,
-        "answered" | "prompt" | "lost" | "unverified" | "read"
+        "answered"
+            | "prompt"
+            | "lost"
+            | "unverified"
+            | "read"
+            | "no-receipt"
+            | "multiple-receipts"
+            | "closed"
     ) {
         snapshot.messages.push(message(
             "reply",
@@ -117,9 +124,12 @@ fn fixture(state: &str) -> Snapshot {
             "lost" => "lost",
             "unverified" => "unverified",
             "read" => "read",
+            "no-receipt" => "no_receipt",
+            "multiple-receipts" => "multiple_receipts",
+            "closed" => "closed_before_answer",
             _ => "sent",
         };
-        snapshot.deliveries.insert("reply".into(), serde_json::from_value(serde_json::json!({"id":"reply","at_ms":NOW,"stage":stage,"attempts":1,"retry_at_ms":0,"read_at_ms":NOW})).unwrap());
+        snapshot.deliveries.insert("reply".into(), serde_json::from_value(serde_json::json!({"id":"reply","at_ms":NOW,"stage":stage,"attempts":1,"retry_at_ms":0,"read_at_ms":if stage == "read" || stage == "closed_before_answer" { Some(NOW) } else { None },"anyway": if state == "unverified" { Some(serde_json::json!({"target":{"handle":"dvalin","agent":"codex","incarnation_id":"fixture"},"worktree":"/tmp/messages-fixture","started":NOW,"approved_at":null,"attempted_at":null})) } else { None }})).unwrap());
     }
     if state == "orrin" {
         snapshot.messages.clear();
@@ -156,30 +166,71 @@ fn node(name: &str, dead: bool) -> Node {
         parked_at_ms: None,
     }
 }
-fn draw(ui: &mut egui::Ui, node: &Node, state: &mut InputPanelState) {
-    egui::Frame::new().inner_margin(16).show(ui, |ui| {
-        terminal_panel(
-            ui,
-            node,
-            None,
-            PanelInput {
-                review_rows: &[],
-                state,
-                terminal: None,
-                sampled_prompt: None,
-                sampled_pending: None,
-                prompt_transcript: None,
-                conversation: None,
-                names: &|_| None,
-            },
-            NOW,
-        );
-    });
+fn draw(
+    ui: &mut egui::Ui,
+    node: &Node,
+    state: &mut InputPanelState,
+    screen: Option<&stronghold::poller::ScreenUpdate>,
+) {
+    egui::Frame::new()
+        .fill(stronghold::ui::tokens::of(ui).p.panel)
+        .inner_margin(16)
+        .show(ui, |ui| {
+            ui.set_min_size(ui.available_size());
+            terminal_panel(
+                ui,
+                node,
+                screen,
+                PanelInput {
+                    review_rows: &[],
+                    state,
+                    terminal: None,
+                    sampled_prompt: None,
+                    sampled_pending: None,
+                    prompt_transcript: None,
+                    conversation: None,
+                    names: &|_| None,
+                },
+                NOW,
+            );
+        });
 }
 fn main() {
     let out = std::env::args().nth(1).expect("output directory");
     std::fs::create_dir_all(&out).unwrap();
     let gpu = headless::Gpu::new();
+    let receipt_path = format!("{out}/refund-receipt.png");
+    let receipt_ctx = egui::Context::default();
+    stronghold::ui::theme::install(&receipt_ctx);
+    receipt_ctx.set_theme(egui::Theme::Light);
+    gpu.capture(
+        &receipt_ctx,
+        [240, 260],
+        [headless::input([240, 260], 0.0, vec![])],
+        &receipt_path,
+        |ui| {
+            egui::Frame::new()
+                .fill(stronghold::ui::tokens::of(ui).p.panel)
+                .inner_margin(20)
+                .show(ui, |ui| {
+                    ui.set_min_size(ui.available_size());
+                    ui.heading("DEMO SHOP");
+                    ui.label("Refund receipt · #1048");
+                    ui.add_space(16.0);
+                    ui.separator();
+                    ui.label("Linen shirt                   400 kr");
+                    ui.label("Discount                     −40 kr");
+                    ui.label("Tax included                  72 kr");
+                    ui.add_space(16.0);
+                    ui.separator();
+                    ui.strong("Refund total                  400 kr");
+                    ui.add_space(16.0);
+                    ui.label("Expected: 360 kr");
+                });
+        },
+    );
+    let receipt = image::open(&receipt_path).unwrap().to_rgba8();
+
     for theme in [egui::Theme::Dark, egui::Theme::Light] {
         for scenario in [
             "dvalin",
@@ -195,6 +246,9 @@ fn main() {
             "lost",
             "unverified",
             "read",
+            "no-receipt",
+            "multiple-receipts",
+            "closed",
         ] {
             let size = if scenario == "mobile" {
                 [340, 720]
@@ -210,7 +264,16 @@ fn main() {
             panel.select("term:dvalin");
             if matches!(
                 scenario,
-                "replying" | "answered" | "prompt" | "lost" | "unverified" | "read" | "todo"
+                "replying"
+                    | "answered"
+                    | "prompt"
+                    | "lost"
+                    | "unverified"
+                    | "read"
+                    | "no-receipt"
+                    | "multiple-receipts"
+                    | "closed"
+                    | "todo"
             ) {
                 panel.thread = Some(if scenario == "todo" { "todo" } else { "q" }.into());
             }
@@ -227,6 +290,32 @@ fn main() {
                 panel.statuses_open = true;
                 panel.finished_open = true;
             }
+            if scenario == "replying" {
+                let image = egui::ColorImage::from_rgba_unmultiplied(
+                    [receipt.width() as usize, receipt.height() as usize],
+                    receipt.as_raw(),
+                );
+                let path = std::path::PathBuf::from(&receipt_path);
+                panel.image_ready(&ctx, path.clone(), Ok(image));
+                panel.drafts.get_mut("q").unwrap().pictures.push(path);
+            }
+            let lines: Vec<String> =
+                include_str!("../tests/fixtures/screens/claude_permission_bash_synthetic.txt")
+                    .lines()
+                    .map(str::to_owned)
+                    .collect();
+            let screen = (scenario == "prompt").then(|| stronghold::poller::ScreenUpdate {
+                pending_prompt: stronghold::prompt::parse_screen(
+                    &lines,
+                    Some(&stronghold::orca::AgentIdentity::Claude),
+                )
+                .map(Box::new),
+                handle: "dvalin".into(),
+                lines,
+                status: None,
+                read_at_ms: NOW,
+                error: None,
+            });
             let node = node(
                 if scenario == "tova" {
                     "Tova Threadkeeper"
@@ -240,7 +329,7 @@ fn main() {
             let mut capture = headless::Capture::new(&gpu, &ctx, size).with_scale(2.0);
             for f in 0..4 {
                 capture.frame(headless::input(size, f as f64, vec![]), |ui| {
-                    draw(ui, &node, &mut state)
+                    draw(ui, &node, &mut state, screen.as_ref())
                 });
             }
             let path = format!(
@@ -274,23 +363,35 @@ fn main() {
     let ctx = egui::Context::default();
     stronghold::ui::theme::install(&ctx);
     let mut state = InputPanelState::with_messages();
-    state.messages.as_mut().unwrap().update(model);
+    state.messages.as_mut().unwrap().update(model.clone());
     let node = node("Dvalin Copperkey", false);
     for _ in 0..5 {
-        let _ = ctx.run_ui(headless::input([560, 800], 0.0, vec![]), |ui| {
-            draw(ui, &node, &mut state)
+        let mut output = ctx.run_ui(headless::input([560, 800], 0.0, vec![]), |ui| {
+            draw(ui, &node, &mut state, None)
         });
+        output.textures_delta.clear();
     }
     let mut timings = Vec::new();
     for f in 0..200 {
         let start = Instant::now();
-        let _ = ctx.run_ui(headless::input([560, 800], f as f64, vec![]), |ui| {
-            draw(ui, &node, &mut state)
+        let mut output = ctx.run_ui(headless::input([560, 800], f as f64, vec![]), |ui| {
+            draw(ui, &node, &mut state, None)
         });
+        output.textures_delta.clear();
         timings.push(start.elapsed().as_secs_f64() * 1000.0);
     }
     timings.sort_by(f64::total_cmp);
-    let report = serde_json::json!({"messages":2000,"frames":200,"projection_ms":build.as_secs_f64()*1000.0,"median_layout_ms":timings[100],"p95_layout_ms":timings[190],"max_layout_ms":timings[199],"renderer":"real terminal_panel, headless wgpu, 2x dark/light captures","live_data_used":false});
+    let mut needs_times = Vec::new();
+    let dismissals = stronghold::attention::dismissals::Dismissals::default();
+    for _ in 0..200 {
+        let start = Instant::now();
+        let mut summary = stronghold::attention::needs::NeedsSummary::default();
+        stronghold::ui::messages::model::merge_needs(&mut summary, &model, None, &dismissals);
+        let _visible = summary.clone().visible();
+        needs_times.push(start.elapsed().as_secs_f64() * 1000.0);
+    }
+    needs_times.sort_by(f64::total_cmp);
+    let report = serde_json::json!({"messages":2000,"frames":200,"projection_ms":build.as_secs_f64()*1000.0,"median_layout_ms":timings[100],"p95_layout_ms":timings[190],"max_layout_ms":timings[199],"p95_needs_projection_ms":needs_times[190],"renderer":"real terminal_panel, headless wgpu, 2x dark/light captures","live_data_used":false});
     std::fs::write(
         format!("{out}/performance.json"),
         serde_json::to_string_pretty(&report).unwrap(),

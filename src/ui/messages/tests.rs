@@ -34,6 +34,7 @@ fn two_questions_remain_independent_and_chat_settles_only_its_thread() {
     };
     let dir = tempfile::tempdir().unwrap();
     let store = Store::new(dir.path());
+    store.import(&[]).unwrap();
     for (time, text) in [(1, "First?"), (2, "Second?")] {
         let report = Report::new(
             &serde_json::json!({"kind":"question", "summary":text}),
@@ -91,6 +92,7 @@ fn unread_is_new_incoming_only_and_opening_clears_the_dot() {
     panel.mark_seen("term:dvalin");
     assert!(!panel.unread("term:dvalin"));
     let mut reply = message("r", "Yes");
+    reply.kind = "reply".into();
     reply.from = "Karl".into();
     reply.to = "term:dvalin".into();
     panel.update(model(vec![
@@ -163,10 +165,7 @@ fn delivery_words_and_zero_age_are_explicit() {
         ("prompt", "Waits for the prompt above"),
         ("lost", "Waits until Dagny is raised"),
         ("dead", "Dagny is gone"),
-        (
-            "unverified",
-            "Stronghold cannot confirm this session. Answer in Chat instead.",
-        ),
+        ("unverified", "Stronghold cannot confirm this session."),
     ] {
         let d = serde_json::from_value(serde_json::json!({"id":"r", "at_ms":1,"stage":stage,"attempts":1,"retry_at_ms":0,"read_at_ms":null})).unwrap();
         assert_eq!(model::delivery(Some(&d), "Dagny"), words);
@@ -181,7 +180,7 @@ fn frame(
     dead: bool,
     events: Vec<egui::Event>,
 ) -> egui::FullOutput {
-    ctx.run_ui(
+    let mut output = ctx.run_ui(
         egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(
                 egui::Pos2::ZERO,
@@ -193,8 +192,11 @@ fn frame(
         |ui| {
             panel.show(ui, "term:dvalin", "Dvalin", dead, 20);
         },
-    )
+    );
+    output.textures_delta.clear();
+    output
 }
+
 #[test]
 fn digit_answers_the_open_thread_but_never_a_dead_dwarf() {
     let ctx = egui::Context::default();
@@ -227,13 +229,7 @@ fn digit_answers_the_open_thread_but_never_a_dead_dwarf() {
 fn notification_and_resumed_identity_keep_the_exact_thread() {
     let mut snapshot = Snapshot::default();
     snapshot.messages = vec![message("q1", "First?"), message("q2", "Second?")];
-    snapshot.links.push(crate::messages::Link {
-        old: "term:dvalin".into(),
-        new: "term:raised".into(),
-        old_session: None,
-        new_session: None,
-        at_ms: 20,
-    });
+    snapshot.links.push(serde_json::from_value(serde_json::json!({"old":"term:dvalin", "new":"term:raised", "old_session":null, "new_session":null, "at_ms":20})).unwrap());
     let model = Model::from_snapshot(snapshot);
     assert_eq!(
         model.notice("message:q1", "ignored"),
@@ -244,4 +240,286 @@ fn notification_and_resumed_identity_keep_the_exact_thread() {
         Some(("term:raised", "q2"))
     );
     assert_eq!(model.dwarf("term:dvalin").unwrap().waiting.len(), 2);
+}
+
+fn text_position(output: &egui::FullOutput, text: &str) -> Option<egui::Pos2> {
+    fn find(shape: &egui::Shape, text: &str) -> Option<egui::Pos2> {
+        match shape {
+            egui::Shape::Text(t) if t.galley.text() == text => {
+                Some(t.pos + t.galley.rect.center().to_vec2())
+            }
+            egui::Shape::Vec(shapes) => shapes.iter().find_map(|s| find(s, text)),
+            _ => None,
+        }
+    }
+    output.shapes.iter().find_map(|s| find(&s.shape, text))
+}
+fn click(panel: &mut Panel, ctx: &egui::Context, text: &str) {
+    let _ = frame(panel, ctx, false, vec![]);
+    let output = frame(panel, ctx, false, vec![]);
+    let pos = text_position(&output, text).unwrap_or_else(|| panic!("missing {text}"));
+    for pressed in [true, false] {
+        let _ = frame(
+            panel,
+            ctx,
+            false,
+            vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+    }
+}
+
+#[test]
+fn inbox_opens_in_place_and_next_keeps_the_other_question() {
+    let ctx = egui::Context::default();
+    crate::ui::theme::install(&ctx);
+    let mut panel = Panel::default();
+    let first = message("q1", "First?");
+    let second = message("q2", "Second?");
+    panel.update(model(vec![first.clone(), second.clone()]));
+    let _ = frame(&mut panel, &ctx, false, vec![]);
+    click(&mut panel, &ctx, "First?");
+    assert_eq!(panel.thread.as_deref(), Some("q1"));
+    let mut reply = message("r", "Yes");
+    reply.kind = "reply".into();
+    reply.from = "Karl".into();
+    reply.to = "term:dvalin".into();
+    reply.reply_to = Some("q1".into());
+    panel.update(model(vec![first, second, reply]));
+    click(&mut panel, &ctx, "Next");
+    assert_eq!(panel.thread.as_deref(), Some("q2"));
+    click(&mut panel, &ctx, "Back");
+    assert!(panel.thread.is_none());
+}
+
+#[test]
+fn send_anyway_is_only_an_eligible_single_message_action() {
+    let ctx = egui::Context::default();
+    crate::ui::theme::install(&ctx);
+    let mut panel = Panel::default();
+    let mut snapshot = Snapshot::default();
+    let mut reply = message("r", "Per order");
+    reply.kind = "reply".into();
+    reply.from = "Karl".into();
+    reply.to = "term:dvalin".into();
+    reply.reply_to = Some("q".into());
+    snapshot.messages = vec![message("q", "Which?"), reply];
+    let mut value = serde_json::json!({"id":"r", "at_ms":20, "stage":"unverified", "attempts":0, "retry_at_ms":0, "read_at_ms":null});
+    snapshot
+        .deliveries
+        .insert("r".into(), serde_json::from_value(value.clone()).unwrap());
+    panel.update(Arc::new(Model::from_snapshot(snapshot.clone())));
+    panel.open("term:dvalin", "q");
+    assert!(text_position(&frame(&mut panel, &ctx, false, vec![]), "Send anyway").is_none());
+    value["anyway"] = serde_json::json!({"target":{"handle":"dvalin", "agent":"codex", "incarnation_id":"fixture"},"worktree":"/tmp/fixture", "started":1,"approved_at":null,"attempted_at":null});
+    snapshot
+        .deliveries
+        .insert("r".into(), serde_json::from_value(value.clone()).unwrap());
+    panel.update(Arc::new(Model::from_snapshot(snapshot.clone())));
+    click(&mut panel, &ctx, "Send anyway");
+    click(&mut panel, &ctx, "Send anyway");
+    assert_eq!(
+        panel
+            .outbox
+            .iter()
+            .filter(|c| matches!(c, Command::SendAnyway(id) if id == "r"))
+            .count(),
+        1
+    );
+    assert!(text_position(&frame(&mut panel, &ctx, true, vec![]), "Send anyway").is_none());
+    panel.delivery_override_allowed = false;
+    assert!(text_position(&frame(&mut panel, &ctx, false, vec![]), "Send anyway").is_none());
+    panel.delivery_override_allowed = true;
+    for stage in [
+        "no_receipt",
+        "multiple_receipts",
+        "prompt",
+        "draft",
+        "dead",
+        "lost",
+        "closed_before_answer",
+    ] {
+        value["stage"] = stage.into();
+        snapshot
+            .deliveries
+            .insert("r".into(), serde_json::from_value(value.clone()).unwrap());
+        panel.update(Arc::new(Model::from_snapshot(snapshot.clone())));
+        assert!(
+            text_position(&frame(&mut panel, &ctx, false, vec![]), "Send anyway").is_none(),
+            "{stage}"
+        );
+    }
+}
+
+#[test]
+fn shared_closing_answer_is_visible_in_both_threads_and_old_reports_stay_finished() {
+    use std::io::Write;
+    let dir = tempfile::tempdir().unwrap();
+    let mut file = std::fs::File::create(dir.path().join(crate::messages::FILE)).unwrap();
+    let mut q1 = message("q1", "First?");
+    q1.at_ms = 1;
+    let mut q2 = message("q2", "Second?");
+    q2.at_ms = 2;
+    let reply = |id: &str, parent: &str| Message {
+        id: id.into(),
+        from: "Karl".into(),
+        to: "term:dvalin".into(),
+        kind: "reply".into(),
+        text: "Yes".into(),
+        reply_to: Some(parent.into()),
+        at_ms: 3,
+        ..Default::default()
+    };
+    let answer = Message {
+        id: "answer".into(),
+        reply_to: Some("r1".into()),
+        kind: "answer".into(),
+        at_ms: 4,
+        ..message("answer", "Both are done.")
+    };
+    for message in [
+        q1,
+        q2,
+        reply("r1", "q1"),
+        reply("r2", "q2"),
+        answer,
+        message("old", "Earlier?"),
+        message("closed", "Still waiting?"),
+    ] {
+        let mut value = serde_json::to_value(message).unwrap();
+        value["type"] = "message".into();
+        writeln!(file, "{value}").unwrap();
+    }
+    for record in [
+        serde_json::json!({"type":"joined","id":"answer","reply_to":"r2"}),
+        serde_json::json!({"type":"settled","id":"old","at_ms":5,"in_chat":false,"old":true}),
+        serde_json::json!({"type":"settled","id":"closed","at_ms":5,"in_chat":false,"unanswered":true}),
+    ] {
+        writeln!(file, "{record}").unwrap();
+    }
+    let model = Model::from_snapshot(crate::messages::Store::new(dir.path()).read().unwrap());
+    for id in ["q1", "q2"] {
+        let t = model.thread(id).unwrap();
+        assert_eq!(t.messages.last().unwrap().text, "Both are done.");
+        assert_eq!(t.state, State::Settled);
+    }
+    assert!(model.thread("old").unwrap().old);
+    assert!(model.thread("closed").unwrap().unanswered);
+    assert!(model.open.is_empty());
+}
+
+#[test]
+fn enter_sends_and_shift_enter_keeps_a_newline_in_the_thread_draft() {
+    let ctx = egui::Context::default();
+    crate::ui::theme::install(&ctx);
+    let mut panel = Panel::default();
+    panel.update(model(vec![message("q", "Which?")]));
+    panel.open("term:dvalin", "q");
+    panel.drafts.insert(
+        "q".into(),
+        Draft {
+            text: "First".into(),
+            ..Default::default()
+        },
+    );
+    let _ = frame(&mut panel, &ctx, false, vec![]);
+    ctx.memory_mut(|m| m.request_focus(input_id("q")));
+    let key = |modifiers| egui::Event::Key {
+        key: egui::Key::Enter,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers,
+    };
+    let _ = frame(&mut panel, &ctx, false, vec![key(egui::Modifiers::SHIFT)]);
+    assert!(panel.outbox.is_empty());
+    assert!(panel.drafts["q"].text.contains('\n'));
+    let _ = frame(&mut panel, &ctx, false, vec![key(egui::Modifiers::NONE)]);
+    assert!(
+        panel
+            .outbox
+            .iter()
+            .any(|c| matches!(c, Command::Send { parent: Some(id), .. } if id == "q"))
+    );
+}
+
+#[test]
+fn dropping_a_picture_queues_the_thread_path_without_reading_it_on_egui() {
+    #[derive(Debug)]
+    struct File;
+    impl egui::DroppedFile for File {
+        fn path(&self) -> &std::path::Path {
+            std::path::Path::new("/does-not-exist/receipt.png")
+        }
+        fn bytes(&self) -> Result<Vec<u8>, String> {
+            panic!("UI must not read dropped bytes")
+        }
+    }
+    let ctx = egui::Context::default();
+    crate::ui::theme::install(&ctx);
+    let mut panel = Panel::default();
+    panel.update(model(vec![message("q", "Which?")]));
+    panel.open("term:dvalin", "q");
+    let mut output = ctx.run_ui(
+        egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(560.0, 760.0),
+            )),
+            events: vec![egui::Event::PointerMoved(egui::pos2(200.0, 200.0))],
+            dropped_files: vec![Arc::new(File)],
+            ..Default::default()
+        },
+        |ui| panel.show(ui, "term:dvalin", "Dvalin", false, 20),
+    );
+    output.textures_delta.clear();
+    assert!(panel.outbox.iter().any(|c| matches!(c, Command::Attach { key, path } if key == "q" && path.ends_with("receipt.png"))));
+}
+
+#[test]
+fn removing_a_picture_keeps_the_reply_text() {
+    let ctx = egui::Context::default();
+    crate::ui::theme::install(&ctx);
+    let mut panel = Panel::default();
+    panel.update(model(vec![message("q", "Which?")]));
+    panel.open("term:dvalin", "q");
+    let path = PathBuf::from("receipt.png");
+    panel.image_ready(
+        &ctx,
+        path.clone(),
+        Ok(egui::ColorImage::filled([16, 16], egui::Color32::WHITE)),
+    );
+    panel.drafts.insert(
+        "q".into(),
+        Draft {
+            text: "Keep the words".into(),
+            pictures: vec![path],
+        },
+    );
+    click(&mut panel, &ctx, "Remove");
+    assert_eq!(panel.drafts["q"].text, "Keep the words");
+    assert!(panel.drafts["q"].pictures.is_empty());
+}
+
+#[test]
+fn a_long_answer_expands_in_place() {
+    let ctx = egui::Context::default();
+    crate::ui::theme::install(&ctx);
+    let mut panel = Panel::default();
+    let text =
+        "First line\nSecond line\nThird line\nFourth line\nFifth line\nSixth line\nLast detail";
+    panel.update(model(vec![message("q", text)]));
+    panel.open("term:dvalin", "q");
+    let before = frame(&mut panel, &ctx, false, vec![]);
+    assert!(text_position(&before, text).is_none());
+    click(&mut panel, &ctx, "Read more…");
+    let after = frame(&mut panel, &ctx, false, vec![]);
+    assert!(text_position(&after, text).is_some());
 }

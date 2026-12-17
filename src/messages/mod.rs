@@ -228,6 +228,17 @@ impl Snapshot {
                 .get(&message.id)
                 .is_some_and(|ids| ids.iter().any(|id| id == reply_id))
     }
+    /// Parents of a closing message, including the other inputs from its turn.
+    /// Lets cached readers index shared answers without scanning every reply.
+    pub fn answer_ids<'a>(&'a self, message: &'a Message) -> impl Iterator<Item = &'a str> {
+        message.reply_to.as_deref().into_iter().chain(
+            self.also_answers
+                .get(&message.id)
+                .into_iter()
+                .flatten()
+                .map(String::as_str),
+        )
+    }
     /// Only unanswered questions, blockers and todos belong in Needs you.
     pub fn is_open(&self, m: &Message) -> bool {
         m.requires_reply()

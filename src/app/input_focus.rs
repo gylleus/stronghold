@@ -55,6 +55,21 @@ fn focus_shortcut(
     if selected_input == Some(ui::chat::input_id()) {
         ui::terminal::focus_text_input_shortcut(ctx, ui::chat::input_id(), king_draft, false)
     } else {
+        if let Some(handle) = handle
+            && let Some(panel) = input.messages.as_ref().filter(|p| p.active)
+        {
+            let dwarf = format!("term:{handle}");
+            let key = panel.draft_key(&dwarf);
+            let id = panel.input_id(&dwarf);
+            if selected_input == Some(id) {
+                return ui::terminal::focus_text_input_shortcut(
+                    ctx,
+                    id,
+                    panel.drafts.get(&key).map_or("", |d| d.text.as_str()),
+                    false,
+                );
+            }
+        }
         let handle = handle.filter(|h| selected_input == Some(ui::terminal::input_id(h)));
         ui::terminal::focus_input_shortcut(ctx, handle, input)
     }
@@ -114,6 +129,13 @@ impl StrongholdApp {
                 .then(ui::chat::input_id);
         }
         let node = self.selected_node()?;
+        if !matches!(
+            node.kind,
+            crate::model::NodeKind::Envoy | crate::model::NodeKind::Subagent
+        ) && let Some(panel) = self.input.messages.as_ref().filter(|p| p.active)
+        {
+            return node.live.then(|| panel.input_id(node.id.as_str()));
+        }
         let terminal = node.terminal_handle.as_deref().and_then(|handle| {
             self.data
                 .as_ref()?

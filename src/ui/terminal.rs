@@ -668,6 +668,12 @@ pub fn terminal_panel(
     ui.add_space(space::XS);
 
     if messages_active(state, node) {
+        if let Some(panel) = state.messages.as_mut() {
+            panel.shortcuts_blocked = screen.is_some_and(|s| s.pending_prompt.is_some())
+                || sampled_pending.is_some()
+                || sampled_prompt.is_some();
+            panel.delivery_override_allowed = node.live && node.parked_at_ms.is_none();
+        }
         if let Some(pending) = screen
             .filter(|s| s.error.is_none())
             .and_then(|s| s.pending_prompt.as_deref())
@@ -1270,6 +1276,9 @@ fn overflow_menu(
                 .clicked()
         {
             state.show_scrollback = true;
+            if let Some(panel) = state.messages.as_mut() {
+                panel.active = false;
+            }
             ui.close();
         }
     });
@@ -2924,6 +2933,65 @@ mod tests {
                     0,
                 )
             });
+        }
+    }
+
+    #[test]
+    fn messages_is_first_and_default_only_for_dwarves() {
+        use crate::ui::test_util::texts;
+        for kind in [NodeKind::Worker, NodeKind::Envoy, NodeKind::King] {
+            let dwarf = node(kind, true, Some("messages-fixture"));
+            let mut state = InputPanelState::with_messages();
+            state.messages.as_mut().unwrap().ready = true;
+            let output = frame(|ui| {
+                terminal_panel(
+                    ui,
+                    &dwarf,
+                    None,
+                    PanelInput {
+                        review_rows: &[],
+                        state: &mut state,
+                        terminal: None,
+                        sampled_prompt: None,
+                        sampled_pending: None,
+                        prompt_transcript: None,
+                        conversation: None,
+                        names: &|_| None,
+                    },
+                    0,
+                );
+            });
+            let labels = texts(&output);
+            if kind == NodeKind::Worker {
+                assert!(
+                    labels.iter().position(|s| s == "Messages").unwrap()
+                        < labels.iter().position(|s| s == "Chat").unwrap()
+                );
+                assert!(labels.iter().any(|s| s == "No messages yet."));
+                crate::ui::test_util::click_label("Screen", |ui| {
+                    terminal_panel(
+                        ui,
+                        &dwarf,
+                        None,
+                        PanelInput {
+                            review_rows: &[],
+                            state: &mut state,
+                            terminal: None,
+                            sampled_prompt: None,
+                            sampled_pending: None,
+                            prompt_transcript: None,
+                            conversation: None,
+                            names: &|_| None,
+                        },
+                        0,
+                    )
+                });
+                assert!(!state.messages.as_ref().unwrap().active);
+                state.messages.as_mut().unwrap().select("term:another");
+                assert!(state.messages.as_ref().unwrap().active);
+            } else {
+                assert!(!labels.iter().any(|s| s == "Messages"));
+            }
         }
     }
 

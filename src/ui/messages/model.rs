@@ -12,6 +12,8 @@ pub struct Thread {
     pub preview: String,
     pub waiting: Option<String>,
     pub settled_in_chat: bool,
+    pub old: bool,
+    pub unanswered: bool,
 }
 
 #[derive(Debug, Default)]
@@ -51,8 +53,9 @@ impl Model {
         let answered: HashSet<_> = snapshot
             .messages
             .iter()
-            .filter_map(|m| m.reply_to.as_deref())
+            .flat_map(|m| snapshot.answer_ids(m))
             .collect();
+        let mut ancestry: HashMap<String, Vec<String>> = HashMap::new();
         // Memoize ancestry. A malformed cycle is isolated instead of hanging the reader.
         for m in &snapshot.messages {
             if let Some(id) = &m.report_id {
@@ -65,56 +68,71 @@ impl Model {
             }
             let dwarf = snapshot.latest(m.dwarf());
             model.aliases.insert(m.dwarf().into(), dwarf.clone());
-            let mut chain = Vec::new();
-            let mut root = m;
+            let mut stack = vec![m];
+            let mut roots = Vec::new();
             let mut visiting = HashSet::new();
-            let root_id = loop {
-                if let Some(id) = model.roots.get(&root.id) {
-                    break id.clone();
-                }
+            while let Some(root) = stack.pop() {
                 if !visiting.insert(&root.id) {
-                    break m.id.clone();
+                    continue;
                 }
-                chain.push(root.id.clone());
-                match root.reply_to.as_deref().and_then(|id| ids.get(id)) {
-                    Some(parent) => root = parent,
-                    None => break root.id.clone(),
+                if let Some(cached) = ancestry.get(&root.id) {
+                    roots.extend(cached.iter().cloned());
+                    continue;
                 }
-            };
-            for id in chain {
-                model.roots.insert(id, root_id.clone());
+                let parents: Vec<_> = snapshot
+                    .answer_ids(root)
+                    .filter_map(|id| ids.get(id).copied())
+                    .collect();
+                if parents.is_empty() {
+                    roots.push(root.id.clone());
+                } else {
+                    stack.extend(parents);
+                }
             }
+            if roots.is_empty() {
+                roots.push(m.id.clone());
+            }
+            roots.sort();
+            roots.dedup();
+            model.roots.insert(m.id.clone(), roots[0].clone());
+            ancestry.insert(m.id.clone(), roots.clone());
             let open = matches!(m.kind.as_str(), "question" | "blocked" | "todo")
                 && !snapshot.settled.contains_key(&m.id)
                 && !answered.contains(m.id.as_str());
             if open {
                 model.open.push(m.clone());
             }
-            let thread = model
-                .threads
-                .entry(root_id.clone())
-                .or_insert_with(|| Thread {
-                    id: root_id,
-                    dwarf: dwarf.clone(),
-                    messages: Vec::new(),
-                    state: State::Settled,
-                    title: String::new(),
-                    preview: String::new(),
-                    waiting: None,
-                    settled_in_chat: false,
-                });
-            if open {
-                thread.waiting = Some(m.id.clone());
-                thread.state = State::WaitsOnKarl;
-            } else if thread.state != State::WaitsOnKarl
-                && m.from == KARL
-                && !snapshot.settled.contains_key(&m.id)
-                && !answered.contains(m.id.as_str())
-            {
-                thread.state = State::WaitsOnDwarf;
+            for root_id in roots {
+                let thread = model
+                    .threads
+                    .entry(root_id.clone())
+                    .or_insert_with(|| Thread {
+                        id: root_id,
+                        dwarf: dwarf.clone(),
+                        messages: Vec::new(),
+                        state: State::Settled,
+                        title: String::new(),
+                        preview: String::new(),
+                        waiting: None,
+                        settled_in_chat: false,
+                        old: false,
+                        unanswered: false,
+                    });
+                if open {
+                    thread.waiting = Some(m.id.clone());
+                    thread.state = State::WaitsOnKarl;
+                } else if thread.state != State::WaitsOnKarl
+                    && m.from == KARL
+                    && !snapshot.settled.contains_key(&m.id)
+                    && !answered.contains(m.id.as_str())
+                {
+                    thread.state = State::WaitsOnDwarf;
+                }
+                thread.settled_in_chat |= snapshot.settled.get(&m.id).is_some_and(|s| s.in_chat);
+                thread.old |= snapshot.settled.get(&m.id).is_some_and(|s| s.old);
+                thread.unanswered |= snapshot.settled.get(&m.id).is_some_and(|s| s.unanswered);
+                thread.messages.push(m.clone());
             }
-            thread.settled_in_chat |= snapshot.settled.get(&m.id).is_some_and(|s| s.in_chat);
-            thread.messages.push(m.clone());
             if m.from != KARL {
                 model.dwarves.entry(dwarf).or_default().incoming += 1;
             }
@@ -134,6 +152,9 @@ impl Model {
         for thread in ordered.into_iter().rev() {
             thread.messages.sort_by_key(|m| m.at_ms);
             thread.title = line(&thread.messages[0].text);
+            if thread.title.is_empty() {
+                thread.title = "Picture".into();
+            }
             let last = &thread.messages.last().unwrap().text;
             thread.preview = if thread.messages.len() == 1 {
                 line(last.split_once('\n').map_or("", |(_, rest)| rest))
@@ -245,13 +266,13 @@ pub fn merge_needs(
         item.dismissed = dismissals.contains(&item);
         summary.items.push(item);
     }
-    summary.items.sort_by_key(|i| {
-        (
-            i.group,
-            !i.urgent,
-            i.since_ms.unwrap_or(i64::MAX),
-            i.key.clone(),
-        )
+    summary.items.sort_by(|a, b| {
+        (a.group, !a.urgent, a.since_ms.unwrap_or(i64::MAX), &a.key).cmp(&(
+            b.group,
+            !b.urgent,
+            b.since_ms.unwrap_or(i64::MAX),
+            &b.key,
+        ))
     });
     summary.urgent = summary
         .items
@@ -263,7 +284,7 @@ pub fn merge_needs(
 fn line(text: &str) -> String {
     text.lines()
         .find(|l| !l.trim().is_empty())
-        .unwrap_or("Picture")
+        .unwrap_or("")
         .chars()
         .take(180)
         .collect()
@@ -298,8 +319,13 @@ pub fn delivery(delivery: Option<&Delivery>, name: &str) -> String {
         Some(Stage::Lost) => format!("Waits until {name} is raised"),
         Some(Stage::Dead) => format!("{name} is gone"),
         Some(Stage::Waking) => format!("Wakes {name}"),
-        Some(Stage::Unverified) => {
-            "Stronghold cannot confirm this session. Answer in Chat instead.".into()
+        Some(Stage::Unverified) => "Stronghold cannot confirm this session.".into(),
+        Some(Stage::NoReceipt) => "Sent once. No session has confirmed receipt.".into(),
+        Some(Stage::MultipleReceipts) => {
+            "More than one session received this. The answer cannot be confirmed.".into()
+        }
+        Some(Stage::ClosedBeforeAnswer) => {
+            format!("{name} read this, then closed before answering.")
         }
         Some(Stage::Retry) => "Could not deliver yet. Will try again.".into(),
         Some(Stage::Interrupted) => {

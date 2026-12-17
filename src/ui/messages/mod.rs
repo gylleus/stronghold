@@ -38,6 +38,7 @@ pub enum Command {
         key: String,
     },
     Load(PathBuf),
+    SendAnyway(String),
     Chat {
         dwarf: String,
         text: String,
@@ -59,6 +60,9 @@ pub struct Panel {
     seen: HashMap<String, usize>,
     pub drafts: HashMap<String, Draft>,
     pub pending: HashMap<String, Draft>,
+    pub approving: HashSet<String>,
+    pub shortcuts_blocked: bool,
+    pub delivery_override_allowed: bool,
     pub outbox: Vec<Command>,
     pub paste_target: Option<(egui::Id, String)>,
     pub statuses_open: bool,
@@ -87,6 +91,9 @@ impl Default for Panel {
             seen: HashMap::new(),
             drafts: HashMap::new(),
             pending: HashMap::new(),
+            approving: HashSet::new(),
+            shortcuts_blocked: false,
+            delivery_override_allowed: true,
             outbox: Vec::new(),
             statuses_open: false,
             finished_open: false,
@@ -100,6 +107,15 @@ impl Default for Panel {
 }
 
 impl Panel {
+    pub fn draft_key(&self, dwarf: &str) -> String {
+        self.thread
+            .as_deref()
+            .and_then(|id| self.model.thread(id))
+            .map_or_else(|| format!("new:{dwarf}"), |t| t.id.clone())
+    }
+    pub fn input_id(&self, dwarf: &str) -> egui::Id {
+        input_id(&self.draft_key(dwarf))
+    }
     pub fn select(&mut self, dwarf: &str) {
         if self.selected != dwarf {
             self.selected = dwarf.into();
@@ -121,6 +137,13 @@ impl Panel {
                 .iter()
                 .map(|(id, d)| (id.clone(), d.incoming))
                 .collect();
+        }
+        // A resurrected terminal carries its read position with the history.
+        for (old, count) in self.seen.clone() {
+            self.seen
+                .entry(model.latest(&old).to_owned())
+                .and_modify(|seen| *seen = (*seen).max(count))
+                .or_insert(count);
         }
         self.model = model;
         self.ready = true;
@@ -186,4 +209,8 @@ impl Panel {
         self.mark_seen(dwarf);
         view::show(ui, self, dwarf, name, dead, now);
     }
+}
+
+pub fn input_id(key: &str) -> egui::Id {
+    egui::Id::new(("message-draft", key))
 }

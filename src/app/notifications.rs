@@ -507,7 +507,7 @@ impl StrongholdApp {
         old: &crate::ui::messages::Model,
         model: &crate::ui::messages::Model,
     ) {
-        self.notifications.center.history.mark_read_where(|entry| {
+        let changed = self.notifications.center.history.mark_read_where(|entry| {
             entry
                 .target
                 .as_deref()
@@ -516,6 +516,7 @@ impl StrongholdApp {
                     old.open.iter().any(|m| m.id == id) && !model.open.iter().any(|m| m.id == id)
                 })
         });
+        self.notifications.dirty |= changed > 0;
     }
 
     fn apply_notice_action(&mut self, action: NoticeAction) {
