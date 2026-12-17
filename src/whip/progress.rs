@@ -147,7 +147,7 @@ impl ProgressTracker {
         self.accepted_output
             .retain(|h, _| live.contains(h.as_str()));
         for term in &data.terminals {
-            let Some(out) = ts_ms(&term.last_output_at) else {
+            let Some(out) = term.activity_ms() else {
                 continue;
             };
             let echo = self
@@ -921,6 +921,26 @@ mod tests {
         // Retired by its coordinator, or a superseded dispatch.
         assert!(!reported("failed", Some("superseded by ctx_2"), "ctx_1"));
         assert!(!reported("failed", None, "ctx_old"));
+    }
+
+    #[test]
+    fn codex_repaints_do_not_hide_a_stall_or_nudge_a_silent_tool() {
+        use crate::orca::{AgentIdentity, CodexActivity};
+        use crate::whip::rules::{RuleContext, evaluate};
+        let now = T0 + 30 * MIN;
+        let mut data = clan(vec![task("t1", "dispatched")], vec![]);
+        data.terminals = vec![Terminal {
+            agent_identity: Some(AgentIdentity::Codex),
+            codex_report: Some(CodexActivity::Idle(T0 + MIN)),
+            ..terminal(WORKER, now)
+        }];
+        let report = ProgressTracker::new().update(&data, now);
+        assert_eq!(only_task(&report).last_progress_ms, Some(T0 + MIN));
+        let needs_input = Default::default();
+        let ctx = RuleContext::new(&needs_input);
+        assert_eq!(evaluate(&report, &data, &ctx, now).len(), 1);
+        data.terminals[0].codex_report = Some(CodexActivity::Working(T0 + MIN));
+        assert!(evaluate(&report, &data, &ctx, now).is_empty());
     }
 
     #[test]

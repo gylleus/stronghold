@@ -190,7 +190,7 @@ fn plan_node(
     let warn = (node.state == NodeState::NeedsInput).then(|| NEEDS_INPUT_WARNING.to_string());
     let output_idle = data
         .terminal(&handle)
-        .and_then(|t| t.last_output_at.as_ref()?.epoch_ms())
+        .and_then(|t| t.activity_ms())
         .map_or(0, |out| now_ms - out);
     let (targets, via, text) = match (node.kind, &node.run_id) {
         (NodeKind::Worker, Some(run_id)) if live_dispatch(node) => {

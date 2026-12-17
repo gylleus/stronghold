@@ -938,7 +938,7 @@ fn terminal_node(
         agent: terminal.effective_identity().cloned(),
         worktree_path: terminal.worktree_path.clone(),
         branch: terminal.branch_name().map(str::to_string),
-        last_output_ms: terminal.last_output_at.as_ref().and_then(|t| t.epoch_ms()),
+        last_output_ms: terminal.activity_ms(),
         preview: terminal.preview.clone(),
         state: derive_state(&inputs),
         worker_state: None,
