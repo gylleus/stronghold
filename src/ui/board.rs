@@ -6,8 +6,10 @@ pub mod owner;
 mod reader;
 #[cfg(test)]
 mod tests;
+pub mod thread;
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
+use std::path::PathBuf;
 
 use eframe::egui::{
     self, DragAndDrop, Id, Rect, Response, Sense, Stroke, Ui, UiBuilder, pos2, vec2,
@@ -18,7 +20,8 @@ use crate::ui::tokens::{self, Tone, radius, space, ty};
 use crate::ui::{icons, kit, widgets};
 use editor::{Editor, Outcome};
 pub use owner::Roster;
-use reader::{Read, Reader};
+use reader::{Read, Reader, Talk};
+pub use thread::{CardMessage, Draft};
 
 /// Lanes share the width down to this, then the board scrolls sideways.
 const LANE_MIN_WIDTH: f32 = 210.0;
@@ -46,6 +49,13 @@ pub enum Action {
     },
     /// Opens the owner: its conversation, or its Graveyard entry.
     OpenOwner(Owner),
+    /// Saves a comment on the card; the app delivers it as the card's lane and owner allow.
+    Comment {
+        card: CardId,
+        draft: Draft,
+    },
+    /// Opens a picture in the file viewer.
+    OpenFile(PathBuf),
 }
 
 /// The card dialog: reading a card, or the form.
@@ -62,11 +72,32 @@ pub struct BoardView {
     /// Show only cards with one of these tags; empty shows all.
     filter: BTreeSet<String>,
     opened: Option<Opened>,
+    /// Comments being written, by card, kept while their card is closed.
+    drafts: HashMap<CardId, Draft>,
 }
 
 impl BoardView {
+    /// The card open for reading, whose thread [`Self::show`] wants.
+    pub fn open_card(&self) -> Option<CardId> {
+        match &self.opened {
+            Some(Opened::Reading(reader)) => Some(reader.card),
+            _ => None,
+        }
+    }
+
+    /// A comment couldn't be saved: it goes back in its card's comment box, with why.
+    pub fn comment_failed(&mut self, card: CardId, mut draft: Draft, error: String) {
+        let typed = self.drafts.remove(&card).unwrap_or_default();
+        if !typed.text.trim().is_empty() {
+            draft.text = format!("{}\n{}", draft.text, typed.text);
+        }
+        draft.pictures.extend(typed.pictures);
+        draft.error = Some(error);
+        self.drafts.insert(card, draft);
+    }
+
     /// `board` is the error when the saved board couldn't be read, `repos` are offered as tags,
-    /// and `roster` finds cards' owners.
+    /// `roster` finds cards' owners, and `thread` is the [`Self::open_card`]'s messages.
     pub fn show(
         &mut self,
         ui: &mut Ui,
@@ -74,6 +105,7 @@ impl BoardView {
         repos: &BTreeSet<String>,
         save_error: Option<&str>,
         roster: &Roster<'_>,
+        thread: &[CardMessage],
     ) -> Option<Action> {
         ui.spacing_mut().item_spacing.y = space::MD;
         let mut new_card_in = None;
@@ -169,11 +201,11 @@ impl BoardView {
                 ))));
             }
         }
-        let dialog = self.dialog(ui.ctx(), board, repos, roster);
-        if matches!(dialog, Some(Action::OpenOwner(_)))
-            || matches!(action, Some(Action::OpenOwner(_)))
-        {
-            // The dwarf opens in the panes, which a focused Board covers.
+        let dialog = self.dialog(ui.ctx(), board, repos, roster, thread);
+        let elsewhere =
+            |a: &Option<Action>| matches!(a, Some(Action::OpenOwner(_) | Action::OpenFile(_)));
+        if elsewhere(&dialog) || elsewhere(&action) {
+            // The dwarf or the file opens in the panes, which a focused Board covers.
             self.focused = false;
         }
         dialog.or(action)
@@ -186,11 +218,16 @@ impl BoardView {
         board: &Board,
         repos: &BTreeSet<String>,
         roster: &Roster<'_>,
+        thread: &[CardMessage],
     ) -> Option<Action> {
         match self.opened.as_mut()? {
             Opened::Reading(reader) => {
                 let card = reader.card;
-                match reader.show(ctx, board, roster)? {
+                let talk = Talk {
+                    thread,
+                    draft: self.drafts.entry(card).or_default(),
+                };
+                match reader.show(ctx, board, roster, talk)? {
                     Read::Close => self.opened = None,
                     Read::Edit => {
                         let card = board.card(card)?;
@@ -208,6 +245,11 @@ impl BoardView {
                         self.opened = None;
                         return Some(Action::OpenOwner(owner));
                     }
+                    Read::Comment => {
+                        let draft = self.drafts.remove(&card)?;
+                        return Some(Action::Comment { card, draft });
+                    }
+                    Read::OpenFile(path) => return Some(Action::OpenFile(path)),
                 }
                 None
             }

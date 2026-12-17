@@ -53,8 +53,8 @@ impl AppBoard {
             Action::Move { card, lane, before } => board.move_card(card, &lane, before, by, now_ms),
             Action::Delete(id) => board.delete(id).map(|()| true),
             Action::Assign { card, owner } => board.assign(card, owner, by, now_ms),
-            // The app opens the dwarf; the board doesn't change.
-            Action::OpenOwner(_) => Ok(false),
+            // The app opens the dwarf or file, and saves comments; the board doesn't change.
+            Action::OpenOwner(_) | Action::OpenFile(_) | Action::Comment { .. } => Ok(false),
         };
         match changed {
             Ok(true) => self.save_error = save(board, &self.path),
@@ -364,6 +364,7 @@ impl StrongholdApp {
             &repos,
             board.save_error.as_deref(),
             &roster,
+            &[],
         );
         match action {
             Some(Action::OpenOwner(owner)) => {
@@ -374,6 +375,14 @@ impl StrongholdApp {
                     owner.terminal.as_deref(),
                 );
                 self.open_dwarf_at(to);
+            }
+            Some(Action::OpenFile(path)) => {
+                let at = crate::file_paths::Location { path, line: None };
+                crate::ui::file_viewer::request_open(ui.ctx(), at);
+            }
+            Some(Action::Comment { card, draft }) => {
+                let why = "Not saved: comments need the message store, which isn't in this build";
+                board.view.comment_failed(card, draft, why.to_owned());
             }
             Some(action) => board.apply(action, now_ms),
             None => {}

@@ -1,11 +1,13 @@
 //! An opened card, for reading: direction B in `docs/board-design.md`. The title runs across the
-//! top; the brief is on the left; the assignee, the lane and the folded details sit in a side
-//! panel on the right, so the brief is in view as soon as the card opens. Below [`NARROW`] the
-//! side panel becomes one row under the title. The pencil opens the edit form.
+//! top; the brief and the card's thread are on the left, with the comment box under them; the
+//! assignee, the lane and the folded details sit in a side panel on the right, so the
+//! conversation is in view as soon as the card opens. Below [`NARROW`] the side panel becomes one
+//! row under the title. The pencil opens the edit form.
 
 use eframe::egui::{self, Align, Id, Layout, Margin, Rect, Sense, Ui, pos2, vec2};
 
 use super::owner::{self, Roster};
+use super::thread::{self, CardMessage, Compose, Draft};
 use crate::board::{Board, Card, CardId, Change, Event, Owner};
 use crate::ui::automations::format_time;
 use crate::ui::tokens::{self, Tone, height, radius, space, ty};
@@ -21,6 +23,8 @@ pub(super) const NARROW: f32 = 760.0;
 const CHROME: f32 = 120.0;
 /// The width of a detail's name.
 const KEY_WIDTH: f32 = 72.0;
+/// Lines of the brief shown above a thread, until "Show more".
+const BRIEF_LINES: usize = 4;
 
 /// What the reader asks for.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -32,12 +36,26 @@ pub(super) enum Read {
     Assign(Option<Owner>),
     /// Open the owner: its conversation, or its Graveyard entry.
     Open(Owner),
+    /// Send the draft.
+    Comment,
+    /// Open a picture in the file viewer.
+    OpenFile(std::path::PathBuf),
+}
+
+/// The card's conversation: its thread, and the comment being written.
+pub(super) struct Talk<'a> {
+    pub thread: &'a [CardMessage],
+    pub draft: &'a mut Draft,
 }
 
 pub(super) struct Reader {
     pub card: CardId,
     /// More details is unfolded.
     details: bool,
+    /// The whole brief shows over a thread.
+    brief_open: bool,
+    /// How tall the scrolling body may grow, this frame.
+    max_height: f32,
 }
 
 impl Reader {
@@ -45,6 +63,8 @@ impl Reader {
         Self {
             card,
             details: false,
+            brief_open: false,
+            max_height: 0.0,
         }
     }
 
@@ -53,13 +73,14 @@ impl Reader {
         ctx: &egui::Context,
         board: &Board,
         roster: &Roster<'_>,
+        mut talk: Talk<'_>,
     ) -> Option<Read> {
         let Some(card) = board.card(self.card) else {
             return Some(Read::Close);
         };
         let screen = ctx.content_rect();
         let width = WIDTH.min(screen.width() - space::HUGE).max(280.0);
-        let max_height = (screen.height() - CHROME).max(160.0);
+        self.max_height = (screen.height() - CHROME).max(240.0);
         let mut read = None;
         let modal = egui::Modal::new(Id::new("board-card-reader"))
             .frame(kit::window_frame(ctx))
@@ -68,9 +89,9 @@ impl Reader {
                 ui.spacing_mut().item_spacing.y = 0.0;
                 read = header(ui, card);
                 let body = if width >= NARROW {
-                    self.wide(ui, card, board, roster, max_height)
+                    self.wide(ui, card, board, roster, &mut talk)
                 } else {
-                    self.narrow(ui, card, board, roster, max_height)
+                    self.narrow(ui, card, board, roster, &mut talk)
                 };
                 read = read.take().or(body);
             });
@@ -80,14 +101,14 @@ impl Reader {
         read
     }
 
-    /// The brief on the left; the side panel on the right, on the canvas colour.
+    /// The conversation on the left; the side panel on the right, on the canvas colour.
     fn wide(
         &mut self,
         ui: &mut Ui,
         card: &Card,
         board: &Board,
         roster: &Roster<'_>,
-        max_height: f32,
+        talk: &mut Talk<'_>,
     ) -> Option<Read> {
         let t = tokens::of(ui);
         let mut read = None;
@@ -95,13 +116,16 @@ impl Reader {
         let full = ui.max_rect().x_range();
         let rail_bg = ui.painter().add(egui::Shape::Noop);
         let left_width = full.span() - RAIL;
+        let max_height = self.max_height;
         ui.horizontal_top(|ui| {
             ui.spacing_mut().item_spacing.x = 0.0;
-            column(ui, "board-card-brief", left_width, max_height, |ui| {
-                brief(ui, card);
+            let left = Layout::top_down(Align::Min);
+            ui.allocate_ui_with_layout(vec2(left_width, max_height), left, |ui| {
+                ui.set_width(left_width);
+                read = self.conversation(ui, card, roster, talk, |_| {});
             });
             column(ui, "board-card-side", RAIL, max_height, |ui| {
-                read = self.side(ui, card, board, roster);
+                read = read.take().or(self.side(ui, card, board, roster));
             });
         });
         let rail = Rect::from_min_max(
@@ -160,18 +184,19 @@ impl Reader {
         read
     }
 
-    /// The side panel as one row under the title, then the details when open, then the brief.
+    /// The side panel as one row under the title, then the details when open, then the
+    /// conversation.
     fn narrow(
         &mut self,
         ui: &mut Ui,
         card: &Card,
         board: &Board,
         roster: &Roster<'_>,
-        max_height: f32,
+        talk: &mut Talk<'_>,
     ) -> Option<Read> {
         let mut read = None;
-        let width = ui.available_width();
-        column(ui, "board-card-narrow", width, max_height, |ui| {
+        let mut details = self.details;
+        let top = |ui: &mut Ui| {
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing = vec2(space::SM, space::SM);
                 let chip = owner::chip(ui, roster, card.owner.as_ref());
@@ -191,7 +216,7 @@ impl Reader {
                     read = Some(Read::Assign(pick));
                 }
                 read = read.take().or(lane(ui, card, board, 170.0));
-                let caret = if self.details {
+                let caret = if details {
                     icons::CARET_DOWN
                 } else {
                     icons::CARET_RIGHT
@@ -202,17 +227,121 @@ impl Reader {
                     .show(ui)
                     .clicked()
                 {
-                    self.details = !self.details;
+                    details = !details;
                 }
             });
-            if self.details {
+            if details {
                 ui.add_space(space::MD);
                 facts(ui, card, board);
             }
             ui.add_space(space::LG);
-            brief(ui, card);
-        });
+        };
+        let talked = self.conversation(ui, card, roster, talk, top);
+        self.details = details;
+        talked.or(read)
+    }
+
+    /// `top`, the brief and the thread, scrolling, with the comment box under them.
+    fn conversation(
+        &mut self,
+        ui: &mut Ui,
+        card: &Card,
+        roster: &Roster<'_>,
+        talk: &mut Talk<'_>,
+        top: impl FnOnce(&mut Ui),
+    ) -> Option<Read> {
+        let mut read = None;
+        let thread = talk.thread;
+        let pictures = if talk.draft.pictures.is_empty() {
+            0.0
+        } else {
+            32.0
+        };
+        let error = if talk.draft.error.is_some() {
+            20.0
+        } else {
+            0.0
+        };
+        let room = 64.0 + pictures + error;
+        egui::ScrollArea::vertical()
+            .id_salt(("board-card-talk", card.id))
+            .max_height(self.max_height - room)
+            .auto_shrink([false, true])
+            .stick_to_bottom(true)
+            .show(ui, |ui| {
+                padded(ui, |ui| {
+                    top(ui);
+                    self.brief(ui, card, !thread.is_empty());
+                    if !thread.is_empty() {
+                        ui.add_space(space::XL);
+                        if let Some(path) = thread::messages(ui, roster, thread) {
+                            read = Some(Read::OpenFile(path));
+                        }
+                    }
+                });
+            });
+        egui::Frame::new()
+            .inner_margin(Margin {
+                left: space::XL as i8,
+                right: space::XL as i8,
+                top: 0,
+                bottom: space::XL as i8,
+            })
+            .show(ui, |ui| {
+                let id = Id::new(("board-card-comment", card.id));
+                let hint = thread::placeholder(card);
+                match thread::composer(ui, id, talk.draft, &hint) {
+                    Some(Compose::Send) => read = Some(Read::Comment),
+                    Some(Compose::Open(path)) => read = Some(Read::OpenFile(path)),
+                    None => {}
+                }
+            });
         read
+    }
+
+    /// The card's description: whole, or its first [`BRIEF_LINES`] over a thread until "Show
+    /// more".
+    fn brief(&mut self, ui: &mut Ui, card: &Card, cut: bool) {
+        let t = tokens::of(ui);
+        egui::Frame::new()
+            .fill(t.p.sunken)
+            .corner_radius(radius::LG)
+            .inner_margin(Margin::symmetric(14, 12))
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.spacing_mut().item_spacing.y = space::XS;
+                kit::caption(ui, "Brief");
+                if card.description.is_empty() {
+                    let empty = "No brief yet. The pencil adds one.";
+                    kit::text(ui, empty, ty::BODY, t.p.text_tertiary);
+                    return;
+                }
+                if !cut || self.brief_open {
+                    kit::text(ui, &card.description, ty::BODY, t.p.text_secondary);
+                    if cut && link(ui, "Show less") {
+                        self.brief_open = false;
+                    }
+                    return;
+                }
+                let width = ui.available_width();
+                let color = t.p.text_secondary;
+                // Paragraphs close up, so the lines shown are all text.
+                let text = card
+                    .description
+                    .lines()
+                    .filter(|l| !l.trim().is_empty())
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                let mut job = kit::job(ui.ctx(), &text, ty::BODY, color, width);
+                job.wrap.max_rows = BRIEF_LINES;
+                job.wrap.overflow_character = Some('…');
+                let galley = ui.painter().layout_job(job);
+                let elided = galley.elided;
+                ui.add(egui::Label::new(galley));
+                if elided && link(ui, "Show more") {
+                    self.brief_open = true;
+                }
+            });
     }
 
     /// "More details", and what it holds in one line while folded.
@@ -299,49 +428,37 @@ fn header(ui: &mut Ui, card: &Card) -> Option<Read> {
 
 /// A column `width` wide, padded, that scrolls past `max_height`.
 fn column(ui: &mut Ui, salt: &str, width: f32, max_height: f32, body: impl FnOnce(&mut Ui)) {
-    ui.allocate_ui_with_layout(
-        vec2(width, max_height),
-        Layout::top_down(Align::Min),
-        |ui| {
-            ui.set_width(width);
-            egui::ScrollArea::vertical()
-                .id_salt(salt)
-                .max_height(max_height)
-                .auto_shrink([false, true])
-                .show(ui, |ui| {
-                    egui::Frame::new()
-                        .inner_margin(Margin::same(space::XL as i8))
-                        .show(ui, |ui| {
-                            ui.set_width(ui.available_width());
-                            body(ui);
-                        });
-                });
-        },
-    );
+    let layout = Layout::top_down(Align::Min);
+    ui.allocate_ui_with_layout(vec2(width, max_height), layout, |ui| {
+        ui.set_width(width);
+        egui::ScrollArea::vertical()
+            .id_salt(salt)
+            .max_height(max_height)
+            .auto_shrink([false, true])
+            .show(ui, |ui| padded(ui, body));
+    });
 }
 
-/// The card's description, whole.
-fn brief(ui: &mut Ui, card: &Card) {
-    let t = tokens::of(ui);
+/// `body` with the dialog's padding, full width.
+fn padded(ui: &mut Ui, body: impl FnOnce(&mut Ui)) {
     egui::Frame::new()
-        .fill(t.p.sunken)
-        .corner_radius(radius::LG)
-        .inner_margin(Margin::symmetric(14, 12))
+        .inner_margin(Margin::same(space::XL as i8))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
-            ui.spacing_mut().item_spacing.y = space::XS;
-            kit::caption(ui, "Brief");
-            if card.description.is_empty() {
-                kit::text(
-                    ui,
-                    "No brief yet. The pencil adds one.",
-                    ty::BODY,
-                    t.p.text_tertiary,
-                );
-            } else {
-                kit::text(ui, &card.description, ty::BODY, t.p.text_secondary);
-            }
+            body(ui);
         });
+}
+
+/// A small text button in the accent colour; whether it was clicked.
+fn link(ui: &mut Ui, text: &str) -> bool {
+    let t = tokens::of(ui);
+    let font = ty::SMALL.weight(tokens::Weight::Medium);
+    let galley = kit::galley(ui, text, font, t.p.accent_text);
+    let (rect, response) = ui.allocate_exact_size(galley.size(), Sense::click());
+    ui.painter().galley(rect.min, galley, t.p.text);
+    response
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+        .clicked()
 }
 
 /// The lane as a select: picking one moves the card to its bottom.

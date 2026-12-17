@@ -17,6 +17,8 @@ struct Run {
     clan: ClanSnapshot,
     plot: Plot,
     width: f32,
+    /// The open card's messages, as the app would give them.
+    thread: Vec<CardMessage>,
 }
 
 impl Run {
@@ -41,6 +43,7 @@ impl Run {
             clan: ClanSnapshot::default(),
             plot: Plot::default(),
             width: 1600.0,
+            thread: Vec::new(),
         }
     }
 
@@ -85,9 +88,10 @@ impl Run {
         let mut output = self.ctx.run_ui(input, |ui| {
             egui::CentralPanel::default().show(ui, |ui| {
                 let board = self.board.as_ref().map_err(String::as_str);
+                let thread = &self.thread;
                 got = got
                     .take()
-                    .or(self.view.show(ui, board, &repos, None, &roster));
+                    .or(self.view.show(ui, board, &repos, None, &roster, thread));
             });
         });
         output.textures_delta.clear();
@@ -114,7 +118,7 @@ impl Run {
             Action::Assign { card, owner } => {
                 board.assign(card, owner, Actor::User, 2).unwrap();
             }
-            Action::OpenOwner(_) => {}
+            Action::OpenOwner(_) | Action::OpenFile(_) | Action::Comment { .. } => {}
         }
     }
 
@@ -483,6 +487,7 @@ fn a_failed_save_is_shown() {
             &BTreeSet::new(),
             Some("disk full"),
             &Roster::default(),
+            &[],
         );
     });
     output.textures_delta.clear();
@@ -544,4 +549,173 @@ fn saving_an_edit_keeps_a_move_an_agent_made_while_the_dialog_was_open() {
     let card = &run.board.as_ref().unwrap().cards()[0];
     assert_eq!(card.lane, "in_review");
     assert_eq!(card.labels, BTreeSet::from(["needs-qa".to_owned()]));
+}
+
+fn message(id: &str, author: thread::Author, text: &str) -> CardMessage {
+    CardMessage {
+        id: id.into(),
+        at_ms: 1_764_600_000_000,
+        author,
+        text: text.into(),
+        pictures: Vec::new(),
+        report: None,
+        answers: None,
+        receipt: None,
+    }
+}
+
+fn ulf() -> Owner {
+    Owner {
+        name: "Ulf Lanewright".into(),
+        terminal: Some("term_ulf".into()),
+    }
+}
+
+#[test]
+fn a_comment_is_typed_and_sent_with_command_enter() {
+    let mut run = Run::new(&[("Fix login", "in_progress", &[])]);
+    run.dwarf("term_ulf", "Ulf Lanewright", NodeState::Working);
+    let board = run.board.as_mut().unwrap();
+    board
+        .assign(CardId(1), Some(ulf()), Actor::King, 2)
+        .unwrap();
+    run.click("Fix login");
+    run.click_last("Comment to Ulf. Drop pictures here");
+    run.frame(vec![Event::Text("Make the empty state quieter".into())]);
+    run.key(Key::Enter, Modifiers::COMMAND);
+    let Ok([Action::Comment { card, draft }]) = <[Action; 1]>::try_from(run.actions.clone()) else {
+        panic!("{:?}", run.actions)
+    };
+    assert_eq!(card, CardId(1));
+    assert_eq!(draft.text, "Make the empty state quieter");
+    assert!(run.shows("BRIEF"), "the card stays open");
+    assert!(
+        !run.shows("Make the empty state quieter"),
+        "the box is empty again"
+    );
+    // A comment the app couldn't save comes back, with why.
+    run.view
+        .comment_failed(CardId(1), draft.clone(), "disk full".into());
+    assert!(run.shows("Make the empty state quieter") && run.shows("disk full"));
+}
+
+#[test]
+fn a_draft_waits_while_its_card_is_closed() {
+    let mut run = Run::new(&[("Fix login", "todo", &[])]);
+    run.click("Fix login");
+    run.click_last("Comment. It's saved for whoever starts the card");
+    run.frame(vec![Event::Text("Half a thought".into())]);
+    run.key(Key::Escape, Modifiers::NONE);
+    run.key(Key::Escape, Modifiers::NONE);
+    assert!(!run.shows("BRIEF"));
+    run.click("Fix login");
+    assert!(run.shows("Half a thought"));
+    assert!(run.actions.is_empty());
+}
+
+#[test]
+fn the_comment_box_says_who_gets_the_comment() {
+    let card = |lane: &str, owner: Option<Owner>| {
+        let mut board = Board::default();
+        let draft = CardDraft {
+            title: "a".into(),
+            lane: lane.into(),
+            ..Default::default()
+        };
+        let id = board.create(draft, Actor::User, 1).unwrap();
+        board.assign(id, owner, Actor::User, 1).unwrap();
+        thread::placeholder(board.card(id).unwrap())
+    };
+    assert_eq!(
+        card("in_review", Some(ulf())),
+        "Comment to Ulf. Drop pictures here"
+    );
+    assert_eq!(
+        card("in_progress", None),
+        "Comment. It waits until the card has an owner"
+    );
+    assert_eq!(
+        card("todo", Some(ulf())),
+        "Comment. It's saved for whoever starts the card"
+    );
+    assert_eq!(
+        card("done", Some(ulf())),
+        "Note. The card is done, so it isn't sent"
+    );
+}
+
+#[test]
+fn the_thread_shows_answers_reports_and_receipts_under_a_shorter_brief() {
+    let mut run = Run::new(&[("Fix login", "in_progress", &[])]);
+    run.dwarf("term_ulf", "Ulf Lanewright", NodeState::Working);
+    let board = run.board.as_mut().unwrap();
+    board
+        .assign(CardId(1), Some(ulf()), Actor::King, 2)
+        .unwrap();
+    let base = CardDraft::from(&board.cards()[0]);
+    let long: Vec<String> = (1..=12)
+        .map(|i| format!("Line {i} of the brief."))
+        .collect();
+    let draft = CardDraft {
+        description: long.join("\n"),
+        ..base.clone()
+    };
+    board
+        .update(CardId(1), &base, draft, Actor::User, 2)
+        .unwrap();
+    let mut comment = message("M-1", thread::Author::You, "Make the empty state quieter");
+    comment.receipt = Some("Read 16:12".into());
+    let mut answer = message(
+        "M-2",
+        thread::Author::Dwarf(ulf()),
+        "Done, it's quieter now.",
+    );
+    answer.answers = Some(("M-1".into(), "Make the empty state quieter".into()));
+    let mut report = message(
+        "M-3",
+        thread::Author::Dwarf(ulf()),
+        "Shall I also hide the icon?",
+    );
+    report.report = Some(thread::Report::Question);
+    report.answers = Some(("M-1".into(), "Make the empty state quieter".into()));
+    run.thread = vec![comment, answer, report];
+    run.click("Fix login");
+    let shown = texts(&run.settle()).join("\n");
+    for text in [
+        "Done, it's quieter now.",
+        "Question",
+        "Shall I also hide the icon?",
+        "Ulf Lanewright",
+        // Only a cut brief offers more.
+        "Show more",
+    ] {
+        assert!(shown.contains(text), "{text} in {shown}");
+    }
+    assert!(shown.contains("Read 16:12"), "{shown}");
+    // The answer right under the comment needs no quote; the later report does.
+    let quotes = texts(&run.settle())
+        .iter()
+        .filter(|t| t.as_str() == "Make the empty state quieter")
+        .count();
+    assert_eq!(quotes, 2, "the comment, and the report's quote");
+    run.click_last("Show more");
+    assert!(run.shows("Show less"));
+}
+
+#[test]
+fn dropped_files_over_the_limit_or_missing_are_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let small = dir.path().join("shot.png");
+    std::fs::write(&small, b"png").unwrap();
+    let big = dir.path().join("huge.mov");
+    let file = std::fs::File::create(&big).unwrap();
+    file.set_len(thread::MAX_FILE_BYTES + 1).unwrap();
+    let mut draft = Draft::default();
+    draft.add_files([small.clone(), small.clone()]);
+    assert_eq!(draft.pictures, std::slice::from_ref(&small));
+    draft.add_files([big]);
+    assert_eq!(draft.error.as_deref(), Some("huge.mov is over 20 MB"));
+    draft.add_files([dir.path().join("gone.png")]);
+    assert_eq!(draft.error.as_deref(), Some("gone.png isn't a file"));
+    assert_eq!(draft.pictures, [small]);
 }

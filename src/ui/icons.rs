@@ -77,6 +77,7 @@ pub const SCROLL: char = '\u{eb7a}';
 pub const WAVE: char = '\u{e580}';
 pub const PENCIL: char = '\u{e3b4}';
 pub const GHOST: char = '\u{e62a}';
+pub const IMAGE: char = '\u{e2ca}';
 
 fn icon_family() -> FontFamily {
     FontFamily::Name(FAMILY_NAME.into())
