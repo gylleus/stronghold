@@ -24,6 +24,7 @@ pub(super) struct Receipt {
     pub end: Option<TurnEvent>,
     pub reports: Vec<String>,
     pub ended_at: Option<i64>,
+    pub answer_key: Option<String>,
 }
 
 fn text(v: &Value) -> Option<String> {
@@ -119,20 +120,17 @@ impl Cursor {
         let mut line = String::new();
         let mut turn = None;
         let mut last_time = None;
-        let mut mirror = None;
+        let mut position = start;
         loop {
             line.clear();
             if reader.read_line(&mut line)? == 0 {
                 break;
             }
+            position += line.len() as u64;
             if !line.ends_with('\n') {
                 return Ok(receipt);
             }
             let Ok(v) = serde_json::from_str::<Value>(&line) else {
-                if receipt.read_at.is_some() {
-                    receipt.end = Some(TurnEvent::Aborted);
-                    break;
-                }
                 continue;
             };
             if v["isSidechain"] == true {
@@ -152,16 +150,17 @@ impl Cursor {
                 .as_str()
                 .or_else(|| (typ == "session_meta").then(|| p["id"].as_str()).flatten())
                 .is_some_and(|id| id != self.session);
-            let boundary = foreign
-                || v["isCompactSummary"] == true
-                || v["subtype"] == "compact_boundary"
-                || typ == "compacted"
-                || event == "context_compacted";
-            if boundary {
+            if foreign {
                 if receipt.read_at.is_some() {
                     receipt.end = Some(TurnEvent::Aborted);
-                    break;
                 }
+                break;
+            }
+            if v["isCompactSummary"] == true
+                || v["subtype"] == "compact_boundary"
+                || typ == "compacted"
+                || event == "context_compacted"
+            {
                 continue;
             }
             if v["isMeta"] == true || p["channel"] == "analysis" || p["phase"] == "commentary" {
@@ -180,39 +179,20 @@ impl Cursor {
                 }
                 continue;
             }
-            if let Some(input) = prompt(&v) {
-                let matched = matches_prompt(&input, needle, matches!(typ, "user" | "attachment"));
-                if receipt.read_at.is_none() {
-                    if !matched
-                        || at.is_some_and(|t| t < since)
-                        || (start == 0 && self.offset != 0 && at.is_none())
-                    {
-                        continue;
-                    }
-                    receipt.queued = false;
-                    receipt.started_at = at;
-                    receipt.read_at = Some(at.unwrap_or(now));
-                    mirror = Some(typ.to_owned());
-                    if tid.is_some() {
-                        turn = tid.map(str::to_owned);
-                    }
-                } else if matched
-                    && matches!(
-                        (mirror.as_deref(), typ),
-                        (Some("event_msg"), "response_item")
-                            | (Some("response_item"), "event_msg")
-                            | (Some("attachment"), "user")
-                    )
+            if receipt.read_at.is_none()
+                && let Some(input) = prompt(&v)
+            {
+                if !matches_prompt(&input, needle, matches!(typ, "user" | "attachment"))
+                    || at.is_some_and(|t| t < since)
+                    || (start == 0 && self.offset != 0 && at.is_none())
                 {
-                    // Two representations of one Codex input.
-                    mirror = None;
-                    if tid.is_some() {
-                        turn = tid.map(str::to_owned);
-                    }
                     continue;
-                } else {
-                    receipt.end = Some(parser.poll(instant + SETTLE).unwrap_or(TurnEvent::Aborted));
-                    break;
+                }
+                receipt.queued = false;
+                receipt.started_at = at;
+                receipt.read_at = Some(at.unwrap_or(now));
+                if tid.is_some() {
+                    turn = tid.map(str::to_owned);
                 }
             }
             if receipt.read_at.is_none() {
@@ -251,6 +231,12 @@ impl Cursor {
                 );
             } else if typ == "response_item" && event == "function_call" {
                 receipt.reports.extend(report(p));
+            }
+            // The same end record is visible from every input cursor in the turn.
+            if (typ == "assistant" && v["message"]["stop_reason"] == "end_turn")
+                || (typ == "event_msg" && event == "task_complete")
+            {
+                receipt.answer_key = Some(format!("turn:{}:{position}", self.session));
             }
             last_time = at.or(last_time);
             if let Some(end) = parser

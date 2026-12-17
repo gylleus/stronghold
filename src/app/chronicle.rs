@@ -40,7 +40,9 @@ impl Chronicle {
                         return Ok(None);
                     }
                     let snapshot = history.read()?;
-                    crate::messages::Store::new(&dir).import(&snapshot.events)?;
+                    if let Err(e) = crate::messages::Store::new(&dir).import(&snapshot.events) {
+                        log::warn!("mirroring message history: {e}");
+                    }
                     Ok(Some((snapshot, fingerprint)))
                 })()
                 .map_err(|e: std::io::Error| e.to_string());

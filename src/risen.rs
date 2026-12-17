@@ -140,10 +140,10 @@ impl Risings {
     /// Marks `entry`'s node risen, replacing an earlier entry for the same node.
     pub fn mark(&mut self, mut entry: RisenAgent) -> Result<(), String> {
         entry.marked_at_ms = crate::control::server::now_ms();
-        if let Some(dir) = self.path.parent() {
-            crate::messages::Store::new(dir)
-                .risen(&entry)
-                .map_err(|e| e.to_string())?;
+        if let Some(dir) = self.path.parent()
+            && let Err(e) = crate::messages::Store::new(dir).risen(&entry)
+        {
+            log::warn!("mirroring risen dwarf: {e}");
         }
         self.update(|entries| {
             entries.retain(|e| e.node_id != entry.node_id);

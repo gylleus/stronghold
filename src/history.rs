@@ -276,7 +276,7 @@ impl History {
         if events
             .iter()
             .any(|e| e.report.is_some() || e.finish.is_some())
-            && let Err(e) = crate::messages::Store::new(self.path.parent().unwrap()).import(events)
+            && let Err(e) = crate::messages::Store::new(self.path.parent().unwrap()).mirror(events)
         {
             log::warn!("mirroring history into messages: {e}");
         }

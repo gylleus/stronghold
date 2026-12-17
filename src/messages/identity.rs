@@ -1,6 +1,6 @@
 //! A node id names one terminal, never a worktree or a display name.
-//! A self-link pins its first verified session. Cross-terminal links come
-//! from recovery, resurrection, or the same unique session resuming.
+//! Self-links track verified sessions. Cross-terminal links come
+//! from recovery, resurrection, or a Claude hook confirming a resume.
 use super::*;
 use crate::{orca::Terminal, recovery, risen};
 
@@ -11,6 +11,43 @@ pub struct Link {
     pub old_session: Option<String>,
     pub new_session: Option<String>,
     pub at_ms: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    hook: Option<Hook>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(super) struct Hook {
+    pane: String,
+    incarnation: String,
+    started: i64,
+}
+
+#[derive(PartialEq)]
+pub(super) struct Live {
+    pub node: String,
+    pub session: Option<String>,
+    hook: Option<Hook>,
+}
+
+impl Live {
+    pub fn from_terminal(t: &Terminal, session: Option<String>) -> Self {
+        // Fleet.sessions includes Claude only with a pane-confirmed transcript.
+        let hook = (|| {
+            if t.effective_identity() != Some(&crate::orca::AgentIdentity::Claude) {
+                return None;
+            }
+            Some(Hook {
+                pane: crate::claude::HookMappings::pane_key(t)?,
+                incarnation: t.incarnation_id.clone()?,
+                started: t.agent_started_ms?,
+            })
+        })();
+        Self {
+            node: format!("term:{}", t.handle),
+            session,
+            hook,
+        }
+    }
 }
 
 impl Snapshot {
@@ -42,7 +79,7 @@ impl Snapshot {
         terminals.iter().find(|t| t.handle == handle)
     }
     pub fn session(&self, node: &str) -> Option<&str> {
-        self.links.iter().find_map(|l| {
+        self.links.iter().rev().find_map(|l| {
             if l.new == node && l.new_session.is_some() {
                 l.new_session.as_deref()
             } else if l.old == node {
@@ -75,6 +112,7 @@ impl Write<'_> {
                 .or_else(|| self.view.session(new))
                 .map(str::to_owned),
             at_ms,
+            hook: None,
         }))
     }
 }
@@ -92,11 +130,7 @@ impl Store {
     }
     /// Also import pre-upgrade risings and recoveries. A new session on the
     /// same handle alone is never evidence of a resurrection.
-    pub(super) fn reconcile(
-        &self,
-        live: &[(String, Option<String>)],
-        now: i64,
-    ) -> io::Result<(Vec<String>, Snapshot)> {
+    pub(super) fn reconcile(&self, live: &[Live], now: i64) -> io::Result<(Vec<String>, Snapshot)> {
         let fallen = recovery::store::Store::new(&self.dir)
             .fallen()
             .map_err(io::Error::other)?;
@@ -130,27 +164,68 @@ impl Store {
                     }
                 }
             }
-            for (node, id) in live {
-                let Some(session) = id.as_deref() else {
+            for entry in live {
+                let node = &entry.node;
+                let Some(session) = entry.session.as_deref() else {
                     continue;
                 };
-                if live.iter().filter(|(_, other)| other == id).count() != 1
-                    || w.view.session(node).is_some()
+                if live
+                    .iter()
+                    .filter(|other| other.session == entry.session)
+                    .count()
+                    != 1
                 {
                     continue;
                 }
-                let resumed = w
-                    .view
-                    .links
-                    .iter()
-                    .rev()
-                    .find(|l| {
-                        l.new_session == *id
-                            && w.view.latest(&l.new) == l.new
-                            && !live.iter().any(|(n, _)| n == &l.new)
-                    })
-                    .map(|l| l.new.clone());
-                w.link(resumed.as_deref().unwrap_or(node), node, Some(session), now)?;
+                let previous = w.view.session(node);
+                if let Some(hook) = &entry.hook {
+                    let prior = w
+                        .view
+                        .links
+                        .iter()
+                        .rev()
+                        .find(|l| l.new == *node && l.hook.is_some());
+                    if previous == Some(session)
+                        && prior.is_some_and(|l| l.hook.as_ref() == Some(hook))
+                    {
+                        continue;
+                    }
+                    // A change of session on the same CLI (/clear) is authoritative.
+                    // A replacement process is not a continuation of that dwarf.
+                    if previous.is_some_and(|old| old != session)
+                        && !prior.is_some_and(|l| l.hook.as_ref() == Some(hook))
+                    {
+                        continue;
+                    }
+                    if previous.is_none() {
+                        let resumed = w
+                            .view
+                            .links
+                            .iter()
+                            .rev()
+                            .find(|l| {
+                                l.hook.is_some()
+                                    && l.new_session == entry.session
+                                    && w.view.session(&l.new) == Some(session)
+                                    && w.view.latest(&l.new) == l.new
+                                    && !live.iter().any(|other| other.node == l.new)
+                            })
+                            .map(|l| l.new.clone());
+                        if let Some(old) = resumed {
+                            w.link(&old, node, Some(session), now)?;
+                        }
+                    }
+                    w.push(Record::Link(Link {
+                        old: node.clone(),
+                        new: node.clone(),
+                        old_session: w.view.session(node).map(str::to_owned),
+                        new_session: Some(session.to_owned()),
+                        at_ms: now,
+                        hook: Some(hook.clone()),
+                    }))?;
+                } else if previous.is_none() {
+                    w.link(node, node, Some(session), now)?;
+                }
             }
             Ok((lost, std::mem::take(&mut w.view)))
         })

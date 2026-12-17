@@ -9,7 +9,7 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs::{self, File};
-use std::io::{BufRead, BufReader, Read};
+use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -165,17 +165,33 @@ impl RolloutLocator {
         }
         let rollouts = self.recent(now_ms.saturating_sub(RECENT_WINDOW_MS));
         for (worktree, mut group) in groups {
-            let candidates: Vec<&Rollout> = rollouts
+            let mut candidates: Vec<&Rollout> = rollouts
                 .iter()
                 .filter(|r| in_worktree(&r.cwd, worktree))
                 .collect();
             group.sort_by(|a, b| {
                 let a_ms = a.last_output_at.as_ref().and_then(|t| t.epoch_ms());
                 let b_ms = b.last_output_at.as_ref().and_then(|t| t.epoch_ms());
-                b_ms.cmp(&a_ms).then_with(|| a.handle.cmp(&b.handle))
+                // Assign the most constrained (newest) process first.
+                b.agent_started_ms
+                    .cmp(&a.agent_started_ms)
+                    .then_with(|| b_ms.cmp(&a_ms))
+                    .then_with(|| a.handle.cmp(&b.handle))
             });
-            let ambiguous = group.len() != 1 || candidates.len() != 1;
-            for (terminal, rollout) in group.into_iter().zip(candidates) {
+            let shared = group.len() != 1;
+            for terminal in group {
+                // Older files left by another CLI cannot identify a new one.
+                // Keep the display fallback for terminals without process data.
+                let mut eligible = candidates.iter().enumerate().filter(|(_, r)| {
+                    terminal
+                        .agent_started_ms
+                        .is_none_or(|start| active_since(r, start))
+                });
+                let Some((index, _)) = eligible.next() else {
+                    continue;
+                };
+                let ambiguous = shared || eligible.next().is_some();
+                let rollout = candidates.remove(index);
                 out.insert(
                     terminal.handle.clone(),
                     RolloutMatch {
@@ -187,6 +203,45 @@ impl RolloutLocator {
         }
         out
     }
+}
+
+/// A resume appends task_started to the old rollout at the first new prompt.
+/// A file touch alone is not a resume. Bound the read on the worker thread and
+/// fail closed until the next observed turn if the tail has no such record.
+fn active_since(r: &Rollout, start: i64) -> bool {
+    if r.modified_ms < start {
+        return false;
+    }
+    let Ok(mut file) = File::open(&r.path) else {
+        return false;
+    };
+    let Ok(meta) = file.metadata() else {
+        return false;
+    };
+    if meta.created().is_ok_and(|at| system_time_ms(at) >= start) {
+        return true;
+    }
+    let from = meta.len().saturating_sub(512 * 1024);
+    if file.seek(SeekFrom::Start(from)).is_err() {
+        return false;
+    }
+    BufReader::new(file)
+        .split(b'\n')
+        .map_while(Result::ok)
+        .any(|line| {
+            if !line.windows(12).any(|w| w == b"task_started") {
+                return false;
+            }
+            let Ok(v) = serde_json::from_slice::<serde_json::Value>(&line) else {
+                return false;
+            };
+            v["type"] == "event_msg"
+                && v["payload"]["type"] == "task_started"
+                && v["timestamp"]
+                    .as_str()
+                    .and_then(crate::orca::parse_timestamp_ms)
+                    .is_some_and(|at| at >= start)
+        })
 }
 
 /// True when `cwd` is `worktree` or inside it.

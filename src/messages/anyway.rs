@@ -14,14 +14,17 @@ use crate::{
 pub(super) struct Override {
     pub target: PromptTarget,
     worktree: String,
+    #[serde(default)]
+    started: Option<i64>,
     approved_at: Option<i64>,
-    attempted_at: Option<i64>,
+    pub attempted_at: Option<i64>,
 }
 
 impl Override {
     pub fn hold(t: &Terminal) -> Option<Self> {
         let binding = Self {
             target: PromptTarget::from_terminal(t)?,
+            started: Some(t.agent_started_ms?),
             worktree: t.worktree_path.clone().filter(|s| !s.is_empty())?,
             approved_at: None,
             attempted_at: None,
@@ -32,6 +35,8 @@ impl Override {
     pub fn matches(&self, t: &Terminal) -> bool {
         t.connected
             && t.writable
+            && self.started.is_some()
+            && self.started == t.agent_started_ms
             && self.target.agent == AgentIdentity::Codex
             && t.worktree_path.as_ref() == Some(&self.worktree)
             && PromptTarget::from_terminal(t).as_ref() == Some(&self.target)
@@ -91,7 +96,7 @@ impl Store {
         })
     }
 
-    fn approve(
+    pub(super) fn approve(
         &self,
         id: &str,
         now: i64,
@@ -132,42 +137,6 @@ impl Store {
         })
     }
 
-    /// Compare and consume under the same fsynced log lock. Two workers
-    /// racing on an envelope can never both reach terminal send.
-    pub(super) fn consume(
-        &self,
-        expected: &Delivery,
-        cursors: Vec<Cursor>,
-        now: i64,
-    ) -> io::Result<Option<Delivery>> {
-        self.write(|w| {
-            let Some(binding) = expected.approved() else {
-                return Ok(None);
-            };
-            let id = &expected.id;
-            let Some(m) = w.view.message(id) else {
-                return Ok(None);
-            };
-            if w.view.settled.contains_key(id)
-                || w.view.deliveries.get(id) != Some(expected)
-                || binding.attempted_at.is_some()
-                || expected.stage != Stage::Sending
-                || w.view.latest(m.dwarf()) != format!("term:{}", binding.target.handle)
-                || cursors.is_empty()
-                || now >= expected.retry_at_ms
-            {
-                return Ok(None);
-            }
-            let mut d = expected.clone();
-            d.anyway.as_mut().unwrap().attempted_at = Some(now);
-            d.cursors = cursors;
-            d.at_ms = now;
-            d.retry_at_ms = now + 15_000;
-            w.push(Record::Delivery(d.clone()))?;
-            Ok(Some(d))
-        })
-    }
-
     /// Scan *all* candidates even after Read. A second hit before the turn
     /// closes invalidates attribution. A missing file proves neither outcome.
     pub(super) fn check_attempt(
@@ -176,6 +145,7 @@ impl Store {
         d: &Delivery,
         text: &str,
         now: i64,
+        closed: bool,
     ) -> io::Result<bool> {
         let Some(since) = d.approved().and_then(|a| a.attempted_at) else {
             return Ok(false);
@@ -200,6 +170,9 @@ impl Store {
         }
         let stage = if multiple {
             Stage::MultipleReceipts
+        } else if closed && d.read_at_ms.is_some() && hit.as_ref().is_none_or(|r| r.end.is_none()) {
+            self.closed_before_answer(d, d.read_at_ms, now)?;
+            return Ok(true);
         } else if unreadable {
             Stage::Unverified
         } else if let Some(receipt) = hit {

@@ -5,7 +5,11 @@
 //! Store::send_anyway(reply_id, at_ms) checks the live terminal off the UI thread.
 //! Stage::NoReceipt means no candidate has shown the text, Stage::MultipleReceipts
 //! means several did. Neither is resent automatically.
-//! Message ids are permanent, including when a later event joins two messages.
+//! Stage::ClosedBeforeAnswer is terminal. The dwarf read the message and closed before answering.
+//! Settlement::old marks inactive reports from first history import. Settlement::unanswered
+//! marks a question closed with the terminal, without an answer in Chat.
+//! Snapshot::answers includes every reply answered by one closing message. Snapshot::threads
+//! includes that same message in each relevant thread. Message ids are permanent.
 mod anyway;
 mod attachments;
 mod delivery;
@@ -96,6 +100,7 @@ pub enum Stage {
     Retry,
     Read,
     Interrupted,
+    ClosedBeforeAnswer,
     Answered,
 }
 
@@ -111,12 +116,18 @@ pub struct Delivery {
     cursors: Vec<turn::Cursor>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     anyway: Option<anyway::Override>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    typed_into: Option<crate::prompt::PromptTarget>,
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Settlement {
     pub id: String,
     pub at_ms: i64,
     pub in_chat: bool,
+    #[serde(default)]
+    pub old: bool,
+    #[serde(default)]
+    pub unanswered: bool,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -126,6 +137,7 @@ enum Record {
     Status(Status),
     Delivery(Delivery),
     Settled(Settlement),
+    Imported,
     Link(Link),
     Joined { id: String, reply_to: String },
 }
@@ -140,7 +152,9 @@ pub struct Snapshot {
     pub incomplete: bool,
     ids: HashMap<String, usize>,
     sources: HashMap<String, String>,
+    also_answers: HashMap<String, Vec<String>>,
     next: u64,
+    imported: bool,
 }
 
 impl Snapshot {
@@ -181,6 +195,7 @@ impl Snapshot {
                 }
                 self.messages.push(*m);
             }
+            Record::Imported => self.imported = true,
             Record::Settled(s) => {
                 self.settled.entry(s.id.clone()).or_insert(s);
             }
@@ -191,13 +206,27 @@ impl Snapshot {
             Record::Status(s) => self.statuses.push(s),
             Record::Joined { id, reply_to } => {
                 if let Some(i) = self.ids.get(&id) {
-                    self.messages[*i].reply_to = Some(reply_to);
+                    if let Some(first) = &self.messages[*i].reply_to {
+                        if *first != reply_to {
+                            self.also_answers.entry(id).or_default().push(reply_to);
+                        }
+                    } else {
+                        self.messages[*i].reply_to = Some(reply_to);
+                    }
                 }
             }
         }
     }
     pub fn message(&self, id: &str) -> Option<&Message> {
         self.messages.get(*self.ids.get(id)?)
+    }
+    /// Includes secondary replies answered by a single shared turn.
+    pub fn answers(&self, message: &Message, reply_id: &str) -> bool {
+        message.reply_to.as_deref() == Some(reply_id)
+            || self
+                .also_answers
+                .get(&message.id)
+                .is_some_and(|ids| ids.iter().any(|id| id == reply_id))
     }
     /// Only unanswered questions, blockers and todos belong in Needs you.
     pub fn is_open(&self, m: &Message) -> bool {
@@ -225,21 +254,29 @@ impl Snapshot {
             .iter()
             .filter(|m| self.latest(m.dwarf()) == current)
         {
-            let mut root = m;
-            for _ in 0..self.messages.len() {
-                let Some(parent) = root.reply_to.as_deref().and_then(|id| self.message(id)) else {
-                    break;
-                };
-                root = parent;
-            }
-            let i = *roots.entry(&root.id).or_insert_with(|| {
-                threads.push(Thread {
-                    messages: vec![],
-                    state: State::Settled,
+            // One closing message can answer several inputs in the same turn.
+            let mut parents = vec![m];
+            let mut seen = std::collections::HashSet::new();
+            while let Some(root) = parents.pop() {
+                if !seen.insert(&root.id) {
+                    continue;
+                }
+                if let Some(parent) = root.reply_to.as_deref().and_then(|id| self.message(id)) {
+                    parents.push(parent);
+                    if let Some(others) = self.also_answers.get(&root.id) {
+                        parents.extend(others.iter().filter_map(|id| self.message(id)));
+                    }
+                    continue;
+                }
+                let i = *roots.entry(&root.id).or_insert_with(|| {
+                    threads.push(Thread {
+                        messages: vec![],
+                        state: State::Settled,
+                    });
+                    threads.len() - 1
                 });
-                threads.len() - 1
-            });
-            threads[i].messages.push(m);
+                threads[i].messages.push(m);
+            }
         }
         for thread in &mut threads {
             thread.messages.sort_by_key(|m| m.at_ms);
@@ -294,6 +331,8 @@ impl Write<'_> {
                 id: id.into(),
                 at_ms,
                 in_chat,
+                old: false,
+                unanswered: false,
             }))?;
         }
         Ok(())

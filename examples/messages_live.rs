@@ -9,9 +9,12 @@
 //! Then run one, picture, busy (during a sleep), menu (in /model), draft
 //! (with unsubmitted text) and restart. After each hold clear the obstruction
 //! manually and run resume. For restart kill the process at "kill now" then
-//! run resume after the retry deadline. No automatic keys or menu answers.
+//! run resume after the retry deadline (15s Claude, 120s Codex). No automatic keys or menu answers.
 //! For a Codex ambiguity test, run start, create and close a second Codex
 //! in the same scratch worktree, then run anyway and resume as two processes.
+//! Use pair during a long tool call to check two replies in one turn.
+//! Use pending before closing a test terminal and replacement on its new,
+//! still unprompted successor. Neither of these two modes types anything.
 //! The separate "ambiguity" command prints aggregate counts from metadata
 //! without a data directory, screen reads or terminal input.
 use anyhow::{Context, Result, bail, ensure};
@@ -51,9 +54,9 @@ fn picture(store: &Store) -> Result<PathBuf> {
 fn ambiguity(client: &OrcaClient) -> Result<()> {
     let mut list = client.terminal_list()?;
     ensure!(!list.truncated, "incomplete terminal list");
-    let mut processes = client.agent_processes(&list.terminals)?;
+    let mut processes = client.agent_observations(&list.terminals)?;
     for t in &mut list.terminals {
-        t.agent_process = processes.remove(&t.handle).unwrap_or_default();
+        (t.agent_process, t.agent_started_ms) = processes.remove(&t.handle).unwrap_or_default();
     }
     list.terminals
         .retain(|t| t.connected && t.effective_identity() == Some(&AgentIdentity::Codex));
@@ -97,8 +100,8 @@ fn target(
         t.incarnation_id.as_deref() == Some(incarnation),
         "changed incarnation"
     );
-    t.agent_process = client
-        .agent_processes(std::slice::from_ref(t))?
+    (t.agent_process, t.agent_started_ms) = client
+        .agent_observations(std::slice::from_ref(t))?
         .remove(handle)
         .context("missing process")?;
     let agent = t.effective_identity().context("missing agent")?;
@@ -133,12 +136,20 @@ fn target(
         _ => bail!("unsupported test agent"),
     };
     sessions.apply_identities(std::slice::from_mut(t));
-    if sessions
+    if case == "replacement" {
+        ensure!(
+            sessions.prompt_conversation_path(handle).is_none(),
+            "a stale rollout was accepted"
+        );
+    } else if sessions
         .codex
         .get(handle)
         .is_some_and(|s| s.rollout.ambiguous)
     {
-        ensure!(matches!(case, "anyway" | "resume"), "session ambiguous");
+        ensure!(
+            matches!(case, "anyway" | "resume" | "pending"),
+            "session ambiguous"
+        );
     } else {
         ensure!(case != "anyway", "expected ambiguous Codex sessions");
         let path = sessions
@@ -172,6 +183,24 @@ fn main() -> Result<()> {
     let store = Store::new(&dir);
     let node = format!("term:{handle}");
     let view = store.read()?;
+    if case == "replacement" {
+        let pending = view.messages.last().context("missing pending message")?;
+        ensure!(
+            pending.from == KARL && pending.to != node,
+            "expected another terminal"
+        );
+        ensure!(
+            Poller::default().poll(&store, &fleet, now_ms())?.is_empty(),
+            "planned a foreign send"
+        );
+        let v = store.read()?;
+        ensure!(
+            v.latest(&pending.to) == pending.to && v.deliveries[&pending.id].attempts == 0,
+            "linked or typed into replacement"
+        );
+        println!("replacement has no session, pending reply stays on original terminal");
+        return Ok(());
+    }
     ensure!(
         view.messages.iter().all(|m| m.dwarf() == node),
         "foreign messages in test directory"
@@ -192,6 +221,30 @@ fn main() -> Result<()> {
             vec![],
             now,
         )?,
+        "pending" | "pair" => {
+            let parent = view
+                .messages
+                .iter()
+                .rev()
+                .find(|m| m.from == node)
+                .context("run start first")?;
+            if case == "pending" {
+                store.reply(&parent.id, "Respond only LIVE-PENDING", vec![], now)?;
+                return Ok(());
+            }
+            store.reply(
+                &parent.id,
+                "First of two instructions. Reply to both together with LIVE-BOTH.",
+                vec![],
+                now,
+            )?;
+            store.reply(
+                &parent.id,
+                "Second instruction. Respond only LIVE-BOTH",
+                vec![],
+                now,
+            )?
+        }
         "one" | "picture" | "anyway" => {
             let parent = view
                 .messages
@@ -227,7 +280,7 @@ fn main() -> Result<()> {
     let mut poller = Poller::default();
     let started = Instant::now();
     let mut last = None;
-    while started.elapsed() < Duration::from_secs(90) {
+    while started.elapsed() < Duration::from_secs(150) {
         for plan in poller.poll(&store, &fleet, now_ms())? {
             ensure!(case != "anyway", "unexpected send before approval");
             let Plan::Send(envelope) = plan else {
@@ -242,6 +295,10 @@ fn main() -> Result<()> {
                 .map_err(anyhow::Error::msg)?;
         }
         let v = store.read()?;
+        if case == "pair" && !v.deliveries.contains_key(&m.id) {
+            std::thread::sleep(Duration::from_millis(400));
+            continue;
+        }
         let d = v.deliveries.get(&m.id).context("no delivery")?;
         if last != Some(d.stage) {
             eprintln!(
@@ -281,6 +338,22 @@ fn main() -> Result<()> {
         match d.stage {
             Stage::Answered => {
                 ensure!(d.read_at_ms.is_some(), "no read receipt");
+                if case == "pair" {
+                    let first = &v.messages[view.messages.len()];
+                    ensure!(
+                        v.deliveries[&first.id].stage == Stage::Answered
+                            && v.messages
+                                .iter()
+                                .filter(|a| a.from == node
+                                    && a.at_ms >= now
+                                    && a.text.trim() == "LIVE-BOTH")
+                                .count()
+                                == 1,
+                        "expected one closing message for two replies"
+                    );
+                    println!("{} and {} answered together", first.id, m.id);
+                    return Ok(());
+                }
                 let mut children = v
                     .messages
                     .iter()

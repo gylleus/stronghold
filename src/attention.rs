@@ -408,7 +408,11 @@ impl AttentionQueue {
                     .addressed_elsewhere(
                         report,
                         handle.and_then(|h| claude?.turn(h)?.last_prompt_ms),
-                    )?
+                    )
+                    .unwrap_or_else(|e| {
+                        log::warn!("checking message recipient: {e}");
+                        false
+                    })
             {
                 report.acknowledged = true;
                 changed = true;

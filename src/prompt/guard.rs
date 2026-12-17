@@ -107,11 +107,11 @@ impl PromptIo for OrcaPromptIo<'_> {
             .into_iter()
             .find(|t| t.handle == handle)
             .ok_or("Terminal disappeared")?;
-        terminal.agent_process = client
-            .agent_processes(std::slice::from_ref(&terminal))
+        (terminal.agent_process, terminal.agent_started_ms) = client
+            .agent_observations(std::slice::from_ref(&terminal))
             .map_err(|e| e.to_string())?
             .remove(handle)
-            .unwrap_or(AgentProcess::Unknown);
+            .unwrap_or_default();
         Ok(terminal)
     }
     fn read_screen(&self, handle: &str) -> Result<TerminalRead, String> {

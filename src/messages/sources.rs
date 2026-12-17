@@ -8,8 +8,35 @@ use crate::{
 impl Store {
     /// Stable source keys make a replay safe after any complete line, even
     /// between a report and its acknowledgement. Replacement isn't settlement.
+    pub(crate) fn mirror(&self, events: &[Event]) -> io::Result<()> {
+        self.import_with(events, None)
+    }
+
+    /// The complete snapshot is different from live History::append batches.
+    /// Snapshot the legacy store before locking Messages (the report writer
+    /// already uses that lock order). The marker follows every settlement.
     pub fn import(&self, events: &[Event]) -> io::Result<()> {
+        if self.read()?.imported {
+            return self.mirror(events);
+        }
+        let reports =
+            crate::agent_reports::Store::open(&self.dir.join(crate::agent_reports::FILE))?;
+        let active = reports
+            .reports
+            .iter()
+            .filter(|r| !r.acknowledged)
+            .map(|r| r.id.as_str())
+            .collect();
+        self.import_with(events, Some(&active))
+    }
+
+    fn import_with(
+        &self,
+        events: &[Event],
+        active: Option<&std::collections::HashSet<&str>>,
+    ) -> io::Result<()> {
         self.write(|w| {
+            let first = active.filter(|_| !w.view.imported);
             for e in events {
                 if let Some(r) = &e.report {
                     if r.envoy.is_some() || r.node_id.starts_with("run-failures:") {
@@ -34,7 +61,19 @@ impl Store {
                         report_id: Some(r.id.clone()),
                         ..Default::default()
                     })?;
-                    if r.acknowledged || matches!(e.kind, Kind::Acknowledged | Kind::WrappedUp) {
+                    if first.is_some_and(|open| !open.contains(r.id.as_str()))
+                        && !w.view.settled.contains_key(&id)
+                    {
+                        w.push(Record::Settled(Settlement {
+                            id,
+                            at_ms: e.at_ms,
+                            in_chat: false,
+                            old: true,
+                            unanswered: false,
+                        }))?;
+                    } else if r.acknowledged
+                        || matches!(e.kind, Kind::Acknowledged | Kind::WrappedUp)
+                    {
                         let in_chat = r.from_ask
                             && !w
                                 .view
@@ -61,6 +100,31 @@ impl Store {
                         ..Default::default()
                     })?;
                 }
+            }
+            if first.is_some() {
+                w.push(Record::Imported)?;
+            }
+            Ok(())
+        })
+    }
+
+    pub(crate) fn unanswered(&self, report_id: &str, now: i64) -> io::Result<()> {
+        self.write(|w| {
+            if let Some(id) = w.view.sources.get(&format!("report:{report_id}"))
+                && !w.view.settled.contains_key(id)
+                && !w
+                    .view
+                    .messages
+                    .iter()
+                    .any(|m| m.reply_to.as_ref() == Some(id))
+            {
+                w.push(Record::Settled(Settlement {
+                    id: id.clone(),
+                    at_ms: now,
+                    in_chat: false,
+                    old: false,
+                    unanswered: true,
+                }))?;
             }
             Ok(())
         })
@@ -180,7 +244,11 @@ impl Store {
             match (last_prompt, d.read_at_ms) {
                 (Some(at), Some(read)) => at == read,
                 (Some(at), None) => at >= m.at_ms && !d.cursors.is_empty(),
-                (None, _) => d.at_ms >= report.at_ms,
+                (None, _) => {
+                    let at = d.read_at_ms.unwrap_or(d.at_ms);
+                    at >= report.at_ms
+                        && crate::control::server::now_ms().saturating_sub(at) <= 15_000
+                }
             }
         }))
     }
