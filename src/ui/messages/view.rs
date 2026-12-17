@@ -45,6 +45,7 @@ pub(super) fn show(
                 ui.horizontal_wrapped(|ui| {
                     if returned {
                         if kit::button(Kind::Secondary, "Open").show(ui).clicked() {
+                            panel.follow_saved.clear();
                             panel.outbox.push(Command::OpenRaised(dwarf.into()));
                         }
                         return;
@@ -54,6 +55,7 @@ pub(super) fn show(
                         (format!("Bring {name} back"), false),
                     ] {
                         if kit::button(Kind::Secondary, &label).show(ui).clicked() {
+                            panel.follow_saved.clear();
                             panel.outbox.push(Command::Grave {
                                 dwarf: dwarf.into(),
                                 ask,
@@ -65,7 +67,17 @@ pub(super) fn show(
                 let key = panel.draft_key(dwarf);
                 let parent = panel.reply_target(dwarf);
                 let hint =
-                    if let Some(thread) = thread {
+                    if parent.is_none() {
+                        if thread.is_some() {
+                            kit::text(
+                                ui,
+                                &format!("New message to {name}"),
+                                ty::SMALL,
+                                tokens::of(ui).p.text_secondary,
+                            );
+                        }
+                        format!("New message to {name}…")
+                    } else if let Some(thread) = thread {
                         if thread.messages.iter().any(|m| {
                             model.is_open(&m.id) && Some(m.id.as_str()) != parent.as_deref()
                         }) {
@@ -147,6 +159,7 @@ pub(super) fn show(
                         tokens::of(ui).p.text_secondary,
                     );
                     if kit::button(Kind::Ghost, "Open Chat").show(ui).clicked() {
+                        panel.set_active(false);
                         panel.outbox.push(Command::Chat);
                     }
                 }
@@ -717,6 +730,7 @@ fn thread_message(
                     .show(ui)
                     .clicked()
             {
+                panel.set_active(false);
                 panel.outbox.push(Command::Run {
                     dwarf: thread.dwarf.clone(),
                     command: command.into(),

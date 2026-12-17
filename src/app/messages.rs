@@ -316,11 +316,10 @@ impl StrongholdApp {
         if let Some(panel) = self.input.messages.as_mut() {
             panel.prune_images(ctx);
         }
-        if let Some(selected) = &self.selected
-            && self.messages.dead.is_none()
+        if self.messages.dead.is_none()
             && let Some(panel) = self.input.messages.as_mut()
         {
-            panel.select(selected.as_str());
+            panel.select(self.selected.as_ref().map_or("", |id| id.as_str()));
         }
         if self.messages.paste.take()
             && let Some(panel) = self.input.messages.as_mut()
@@ -429,7 +428,7 @@ impl StrongholdApp {
                     if let Some(id) = target {
                         self.messages.dead = None;
                         if let Some(panel) = self.input.messages.as_mut() {
-                            panel.active = true;
+                            panel.set_active(true);
                         }
                         self.select_and_focus(id);
                         self.bring_forward = Some(crate::ui::dock::Pane::Conversation);
@@ -437,7 +436,7 @@ impl StrongholdApp {
                 }
                 Command::Chat => {
                     if let Some(panel) = self.input.messages.as_mut() {
-                        panel.active = false;
+                        panel.set_active(false);
                     }
                     self.input.show_screen = false;
                     self.input.show_scrollback = false;

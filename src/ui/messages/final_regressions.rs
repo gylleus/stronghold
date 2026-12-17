@@ -740,3 +740,135 @@ fn a_drop_pins_the_target_before_background_attachment_finishes() {
     p.submit("term:a", "M-1", p.reply_target("term:a"));
     assert_eq!(sent(&p), vec![(Some("M-3"), "")]);
 }
+
+#[test]
+fn a_targetless_draft_names_the_new_message_even_after_a_question_arrives() {
+    let c = ctx();
+    let mut p = Panel::default();
+    let mut s = snapshot(vec![msg("M-1", KARL, "Check the receipts", None, 1)]);
+    update(&mut p, &s);
+    p.select("term:a");
+    p.open("term:a", "M-1");
+    focus(&mut p, &c, "term:a");
+    type_text(&mut p, &c, "term:a", "Also check the logs");
+    s.messages
+        .push(msg("M-2", "term:a", "Which receipts?", Some("M-1"), 2));
+    update(&mut p, &s);
+    let shown = run(&mut p, &c, "term:a", vec![]);
+    assert!(
+        shown.iter().any(|t| t == "New message to Dvalin"),
+        "{shown:?}"
+    );
+    assert!(!shown.iter().any(|t| t == "Reply to: "));
+    enter(&mut p, &c, "term:a");
+    assert_eq!(sent(&p), vec![(None, "Also check the logs")]);
+}
+
+#[test]
+fn a_saved_targetless_message_opens_its_thread_only_while_the_view_stays_put() {
+    for model_first in [false, true] {
+        let c = ctx();
+        let mut p = Panel::default();
+        let mut s = snapshot(vec![msg("M-1", KARL, "Check the receipts", None, 1)]);
+        update(&mut p, &s);
+        p.select("term:a");
+        p.open("term:a", "M-1");
+        focus(&mut p, &c, "term:a");
+        type_text(&mut p, &c, "term:a", "Also check the logs");
+        enter(&mut p, &c, "term:a");
+        s.messages
+            .push(msg("M-sent", KARL, "Also check the logs", None, 3));
+        if model_first {
+            update(&mut p, &s);
+            assert_eq!(p.thread_id("term:a"), Some("M-1"));
+            p.saved("M-1", Ok("M-sent".into()));
+        } else {
+            p.saved("M-1", Ok("M-sent".into()));
+            assert_eq!(p.thread_id("term:a"), Some("M-1"));
+            update(&mut p, &s);
+        }
+        assert_eq!(p.thread_id("term:a"), Some("M-sent"));
+        let shown = run(&mut p, &c, "term:a", vec![]);
+        assert!(shown.iter().any(|t| t == "Also check the logs"));
+        assert!(p.pending.is_empty());
+    }
+}
+
+#[test]
+fn a_saved_targetless_message_never_reopens_a_view_karl_has_left() {
+    for navigation in [
+        "back",
+        "thread",
+        "dwarf",
+        "dwarf_return",
+        "return",
+        "tab",
+        "typing",
+        "typing_cleared",
+        "picture",
+        "deselected",
+    ] {
+        for model_first in [false, true] {
+            let c = ctx();
+            let mut p = Panel::default();
+            let mut s = snapshot(vec![
+                msg("M-1", KARL, "Check the receipts", None, 1),
+                msg("M-other", "term:a", "Ship it?", None, 2),
+            ]);
+            update(&mut p, &s);
+            p.select("term:a");
+            p.open("term:a", "M-1");
+            focus(&mut p, &c, "term:a");
+            type_text(&mut p, &c, "term:a", "Also check the logs");
+            enter(&mut p, &c, "term:a");
+            s.messages
+                .push(msg("M-sent", KARL, "Also check the logs", None, 3));
+            // Karl can leave after either half of the save acknowledgement.
+            if model_first {
+                update(&mut p, &s);
+            } else {
+                p.saved("M-1", Ok("M-sent".into()));
+            }
+            match navigation {
+                "back" => p.back("term:a"),
+                "thread" => p.open("term:a", "M-other"),
+                "dwarf" => p.select("term:b"),
+                "dwarf_return" => {
+                    p.select("term:b");
+                    p.select("term:a");
+                }
+                "deselected" => p.select(""),
+                "return" => {
+                    p.back("term:a");
+                    p.open("term:a", "M-1");
+                }
+                "tab" => {
+                    p.set_active(false);
+                    p.set_active(true);
+                }
+                "typing" => type_text(&mut p, &c, "term:a", "Keep this draft"),
+                "typing_cleared" => {
+                    type_text(&mut p, &c, "term:a", "Keep this draft");
+                    p.drafts.get_mut("M-1").unwrap().text.clear();
+                    run(&mut p, &c, "term:a", vec![]);
+                }
+                "picture" => p.attach(Command::Pick { key: "M-1".into() }),
+                _ => unreachable!(),
+            }
+            let selected = p.selected.clone();
+            let thread = p.thread_id("term:a").map(str::to_owned);
+            let focused = c.memory(|m| m.focused());
+            if model_first {
+                p.saved("M-1", Ok("M-sent".into()));
+            } else {
+                update(&mut p, &s);
+            }
+            assert_eq!(p.thread_id("term:a"), thread.as_deref(), "{navigation}");
+            assert_eq!(p.selected, selected, "{navigation}");
+            assert_eq!(c.memory(|m| m.focused()), focused, "{navigation}");
+            if navigation == "typing" {
+                assert_eq!(p.drafts["M-1"].text, "Keep this draft");
+            }
+        }
+    }
+}
