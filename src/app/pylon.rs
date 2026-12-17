@@ -223,6 +223,7 @@ fn replace(node_id: &str, summary: &str, url: Option<&str>) -> BotChange {
         label: pylon::LABEL.into(),
         acknowledged: false,
         from_ask: false,
+        agent_inputs: Vec::new(),
         envoy: None,
     }))
 }

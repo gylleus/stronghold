@@ -36,6 +36,8 @@ pub struct ClaudeData {
     pub session_by_handle: BTreeMap<String, SessionMatch>,
     /// Hook-confirmed Claude sessions eligible to supply answering records.
     pub prompt_sources: BTreeMap<String, PathBuf>,
+    /// Question id → matching terminal and number of agent inputs checked.
+    pub(crate) answers: BTreeMap<String, (String, usize)>,
     /// Subagents per session id.
     pub subagents: BTreeMap<String, Vec<SubagentInfo>>,
     /// Token usage per session id, subagents included.
@@ -284,6 +286,7 @@ pub fn collect(
         identity_terminals: terminals.to_vec(),
         session_by_handle,
         prompt_sources,
+        answers: BTreeMap::new(),
         subagents,
         usage,
         turns,
@@ -332,6 +335,7 @@ fn run_loop(config: ClaudeWorkerConfig, outputs: &Outputs, commands: &Receiver<C
     let mut watcher = SubagentWatcher::new();
     let mut usage = UsageTracker::new();
     let mut turns = TurnTracker::new();
+    let mut replies = crate::ask::replies::Tracker::default();
     let mut codex = CodexTracker::new(&config.codex_sessions_root);
     let mut forwards = ForwardScanner::new();
     let mut send_watch = SendWatch::new();
@@ -364,6 +368,12 @@ fn run_loop(config: ClaudeWorkerConfig, outputs: &Outputs, commands: &Receiver<C
                 );
                 data.codex = codex.refresh(terms, now_ms);
                 data.forwards = forwards.refresh(&forward_transcripts(&data, &forward_handles));
+                if let Some(path) = crate::agent_reports::default_path()
+                    && let Ok(reports) =
+                        crate::envoy::inbox::load::<Vec<crate::agent_reports::Report>>(&path)
+                {
+                    data.answers = replies.refresh(&data, &reports);
+                }
                 let mut sends = send_watch.refresh(&sender_transcripts(&data), now_ms);
                 sends.extend(ledger_watch.refresh(&ledger_transcripts(&data), now_ms));
                 data.lorekeeper_activity = ledger_watch.lorekeeper_activity(now_ms);

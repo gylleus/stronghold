@@ -80,6 +80,9 @@ pub struct AttentionQueue {
     path: Option<PathBuf>,
     entries: Vec<Entry>,
     reports: Vec<Entry>,
+    /// Latest acknowledgement or replacement of a transient ask per terminal.
+    resolved: HashMap<String, i64>,
+    replies: HashMap<crate::actions::ActionId, String>,
     asks: crate::agent_reports::EnvoyAsks,
     ordered: Vec<Entry>,
     restores: restores::Restores,
@@ -138,11 +141,95 @@ impl AttentionQueue {
     }
 
     pub(crate) fn set_store(&mut self, store: crate::agent_reports::Store) {
+        self.resolved = store
+            .reports
+            .iter()
+            .filter(|r| r.envoy.is_none() && (r.acknowledged || !r.from_ask))
+            .filter_map(|r| Some((crate::ask::replies::handle(r)?.to_owned(), r.at_ms)))
+            .collect();
         self.reports = Self::report_entries(store.reports);
         self.asks = store.asks;
         // A replaced ask expires when its replacement was asked, which can predate others.
         self.asks.expired.sort_by_key(|e| e.expired_at_ms);
         self.reorder();
+    }
+
+    pub(crate) fn settled(&self, handle: &str, at: i64) -> bool {
+        self.resolved.get(handle).is_some_and(|time| *time >= at)
+    }
+
+    /// Record negative evidence before dispatch. Neither Claude nor Codex can
+    /// reliably distinguish raw terminal injection from a human typing.
+    pub(crate) fn agent_input(&mut self, handle: &str, text: &str) -> io::Result<()> {
+        self.change_store(|store| {
+            let mut changed = false;
+            for r in &mut store.reports {
+                if r.kind == "question"
+                    && !r.acknowledged
+                    && r.envoy.is_none()
+                    && crate::ask::replies::handle(r) == Some(handle)
+                    && crate::ask::replies::decision(&r.summary, text)
+                {
+                    let hash = crate::ask::replies::fingerprint(text);
+                    if !r.agent_inputs.contains(&hash) {
+                        r.agent_inputs.push(hash);
+                        changed = true;
+                    }
+                }
+            }
+            if changed {
+                store.save()?;
+            }
+            Ok(())
+        })
+    }
+
+    /// Bind a submitted composer or King reply to the question visible at dispatch.
+    /// Key presses, permission responses and failed sends never settle a report.
+    pub(crate) fn track_reply(
+        &mut self,
+        id: crate::actions::ActionId,
+        action: &crate::actions::Action,
+    ) {
+        use crate::actions::Action;
+        let input = match action {
+            Action::Send { input, .. } => input,
+            Action::CheckedSend { inputs, .. } if inputs.len() == 1 => &inputs[0],
+            _ => return,
+        };
+        let Some(text) = input
+            .text
+            .as_deref()
+            .filter(|_| input.enter && !input.interrupt)
+        else {
+            return;
+        };
+        let mut questions = self
+            .reports
+            .iter()
+            .filter(|e| e.handle == action.handle())
+            .filter_map(|e| e.report.as_ref())
+            .filter(|r| r.kind == "question" && r.envoy.is_none());
+        if let Some(report) = questions.next()
+            && questions.next().is_none()
+            && crate::ask::replies::decision(&report.summary, crate::ask::replies::relay(text))
+        {
+            self.replies.insert(id, report.id.clone());
+        }
+    }
+
+    pub(crate) fn finish_reply(
+        &mut self,
+        result: &crate::actions::ActionResult,
+    ) -> io::Result<bool> {
+        let Some(id) = self.replies.remove(&result.id) else {
+            return Ok(false);
+        };
+        if result.outcome.is_err() {
+            return Ok(false);
+        }
+        self.change_store(|store| store.acknowledge(&id))?;
+        Ok(true)
     }
 
     /// Creation, activity and deadline of a report's item; plain reports date from `at_ms`.
@@ -387,22 +474,12 @@ impl AttentionQueue {
                 report.label = agent.label;
                 changed = true;
             }
-            let handle = report
-                .origin
-                .terminal_handle
-                .as_deref()
-                .or_else(|| report.node_id.strip_prefix("term:"));
-            if report.from_ask
+            let handle = crate::ask::replies::handle(report);
+            if report.kind == "question"
                 && handle.is_some_and(|h| {
-                    crate::ask::answered(
-                        h,
-                        &crate::ask::PendingAsk {
-                            question: report.summary.clone(),
-                            at_ms: report.at_ms,
-                        },
-                        data,
-                        claude,
-                    )
+                    data.terminal(h).is_some_and(|terminal| {
+                        claude.is_some_and(|c| crate::ask::replies::confirmed(c, terminal, report))
+                    })
                 })
             {
                 report.acknowledged = true;
