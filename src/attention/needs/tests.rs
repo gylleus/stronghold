@@ -744,3 +744,58 @@ fn dwarf_destinations_prefer_live_then_grave_then_explain_missing() {
     );
     assert_eq!(destination(None, &plot, "missing"), Destination::Missing);
 }
+
+#[test]
+fn a_card_owner_leads_to_its_terminal_then_its_name_then_its_grave() {
+    use crate::attention::navigation::{Destination, owner_destination};
+    use crate::graveyard::{
+        Agent, Cause, EulogyState, IndexEntry,
+        watch::{Ending, Grave, Plot},
+    };
+    let grave = |id: &str, name: &str, node: &str, died: i64| Grave {
+        entry: IndexEntry {
+            ghost_id: id.into(),
+            name: Some(name.into()),
+            label: name.into(),
+            repo: None,
+            branch: None,
+            died_at_ms: died,
+            cause: Cause::Closed,
+            agent: Agent::Claude,
+            dir: id.into(),
+            soul_kept: false,
+            soul_bytes: 0,
+            pinned: false,
+            eulogy: EulogyState::Pending,
+            summary: String::new(),
+            node_id: node.into(),
+            sessions: vec![],
+            forgotten: false,
+        },
+        ending: Ending::Died(Cause::Closed),
+        eulogy_line: None,
+    };
+    let mut w = World::default();
+    w.node("old", NodeKind::Terminal, true);
+    w.snapshot.nodes[0].label = "Ulf".into();
+    let mut plot = Plot::default();
+    // An older Ulf died in another terminal; its grave is newer than the one at "old".
+    plot.graves.push(grave("grave-old", "Ulf", "term:old", 10));
+    plot.graves
+        .push(grave("grave-other", "Ulf", "term:other", 20));
+    let ulf =
+        |plot: &Plot, w: &World| owner_destination(Some(&w.snapshot), plot, "Ulf", Some("old"));
+    assert_eq!(ulf(&plot, &w), Destination::Live(NodeId::terminal("old")));
+    // Raised in a new terminal: found by name.
+    w.snapshot.nodes[0].live = false;
+    w.node("new", NodeKind::Terminal, true);
+    w.snapshot.nodes[1].label = "Ulf".into();
+    assert_eq!(ulf(&plot, &w), Destination::Live(NodeId::terminal("new")));
+    // Dead: its own grave, by terminal, before a newer one with the same name.
+    w.snapshot.nodes[1].live = false;
+    assert_eq!(ulf(&plot, &w), Destination::Grave("grave-old".into()));
+    let no_terminal = owner_destination(Some(&w.snapshot), &plot, "Ulf", None);
+    assert_eq!(no_terminal, Destination::Grave("grave-other".into()));
+    let nobody = owner_destination(Some(&w.snapshot), &plot, "Bob", Some("gone"));
+    assert_eq!(nobody, Destination::Missing);
+}

@@ -94,6 +94,7 @@ pub const ACTION_METHODS: &[&str] = &[
     "notify",
     "board_create_card",
     "board_move_card",
+    "board_claim_card",
     "ask",
     "finish",
     "review_dismiss",

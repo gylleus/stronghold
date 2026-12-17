@@ -524,6 +524,7 @@ fn tools_list_has_every_tool_with_schemas_and_annotations() {
         "board",
         "board_create_card",
         "board_move_card",
+        "board_claim_card",
     ];
     assert_eq!(names, expected);
     let reads = [

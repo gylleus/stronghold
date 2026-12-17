@@ -330,3 +330,86 @@ fn who_made_a_card_is_saved_and_older_files_still_load() {
         Change::Moved { note: None, .. }
     ));
 }
+
+fn owner(name: &str, terminal: &str) -> Owner {
+    Owner {
+        name: name.into(),
+        terminal: Some(terminal.into()),
+    }
+}
+
+#[test]
+fn owners_are_assigned_with_history_and_a_new_terminal_is_quietly_kept() {
+    let mut board = board(&[("a", "todo")]);
+    let id = CardId(1);
+    let ulf = owner(" Ulf Lanewright ", "term_1");
+    assert_eq!(
+        board.assign(id, Some(ulf.clone()), agent("Ulf"), 2),
+        Ok(true)
+    );
+    assert_eq!(board.assign(id, Some(ulf.clone()), ME, 3), Ok(false));
+    let card = board.card(id).unwrap();
+    assert_eq!(card.owner, Some(owner("Ulf Lanewright", "term_1")));
+    // Raised with a new terminal: the same owner, and no history line.
+    let raised = owner("Ulf Lanewright", "term_2");
+    assert_eq!(board.assign(id, Some(raised.clone()), ME, 4), Ok(true));
+    let no_terminal = Owner {
+        terminal: None,
+        ..raised.clone()
+    };
+    assert_eq!(board.assign(id, Some(no_terminal), ME, 5), Ok(false));
+    assert_eq!(board.card(id).unwrap().owner, Some(raised));
+    assert_eq!(
+        board.assign(id, Some(owner("Solveig Threadloom", "term_3")), ME, 6),
+        Ok(true)
+    );
+    assert_eq!(board.assign(id, None, ME, 7), Ok(true));
+    assert_eq!(board.assign(id, None, ME, 8), Ok(false));
+    let changes: Vec<_> = board.card(id).unwrap().history[1..]
+        .iter()
+        .map(|e| (e.at_ms, e.what.clone()))
+        .collect();
+    let assigned = |from: Option<&str>, to: Option<&str>| Change::Assigned {
+        from: from.map(str::to_owned),
+        to: to.map(str::to_owned),
+    };
+    assert_eq!(
+        changes,
+        [
+            (2, assigned(None, Some("Ulf Lanewright"))),
+            (
+                6,
+                assigned(Some("Ulf Lanewright"), Some("Solveig Threadloom"))
+            ),
+            (7, assigned(Some("Solveig Threadloom"), None)),
+        ]
+    );
+    let blank = owner("  ", "term_1");
+    assert!(board.assign(id, Some(blank), ME, 9).is_err());
+    let long = owner(&"x".repeat(MAX_OWNER_CHARS + 1), "term_1");
+    assert!(board.assign(id, Some(long), ME, 9).is_err());
+    assert!(board.assign(CardId(9), None, ME, 9).is_err());
+}
+
+#[test]
+fn owners_are_saved_and_changes_from_a_newer_stronghold_still_load() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join(BOARD_FILE);
+    let mut board = board(&[("a", "todo")]);
+    board
+        .assign(CardId(1), Some(owner("Ulf", "term_1")), ME, 2)
+        .unwrap();
+    board.save(&path).unwrap();
+    let text = std::fs::read_to_string(&path).unwrap();
+    assert!(text.contains(r#""change": "assigned""#), "{text}");
+    assert_eq!(Board::load(&path), Ok(board));
+    let newer = r#"{"version":1,"next_id":2,"lanes":[{"id":"todo","name":"To do"}],"labels":[],
+        "cards":[{"id":1,"title":"a","lane":"todo","history":[
+            {"at_ms":1,"by":"user","change":"created","lane":"todo"},
+            {"at_ms":2,"by":"king","change":"split","into":["B-2","B-3"]}]}]}"#;
+    std::fs::write(&path, newer).unwrap();
+    let loaded = Board::load(&path).unwrap();
+    let card = loaded.card(CardId(1)).unwrap();
+    assert_eq!(card.owner, None);
+    assert_eq!(card.history[1].what, Change::Unknown);
+}

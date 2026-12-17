@@ -75,6 +75,8 @@ pub const LOCK: char = '\u{e308}';
 pub const PLUG: char = '\u{e946}';
 pub const SCROLL: char = '\u{eb7a}';
 pub const WAVE: char = '\u{e580}';
+pub const PENCIL: char = '\u{e3b4}';
+pub const GHOST: char = '\u{e62a}';
 
 fn icon_family() -> FontFamily {
     FontFamily::Name(FAMILY_NAME.into())

@@ -44,3 +44,22 @@ pub fn destination(snapshot: Option<&ClanSnapshot>, plot: &Plot, target: &str) -
             Destination::Grave(g.entry.ghost_id.clone())
         })
 }
+
+/// Where a Board card's owner leads: the live dwarf at its terminal, else the live dwarf with its
+/// name (a raised or summoned dwarf has a new terminal), else its Graveyard entry.
+pub fn owner_destination(
+    snapshot: Option<&ClanSnapshot>,
+    plot: &Plot,
+    name: &str,
+    terminal: Option<&str>,
+) -> Destination {
+    let by_terminal = terminal.map(|t| destination(snapshot, plot, t));
+    if let Some(live @ Destination::Live(_)) = by_terminal {
+        return live;
+    }
+    match (by_terminal, destination(snapshot, plot, name)) {
+        (_, live @ Destination::Live(_)) => live,
+        (Some(grave @ Destination::Grave(_)), _) => grave,
+        (_, by_name) => by_name,
+    }
+}
