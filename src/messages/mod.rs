@@ -154,7 +154,15 @@ enum Record {
     Settled(Settlement),
     Imported,
     Link(Link),
-    Joined { id: String, reply_to: String },
+    NamedOwners {
+        matches: cards::NamedOwners,
+    },
+    Joined {
+        id: String,
+        reply_to: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        card: Option<String>,
+    },
 }
 
 #[derive(Default, Debug, Clone)]
@@ -169,6 +177,7 @@ pub struct Snapshot {
     sources: HashMap<String, String>,
     also_answers: HashMap<String, Vec<String>>,
     comment_reserved_at: HashMap<String, i64>,
+    named_owners: cards::NamedOwners,
     next: u64,
     imported: bool,
 }
@@ -229,7 +238,8 @@ impl Snapshot {
             }
             Record::Link(l) => self.links.push(l),
             Record::Status(s) => self.statuses.push(s),
-            Record::Joined { id, reply_to } => {
+            Record::NamedOwners { matches } => self.named_owners = matches,
+            Record::Joined { id, reply_to, card } => {
                 if let Some(i) = self.ids.get(&id) {
                     if let Some(first) = &self.messages[*i].reply_to {
                         if *first != reply_to {
@@ -237,6 +247,16 @@ impl Snapshot {
                         }
                     } else {
                         self.messages[*i].reply_to = Some(reply_to);
+                        if let Some(card) = card {
+                            self.messages[*i].card = Some(card.clone());
+                            // Karl can have answered before the turn scanner
+                            // linked this report to its initiating comment.
+                            for child in self.messages.iter_mut().skip(*i + 1) {
+                                if child.from == KARL && child.reply_to.as_ref() == Some(&id) {
+                                    child.card = Some(card.clone());
+                                }
+                            }
+                        }
                     }
                 }
             }

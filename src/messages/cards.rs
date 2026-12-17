@@ -29,34 +29,17 @@ impl Snapshot {
     /// One chronological list, including an answer shared by several threads
     /// or a report attributed to a different, more recently claimed card.
     pub fn card_thread(&self, card: &str) -> Vec<&Message> {
-        // A joined report can have several parents, and may have been
-        // archived before its parent. Walk descendants once in any log order.
-        let mut children: HashMap<&str, Vec<&str>> = HashMap::new();
-        let mut pending = Vec::new();
-        for m in &self.messages {
-            if m.card.as_deref() == Some(card) {
-                pending.push(m.id.as_str());
-            }
-            for parent in m
-                .reply_to
-                .iter()
-                .chain(self.also_answers.get(&m.id).into_iter().flatten())
-            {
-                children.entry(parent).or_default().push(&m.id);
-            }
-        }
-        let mut seen = std::collections::HashSet::new();
-        while let Some(id) = pending.pop() {
-            if seen.insert(id)
-                && let Some(next) = children.get(id)
-            {
-                pending.extend_from_slice(next);
-            }
-        }
+        let on_card = |m: &Message| m.card.as_deref() == Some(card);
         let mut thread: Vec<_> = self
             .messages
             .iter()
-            .filter(|m| seen.contains(m.id.as_str()))
+            .filter(|m| {
+                on_card(m)
+                    || m.reply_to
+                        .iter()
+                        .chain(self.also_answers.get(&m.id).into_iter().flatten())
+                        .any(|id| self.message(id).is_some_and(on_card))
+            })
             .collect();
         thread.sort_by_key(|m| m.at_ms);
         thread
@@ -133,29 +116,67 @@ fn distinctive(name: &str) -> bool {
 }
 
 impl Snapshot {
-    /// Prefer the saved terminal (including raises), then an exact, unique
-    /// non-default label. Reports supply their own origin and label.
-    fn owner_node<'a>(
-        &self,
-        owner: &Owner,
-        present: impl Fn(&str) -> bool,
-        candidates: impl Iterator<Item = (&'a str, String)>,
-    ) -> Result<String, Stage> {
-        if let Some(h) = &owner.terminal {
-            let node = self.latest(&format!("term:{h}"));
-            if present(&node) {
-                return Ok(node);
-            }
+    fn saved_owner(&self, owner: &Owner) -> Option<String> {
+        owner
+            .terminal
+            .as_ref()
+            .map(|h| self.latest(&format!("term:{h}")))
+    }
+
+    fn owner_node(&self, owner: &Owner, fleet: &Fleet, lost: &[String]) -> Result<String, Stage> {
+        let saved = self.saved_owner(owner);
+        if let Some(node) = &saved
+            && self.current_terminal(node, &fleet.terminals).is_some()
+        {
+            return Ok(node.clone());
+        }
+        // Only a complete list proves absence and uniqueness. A saved
+        // terminal that is present needs neither inference.
+        if !fleet.complete {
+            return Err(Stage::Unverified);
+        }
+        if let Some(node) = saved
+            && lost.contains(&node)
+        {
+            return Ok(node);
         }
         if !distinctive(&owner.name) {
             return Err(Stage::Dead);
         }
-        let mut named = candidates.filter(|(name, _)| *name == owner.name);
-        let (_, node) = named.next().ok_or(Stage::Dead)?;
+        let mut named = fleet
+            .owners
+            .iter()
+            .filter(|o| o.name == owner.name)
+            .filter_map(|o| o.terminal.as_deref());
+        let handle = named.next().ok_or(Stage::Dead)?;
         if named.next().is_some() {
             return Err(Stage::Unverified);
         }
-        Ok(node)
+        Ok(format!("term:{handle}"))
+    }
+}
+
+// Report writers may run in a separate MCP process. Share only the exceptions
+// proved by the poller, never assume a reporter is the sole bearer of its name.
+pub(super) type NamedOwners = HashMap<String, (Owner, String)>;
+
+impl Snapshot {
+    pub(super) fn named_matches(
+        &self,
+        board: &Board,
+        fleet: &Fleet,
+        lost: &[String],
+    ) -> NamedOwners {
+        board
+            .cards()
+            .iter()
+            .filter_map(|c| {
+                let owner = c.owner.as_ref()?;
+                let node = self.owner_node(owner, fleet, lost).ok()?;
+                (self.saved_owner(owner).as_ref() != Some(&node))
+                    .then(|| (c.id.to_string(), (owner.clone(), node)))
+            })
+            .collect()
     }
 }
 
@@ -175,19 +196,7 @@ impl Route {
     ) -> Result<Self, Stage> {
         let c = active(board, m)?;
         let owner = c.owner.as_ref().ok_or(Stage::NoOwner)?;
-        if !fleet.complete {
-            return Err(Stage::Unverified);
-        }
-        let node = view.owner_node(
-            owner,
-            |node| {
-                lost.iter().any(|n| n == node)
-                    || view.current_terminal(node, &fleet.terminals).is_some()
-            },
-            fleet.owners.iter().filter_map(|o| {
-                Some((o.name.as_str(), format!("term:{}", o.terminal.as_deref()?)))
-            }),
-        )?;
+        let node = view.owner_node(owner, fleet, lost)?;
         Ok(Self {
             node,
             title: title(c),
@@ -258,6 +267,20 @@ impl Snapshot {
         label: &str,
         at: i64,
     ) -> Option<String> {
+        self.card_for(board, from, Some(label), at, None)
+    }
+
+    /// Keep a direct answer on its active card while the sender still owns it.
+    /// Otherwise prefer terminal matches, then active lanes and recent claims.
+    pub(super) fn card_for(
+        &self,
+        board: &Board,
+        from: &str,
+        label: Option<&str>,
+        at: i64,
+        answering: Option<&str>,
+    ) -> Option<String> {
+        let answering = answering.and_then(|id| id.parse::<CardId>().ok());
         let node = self.latest(from);
         board
             .cards()
@@ -268,15 +291,24 @@ impl Snapshot {
                 if claimed > at {
                     return None;
                 }
-                self.owner_node(
-                    owner,
-                    |n| n == node,
-                    std::iter::once_with(|| (label, node.clone())),
-                )
-                .ok()?;
-                Some((active_lane(c).is_ok(), claimed, c.id))
+                let direct = self.saved_owner(owner).as_ref() == Some(&node);
+                if !direct
+                    && !self
+                        .named_owners
+                        .get(&c.id.to_string())
+                        .is_some_and(|(saved, target)| {
+                            saved == owner
+                                && label.is_none_or(|name| name == owner.name)
+                                && self.latest(target) == node
+                        })
+                {
+                    return None;
+                }
+                let active = active_lane(c).is_ok();
+                let preferred = active && answering == Some(c.id);
+                Some((preferred, direct, active, claimed, c.id))
             })
             .max()
-            .map(|(_, _, id)| id.to_string())
+            .map(|(_, _, _, _, id)| id.to_string())
     }
 }
