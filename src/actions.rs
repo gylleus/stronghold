@@ -109,6 +109,8 @@ pub enum Action {
         agent: Option<crate::orca::AgentIdentity>,
         inputs: Vec<TerminalInput>,
     },
+    /// A saved reply with stronger session and composer checks.
+    Deliver(Box<crate::messages::Envelope>),
     /// Revalidates the live dialog on the action worker before every input step.
     AnswerPrompt {
         target: crate::prompt::PromptTarget,
@@ -153,6 +155,7 @@ impl Action {
         let handle = match self {
             Self::AnswerPrompt { target, .. } => &target.handle,
             Self::CheckedSend { handle, .. } => handle,
+            Self::Deliver(e) => &e.target.handle,
             _ => return vec![],
         };
         vec![
@@ -165,6 +168,7 @@ impl Action {
     pub fn handle(&self) -> &str {
         match self {
             Action::AnswerPrompt { target, .. } => &target.handle,
+            Action::Deliver(e) => &e.target.handle,
             Action::AcknowledgeReport { node_id, .. } => node_id,
             Action::CompleteTodo { handle, .. }
             | Action::Send { handle, .. }
@@ -199,7 +203,9 @@ impl Action {
     pub fn cli_args(&self) -> Vec<String> {
         use crate::orca::commands;
         match self {
-            Action::CheckedSend { handle, .. } => commands::terminal_read_screen_args(handle),
+            Action::CheckedSend { .. } | Action::Deliver(_) => {
+                commands::terminal_read_screen_args(self.handle())
+            }
             Action::AnswerPrompt { .. }
             | Action::AcknowledgeReport { .. }
             | Action::CompleteTodo { .. } => Vec::new(),
@@ -373,11 +379,12 @@ impl ActionExecutor for OrcaExecutor {
                 if crate::prompt::resolve(&screen.tail, agent.as_ref(), &[]).is_some() {
                     return Err("A prompt appeared. Nothing was sent.".into());
                 }
-                for input in inputs {
-                    self.execute(&Action::Send { handle: handle.clone(), input: input.clone() })
-                        .map_err(|error| format!("{error}. Check Screen before retrying: input may already have reached the terminal."))?;
-                }
-                Ok(None)
+                self.send_checked(handle, inputs).map(|_| None)
+            }
+            Action::Deliver(e) => {
+                e.deliver(&self.client, self.reports_path.parent().unwrap(), || {
+                    self.send_checked(&e.target.handle, &[TerminalInput::line(e.line())])
+                })
             }
             Action::AnswerPrompt { .. } => self.execute_detailed(action).0,
             Action::CompleteTodo { handle, report_id } => {
@@ -503,6 +510,13 @@ impl ActionExecutor for OrcaExecutor {
 }
 
 impl OrcaExecutor {
+    fn send_checked(&self, handle: &str, inputs: &[TerminalInput]) -> Result<(), String> {
+        for input in inputs {
+            self.execute(&Action::Send { handle: handle.to_owned(), input: input.clone() })
+                        .map_err(|error| format!("{error}. Check Screen before retrying: input may already have reached the terminal."))?;
+        }
+        Ok(())
+    }
     fn acknowledge_closed(
         &self,
         handles: &[String],

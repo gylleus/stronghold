@@ -35,7 +35,13 @@ impl Store {
                         ..Default::default()
                     })?;
                     if r.acknowledged || matches!(e.kind, Kind::Acknowledged | Kind::WrappedUp) {
-                        w.settle(&id, e.at_ms, r.from_ask)?;
+                        let in_chat = r.from_ask
+                            && !w
+                                .view
+                                .messages
+                                .iter()
+                                .any(|m| m.reply_to.as_ref() == Some(&id));
+                        w.settle(&id, e.at_ms, in_chat)?;
                     }
                 } else if let Some(f) = &e.finish
                     && e.visible()
@@ -61,7 +67,9 @@ impl Store {
     }
 
     pub(crate) fn notice(&self, n: &AgentNotice, at_ms: i64) -> io::Result<()> {
-        if n.report_badge.is_some() {
+        if n.report_badge.is_some()
+            || crate::notify::agent::legacy_report_badge(&n.title, n.sender().as_deref()).is_some()
+        {
             return Ok(());
         }
         let Some(from) = n
@@ -138,5 +146,42 @@ impl Store {
         if let Err(e) = result {
             log::warn!("updating legacy report: {e}")
         }
+    }
+}
+
+impl Store {
+    /// Legacy ask detection considers any later prompt an answer. Don't
+    /// apply that heuristic to a reply explicitly addressed to a sibling.
+    pub(crate) fn addressed_elsewhere(
+        &self,
+        report: &crate::agent_reports::Report,
+        last_prompt: Option<i64>,
+    ) -> io::Result<bool> {
+        let view = self.read()?;
+        let Some(id) = view.sources.get(&format!("report:{}", report.id)) else {
+            return Ok(false);
+        };
+        let Some(question) = view.message(id) else {
+            return Ok(false);
+        };
+        Ok(view.messages.iter().any(|m| {
+            if m.kind != "reply"
+                || m.reply_to.as_ref() == Some(id)
+                || view.latest(m.dwarf()) != view.latest(question.dwarf())
+            {
+                return false;
+            }
+            let Some(d) = view.deliveries.get(&m.id) else {
+                return false;
+            };
+            if d.attempts == 0 {
+                return false;
+            }
+            match (last_prompt, d.read_at_ms) {
+                (Some(at), Some(read)) => at == read,
+                (Some(at), None) => at >= m.at_ms && !d.cursors.is_empty(),
+                (None, _) => d.at_ms >= report.at_ms,
+            }
+        }))
     }
 }

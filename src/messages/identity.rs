@@ -96,7 +96,7 @@ impl Store {
         &self,
         live: &[(String, Option<String>)],
         now: i64,
-    ) -> io::Result<Vec<String>> {
+    ) -> io::Result<(Vec<String>, Snapshot)> {
         let fallen = recovery::store::Store::new(&self.dir)
             .fallen()
             .map_err(io::Error::other)?;
@@ -152,8 +152,7 @@ impl Store {
                     .map(|l| l.new.clone());
                 w.link(resumed.as_deref().unwrap_or(node), node, Some(session), now)?;
             }
-            Ok(())
-        })?;
-        Ok(lost)
+            Ok((lost, std::mem::take(&mut w.view)))
+        })
     }
 }

@@ -3,6 +3,11 @@
 //! Store::reply saves Karl's answer; the app handles delivery and turn tracking.
 //! Message ids are permanent, including when a later event joins two messages.
 mod attachments;
+mod delivery;
+mod guard;
+mod turn;
+pub use delivery::Envelope;
+pub(crate) use delivery::{Fleet, Plan, Poller};
 mod identity;
 mod sources;
 use crate::history::History;
@@ -92,6 +97,8 @@ pub struct Delivery {
     pub attempts: u32,
     pub retry_at_ms: i64,
     pub read_at_ms: Option<i64>,
+    #[serde(default)]
+    cursors: Vec<turn::Cursor>,
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Settlement {
@@ -180,6 +187,7 @@ impl Snapshot {
     pub fn message(&self, id: &str) -> Option<&Message> {
         self.messages.get(*self.ids.get(id)?)
     }
+    /// Only unanswered questions, blockers and todos belong in Needs you.
     pub fn is_open(&self, m: &Message) -> bool {
         m.requires_reply()
             && !self.settled.contains_key(&m.id)
@@ -318,7 +326,9 @@ impl Store {
                 .message(id)
                 .ok_or_else(|| io::Error::other("unknown message"))?;
             w.settle(id, at_ms, in_chat)
-        })
+        })?;
+        self.acknowledge(id);
+        Ok(())
     }
     /// Pass absolute paths returned by attach/attach_bytes. Saving a reply
     /// answers only its parent, even if another report is now the latest.

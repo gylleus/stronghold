@@ -404,6 +404,11 @@ impl AttentionQueue {
                         claude,
                     )
                 })
+                && !crate::messages::Store::new(path.parent().expect("report directory"))
+                    .addressed_elsewhere(
+                        report,
+                        handle.and_then(|h| claude?.turn(h)?.last_prompt_ms),
+                    )?
             {
                 report.acknowledged = true;
                 changed = true;
