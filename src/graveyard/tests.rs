@@ -701,52 +701,6 @@ fn forgotten_ghosts_stay_forgotten_unless_buried_by_hand() {
 }
 
 #[test]
-fn pruning_by_age_then_by_cap_spares_pinned_ghosts() {
-    let fx = Fixture::new();
-    let now = DIED;
-    let ages = [200, 190, 10, 1];
-    let mut ids = Vec::new();
-    for (n, age) in ages.iter().enumerate() {
-        let wt = format!("{WT}-{n}");
-        let id = format!("dddddddd-0000-4000-8000-00000000000{n}");
-        let mut lines = vec![user("2026-11-01T08:00:00Z", "Work.")];
-        lines.extend((0..50).map(|i| said("2026-11-01T09:00:00Z", &format!("step {n}-{i}"))));
-        fx.transcript(&wt, &id, &lines, now - age * DAY);
-        let mut c = cert(Agent::Claude);
-        c.node_id = format!("term:p{n}");
-        c.pane_key = None;
-        c.worktree = Some(wt);
-        c.died_at_ms = now - age * DAY;
-        ids.push(fx.graveyard.bury(&c, &fx.sources).unwrap().ghost_id);
-    }
-    fx.graveyard.set_pinned(&ids[0], true).unwrap();
-    let bytes = |id: &str| {
-        let list = fx.graveyard.list().unwrap();
-        list.iter().find(|e| e.ghost_id == id).unwrap().soul_bytes
-    };
-    let policy = RetentionPolicy {
-        soul_cap_bytes: bytes(&ids[0]) + bytes(&ids[3]),
-        ..RetentionPolicy::default()
-    };
-    let pruned = fx.graveyard.prune(now, &policy).unwrap();
-    assert_eq!(pruned.ghosts, [ids[1].clone(), ids[2].clone()]);
-
-    let list = fx.graveyard.list().unwrap();
-    let kept: Vec<_> = list
-        .iter()
-        .filter(|e| e.soul_kept)
-        .map(|e| e.ghost_id.clone())
-        .collect();
-    assert_eq!(kept, [ids[3].clone(), ids[0].clone()]);
-    let ghost = fx.graveyard.get(&ids[1]).unwrap().unwrap();
-    assert!(!ghost.dir.join("soul").exists());
-    assert!(ghost.dir.join("manifest.json").exists());
-    assert!(ghost.epitaph.contains("séance"));
-    assert!(fx.graveyard.restore_soul(&ids[1], &fx.sources).is_err());
-    assert!(fx.graveyard.prune(now, &policy).unwrap().ghosts.is_empty());
-}
-
-#[test]
 fn cloud_synced_roots_are_refused() {
     let tmp = TempDir::new().unwrap();
     let home = tmp.path().canonicalize().unwrap();
@@ -853,37 +807,6 @@ fn a_guessed_session_never_ties_a_dwarf_to_another_ghost() {
     let again = fx.graveyard.bury(&second, &fx.sources).unwrap();
     assert_eq!(again.ghost_id, ghost.ghost_id);
     assert!(again.reburied);
-}
-
-#[test]
-fn prune_goes_on_past_a_ghost_deleted_by_hand() {
-    let fx = Fixture::new();
-    let mut ids = Vec::new();
-    for n in 0..2 {
-        let wt = format!("{WT}-{n}");
-        let id = format!("ffffffff-0000-4000-8000-00000000000{n}");
-        fx.transcript(&wt, &id, &[user("2026-01-01T08:00:00Z", "Old work.")], DIED);
-        let mut c = cert(Agent::Claude);
-        c.node_id = format!("term:q{n}");
-        c.pane_key = None;
-        c.worktree = Some(wt);
-        c.died_at_ms = DIED - (300 - n) * DAY;
-        ids.push(fx.graveyard.bury(&c, &fx.sources).unwrap());
-    }
-    fs::remove_dir_all(&ids[0].dir).unwrap();
-    assert!(fx.graveyard.get(&ids[0].ghost_id).unwrap().is_none());
-    let pruned = fx
-        .graveyard
-        .prune(DIED, &RetentionPolicy::default())
-        .unwrap();
-    assert_eq!(
-        pruned.ghosts,
-        [ids[0].ghost_id.clone(), ids[1].ghost_id.clone()]
-    );
-    assert!(pruned.failed.is_empty());
-    assert!(fx.graveyard.list().unwrap().iter().all(|e| !e.soul_kept));
-    fx.graveyard.forget(&ids[0].ghost_id, false).unwrap();
-    assert_eq!(fx.graveyard.list().unwrap().len(), 1);
 }
 
 #[test]
@@ -1163,39 +1086,6 @@ fn skipped_sessions_leave_a_warning() {
             .iter()
             .any(|w| w.contains("not a readable rollout"))
     );
-}
-
-#[test]
-fn pinned_souls_neither_count_toward_the_cap_nor_get_pruned() {
-    let fx = Fixture::new();
-    let mut ids = Vec::new();
-    for (n, age) in [1, 2].iter().enumerate() {
-        let wt = format!("{WT}-{n}");
-        let id = format!("cccccccc-0000-4000-8000-00000000000{n}");
-        fx.transcript(&wt, &id, &[user("2026-11-01T08:00:00Z", "Work.")], DIED);
-        let mut c = cert(Agent::Claude);
-        c.node_id = format!("term:r{n}");
-        c.pane_key = None;
-        c.worktree = Some(wt);
-        c.died_at_ms = DIED - age * DAY;
-        ids.push(fx.graveyard.bury(&c, &fx.sources).unwrap().ghost_id);
-    }
-    fx.graveyard.set_pinned(&ids[0], true).unwrap();
-    let recent = fx.graveyard.list().unwrap()[1].soul_bytes;
-    let policy = |cap| RetentionPolicy {
-        soul_cap_bytes: cap,
-        ..RetentionPolicy::default()
-    };
-    // Counting the pinned soul would break the cap; the unpinned one alone fits.
-    assert!(
-        fx.graveyard
-            .prune(DIED, &policy(recent))
-            .unwrap()
-            .ghosts
-            .is_empty()
-    );
-    let pruned = fx.graveyard.prune(DIED, &policy(recent - 1)).unwrap();
-    assert_eq!(pruned.ghosts, [ids[1].clone()]);
 }
 
 #[test]

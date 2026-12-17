@@ -143,6 +143,7 @@ fn rebury_with_news(fx: &Fixture) {
 
 fn headline(fx: &Fixture) -> String {
     let filter = Filter {
+        scope: super::Scope::Recent,
         query: None,
         repo: None,
         since_ms: None,

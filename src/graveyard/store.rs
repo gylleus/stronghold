@@ -209,9 +209,13 @@ pub fn first_free(mut files: Vec<File>) -> io::Result<Option<File>> {
 /// The lock held while `ghost_id` is being summoned; `None` while another summon holds it (for
 /// [`BRIEFLY`]: see there).
 pub fn try_summon_lock(root: &Path, ghost_id: &str) -> io::Result<Option<File>> {
+    first_free(vec![lock(root, &summon_file(ghost_id))?])
+}
+
+pub(super) fn summon_file(ghost_id: &str) -> String {
     use sha2::Digest as _;
     let hash = format!("{:x}", sha2::Sha256::digest(ghost_id));
-    first_free(vec![lock(root, &format!("summon-{}.lock", &hash[..16]))?])
+    format!("summon-{}.lock", &hash[..16])
 }
 
 /// One of `slots` consult slots under the root, held for a consultation; `None` while every
@@ -244,8 +248,15 @@ impl Index {
         if !self.path.exists() {
             return Ok(Vec::new());
         }
-        let lock = self.lock()?;
-        lock.lock_shared()?;
+        // Reading (including archive --dry-run) must never create a lock.
+        let lock = match File::open(self.path.with_file_name("index.lock")) {
+            Ok(file) => Some(file),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => None,
+            Err(e) => return Err(e.into()),
+        };
+        if let Some(lock) = &lock {
+            lock.lock_shared()?;
+        }
         let bytes =
             fs::read(&self.path).with_context(|| format!("reading {}", self.path.display()))?;
         Ok(bytes

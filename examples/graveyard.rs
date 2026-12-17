@@ -61,7 +61,8 @@ fn main() {
             [900, 560],
             Some(3.2),
         );
-        window(&gpu, &format!("{out}/window-{theme}.png"), dark);
+        window(&gpu, &format!("{out}/window-{theme}.png"), dark, false);
+        window(&gpu, &format!("{out}/catacombs-{theme}.png"), dark, true);
         // (name, size, dwarves at work, their repos, dwarves waiting)
         for (name, size, dwarves, repos, waiting) in [
             ("1100", [1100, 900], 20, 4, 2),
@@ -226,6 +227,8 @@ fn grave(n: usize, name: &str, age_ms: i64, ending: Ending) -> Grave {
     };
     Grave {
         entry: IndexEntry {
+            archived_at_ms: None,
+            stats: None,
             ghost_id: format!("claude:ghost-{n}"),
             name: Some(name.into()),
             label: format!("task-{n}"),
@@ -284,6 +287,7 @@ fn plot() -> Plot {
     graves[2].entry.pinned = true;
     graves[5].entry.pinned = true;
     Plot {
+        archive: vec![],
         graves,
         queued: Vec::new(),
     }
@@ -454,6 +458,7 @@ fn write_ghost(root: &Path, grave: &Grave) {
     std::fs::create_dir_all(&dir).unwrap();
     let born = jiff::Timestamp::from_millisecond(e.died_at_ms - 2 * DAY - 5 * 3_600_000).unwrap();
     let manifest = json!({
+        "archived_at_ms": e.archived_at_ms, "stats": e.stats, "model": "claude-opus-5-5",
         "schema": 1, "ghost_id": e.ghost_id, "name": e.name, "label": e.label,
         "agent": "claude", "repo": e.repo,
         "worktree": {"path": "/tmp/graveyard-fixture/demo-app/task-0", "branch": e.branch},
@@ -483,13 +488,35 @@ fn write_ghost(root: &Path, grave: &Grave) {
 
 /// The Graveyard window at a synthetic dwarf with its eulogy, and in the dark with its Consult
 /// box open.
-fn window(gpu: &headless::Gpu, path: &str, dark: bool) {
+fn window(gpu: &headless::Gpu, path: &str, dark: bool, archive: bool) {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path().canonicalize().unwrap();
     let mut plot = plot();
-    plot.graves[1].entry.eulogy = EulogyState::Written;
-    write_ghost(&root, &plot.graves[1]);
-    let ghost = plot.graves[1].entry.ghost_id.clone();
+    let start = if archive { 1 } else { 2 };
+    plot.archive = plot.graves.drain(start..start + 6).collect();
+    for grave in &mut plot.archive {
+        let e = &mut grave.entry;
+        e.died_at_ms -= 16 * DAY;
+        e.archived_at_ms = Some(e.died_at_ms + 14 * DAY);
+        e.pinned = false;
+        e.soul_kept = false;
+        e.soul_bytes = 0;
+        e.stats = Some(stronghold::graveyard::ArchiveStats {
+            tokens: Some(stronghold::claude::TokenCounts {
+                output: 89_000,
+                ..Default::default()
+            }),
+            estimated_usd_micros: Some(14_000_000),
+            tool_calls: Some(212),
+        });
+    }
+    let selected = if archive {
+        &plot.archive[0]
+    } else {
+        &plot.graves[1]
+    };
+    write_ghost(&root, selected);
+    let ghost = selected.entry.ghost_id.clone();
     let shown = Arc::new(plot.clone());
     let mut modal = GraveyardModal::new(Some(root.clone()), acting(&root, None, None));
     modal.request(Some(ghost));
@@ -499,7 +526,7 @@ fn window(gpu: &headless::Gpu, path: &str, dark: bool) {
     // Lets the window's reader thread answer.
     capture.idle(1.5, &mut draw);
     capture.shot(path);
-    if dark {
+    if dark && !archive {
         capture.click("Consult…", &mut draw);
         capture.idle(0.2, &mut draw);
         capture.shot(&path.replace(".png", "-consult.png"));
@@ -803,6 +830,7 @@ fn summon(gpu: &headless::Gpu, out: &str) {
     let (root, repo, grave) = bury_demo(&base);
     let ghost = grave.entry.ghost_id.clone();
     let shown = Arc::new(Plot {
+        archive: vec![],
         graves: vec![grave],
         queued: Vec::new(),
     });
@@ -826,6 +854,8 @@ fn summon(gpu: &headless::Gpu, out: &str) {
     capture.click("Resurrect…", &mut draw);
     let confirm = "Resurrect Thrarik Flintbrow";
     capture.wait_for(confirm, 30, &mut draw);
+    // Let the plan finish scrolling before clicking its request field.
+    capture.idle(0.5, &mut draw);
     capture.click(
         "Optional: what it should do first. Without one it reports where it left off and waits.",
         &mut draw,

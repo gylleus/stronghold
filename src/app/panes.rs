@@ -385,7 +385,7 @@ impl StrongholdApp {
                     |ui| {
                         open_graveyard = ui
                             .link(format!("Graveyard ({dead})"))
-                            .on_hover_text("The dead dwarves and their eulogies")
+                            .on_hover_text("Recent dwarves and the Catacombs")
                             .clicked();
                         whip_pick = whip_log.section(ui, whip_status, snapshot, now_ms);
                     },
