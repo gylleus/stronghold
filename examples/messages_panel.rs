@@ -146,7 +146,7 @@ fn fixture(state: &str) -> Snapshot {
         snapshot.messages.clear();
         snapshot.statuses.clear();
     }
-    if state == "tova" {
+    if matches!(state, "tova" | "tova-back") {
         snapshot.messages.retain(|m| m.id.starts_with("done"));
         snapshot.messages.push(message(
             "never",
@@ -277,6 +277,7 @@ fn main() {
             "answered",
             "history",
             "tova",
+            "tova-back",
             "orrin",
             "mobile",
             "popout",
@@ -303,6 +304,7 @@ fn main() {
             let panel = state.messages.as_mut().unwrap();
             panel.update(Arc::new(Model::from_snapshot(fixture(scenario))));
             panel.select("term:dvalin");
+            panel.set_returned("term:dvalin", scenario == "tova-back");
             if scenario == "chat" {
                 panel.active = false;
             }
@@ -361,19 +363,37 @@ fn main() {
                 error: None,
             });
             let node = node(
-                if scenario == "tova" {
+                if matches!(scenario, "tova" | "tova-back") {
                     "Tova Threadkeeper"
                 } else if scenario == "orrin" {
                     "Orrin Beaconhall"
                 } else {
                     "Dvalin Copperkey"
                 },
-                scenario == "tova",
+                matches!(scenario, "tova" | "tova-back"),
             );
             let mut capture = headless::Capture::new(&gpu, &ctx, size).with_scale(2.0);
             for f in 0..4 {
                 capture.frame(headless::input(size, f as f64, vec![]), |ui| {
-                    draw(ui, &node, &mut state, screen.as_ref(), &mut conversation)
+                    if scenario == "tova-back" {
+                        let mut open = true;
+                        egui::Window::new("Tova Threadkeeper · Messages")
+                            .id(egui::Id::new("dead-dwarf-messages"))
+                            .open(&mut open)
+                            .fixed_pos([8.0, 8.0])
+                            .default_size([520.0, 740.0])
+                            .show(ui.ctx(), |ui| {
+                                state.messages.as_mut().unwrap().show(
+                                    ui,
+                                    "term:dvalin",
+                                    "Tova Threadkeeper",
+                                    true,
+                                    NOW,
+                                );
+                            });
+                    } else {
+                        draw(ui, &node, &mut state, screen.as_ref(), &mut conversation)
+                    }
                 });
             }
             let path = format!(

@@ -4,7 +4,7 @@ from PIL import Image, ImageDraw, ImageOps
 
 HERE = Path(__file__).parent
 OUT = HERE / "native"
-STATES = ["dvalin", "replying", "answered", "history", "tova", "orrin",
+STATES = ["dvalin", "replying", "answered", "history", "tova", "tova-back", "orrin",
           "mobile", "popout", "todo", "chat", "prompt", "lost", "unverified", "read",
           "no-receipt", "multiple-receipts", "closed"]
 

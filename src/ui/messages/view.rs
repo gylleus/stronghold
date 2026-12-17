@@ -33,15 +33,22 @@ pub(super) fn show(
         .frame(egui::Frame::new().inner_margin(egui::Margin::symmetric(0, space::MD as i8)))
         .show(ui, |ui| {
             if dead {
+                let returned = panel.returned.contains(dwarf);
                 kit::hairline(ui);
                 ui.add_space(space::LG);
                 kit::text(
                     ui,
-                    &format!("{name} is gone."),
+                    &format!("{name} is {}.", if returned { "back" } else { "gone" }),
                     ty::SMALL,
                     tokens::of(ui).p.text_tertiary,
                 );
                 ui.horizontal_wrapped(|ui| {
+                    if returned {
+                        if kit::button(Kind::Secondary, "Open").show(ui).clicked() {
+                            panel.outbox.push(Command::OpenRaised(dwarf.into()));
+                        }
+                        return;
+                    }
                     for (label, ask) in [
                         ("Ask the ghost".to_owned(), true),
                         (format!("Bring {name} back"), false),
@@ -57,27 +64,24 @@ pub(super) fn show(
             } else {
                 let key = panel.draft_key(dwarf);
                 let parent = panel.reply_target(dwarf);
-                let hint = if let Some(thread) = thread {
-                    if thread
-                        .messages
-                        .iter()
-                        .filter(|m| model.is_open(&m.id))
-                        .count()
-                        > 1
-                    {
-                        let title = thread
-                            .messages
-                            .iter()
-                            .find(|m| Some(m.id.as_str()) == parent.as_deref())
-                            .map(|m| m.text.lines().next().unwrap_or_default())
-                            .unwrap_or_default();
-                        format!("Reply to: {title}")
+                let hint =
+                    if let Some(thread) = thread {
+                        if thread.messages.iter().any(|m| {
+                            model.is_open(&m.id) && Some(m.id.as_str()) != parent.as_deref()
+                        }) {
+                            let title = thread
+                                .messages
+                                .iter()
+                                .find(|m| Some(m.id.as_str()) == parent.as_deref())
+                                .map(|m| m.text.lines().next().unwrap_or_default())
+                                .unwrap_or_default();
+                            format!("Reply to: {title}")
+                        } else {
+                            "Reply…".into()
+                        }
                     } else {
-                        "Reply…".into()
-                    }
-                } else {
-                    format!("New message to {name}…")
-                };
+                        format!("New message to {name}…")
+                    };
                 composer(ui, panel, dwarf, &key, parent, &hint);
             }
         });
@@ -312,6 +316,7 @@ fn composer(
     parent: Option<String>,
     hint: &str,
 ) {
+    panel.remember_target(key, parent.clone());
     if hint.starts_with("Reply to:") {
         kit::text(ui, hint, ty::SMALL, tokens::of(ui).p.text_secondary);
     }
@@ -383,13 +388,9 @@ fn composer(
                 } else {
                     panel.paste_targets.remove(&viewport);
                 }
-                if !cfg!(target_os = "macos")
+                let paste = !cfg!(target_os = "macos")
                     && response.has_focus()
-                    && ui.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::Paste(_))))
-                {
-                    *panel.attaching.entry(key.into()).or_default() += 1;
-                    panel.outbox.push(Command::Paste { key: key.into() });
-                }
+                    && ui.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::Paste(_))));
                 let enabled =
                     !busy && (!draft.text.trim().is_empty() || !draft.pictures.is_empty());
                 send |= ui
@@ -400,7 +401,12 @@ fn composer(
                     })
                     .inner
                     .clicked();
+                if paste {
+                    panel.remember_target(key, parent.clone());
+                    panel.attach(Command::Paste { key: key.into() });
+                }
             });
+            panel.remember_target(key, parent.clone());
             if send {
                 panel.submit(dwarf, key, parent);
             }
@@ -425,7 +431,9 @@ fn picture(ui: &mut egui::Ui, panel: &mut Panel, path: &std::path::Path, removab
             {
                 panel.enlarged = Some(path.into());
             }
-        } else if panel.requested_images.insert(path.into()) {
+        } else if !panel.image_errors.contains_key(path)
+            && panel.requested_images.insert(path.into())
+        {
             panel.outbox.push(Command::Load(path.into()));
         }
         ui.label(RichText::new(picture_name(path)).small());

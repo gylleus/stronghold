@@ -54,6 +54,7 @@ pub enum Command {
         dwarf: String,
         ask: bool,
     },
+    OpenRaised(String),
 }
 
 const READER_STOPPED: &str =
@@ -67,6 +68,9 @@ pub struct Panel {
     selected: String,
     threads: HashMap<String, String>,
     draft_owners: HashMap<String, String>,
+    draft_targets: HashMap<String, Option<String>>,
+    pending_targets: HashMap<String, Option<String>>,
+    returned: HashSet<String>,
     saved_replies: HashMap<String, String>,
     preserve_drafts: HashSet<String>,
     attaching: HashMap<String, usize>,
@@ -106,6 +110,9 @@ impl Default for Panel {
             selected: String::new(),
             threads: HashMap::new(),
             draft_owners: HashMap::new(),
+            draft_targets: HashMap::new(),
+            pending_targets: HashMap::new(),
+            returned: HashSet::new(),
             saved_replies: HashMap::new(),
             preserve_drafts: HashSet::new(),
             attaching: HashMap::new(),
@@ -152,9 +159,28 @@ impl Panel {
                 .unwrap_or_else(|| format!("new:{dwarf}"))
         })
     }
-    /// Keep the composer key stable, but address a follow-up to the dwarf's last words.
+    /// Once writing starts, incoming messages cannot change what the draft answers.
     pub fn reply_target(&self, dwarf: &str) -> Option<String> {
-        let opened = self.thread_id(dwarf)?;
+        self.target_for_key(self.thread_id(dwarf)?)
+    }
+    fn target_for_key(&self, opened: &str) -> Option<String> {
+        if self.has_draft(opened) || self.attaching.get(opened).copied().unwrap_or(0) > 0 {
+            return self.draft_targets.get(opened).cloned().unwrap_or_else(|| {
+                // Older drafts carry their original message in the storage key.
+                self.model
+                    .thread(opened)?
+                    .messages
+                    .iter()
+                    .find(|m| m.id == opened && m.from != crate::messages::KARL)
+                    .map(|m| m.id.clone())
+            });
+        }
+        if let Some(target) = self.pending_targets.get(opened) {
+            return target.clone();
+        }
+        self.fresh_target(opened)
+    }
+    fn fresh_target(&self, opened: &str) -> Option<String> {
         if self.model.is_open(opened) {
             return Some(opened.into());
         }
@@ -165,6 +191,25 @@ impl Panel {
             .rev()
             .find(|m| m.from != crate::messages::KARL)
             .map(|m| m.id.clone())
+    }
+    fn has_draft(&self, key: &str) -> bool {
+        self.drafts
+            .get(key)
+            .is_some_and(|d| !d.text.is_empty() || !d.pictures.is_empty())
+    }
+    fn remember_target(&mut self, key: &str, target: Option<String>) {
+        if self.has_draft(key) || self.attaching.get(key).copied().unwrap_or(0) > 0 {
+            self.draft_targets.entry(key.into()).or_insert(target);
+        } else {
+            self.draft_targets.remove(key);
+        }
+    }
+    pub fn set_returned(&mut self, dwarf: &str, returned: bool) {
+        if returned {
+            self.returned.insert(dwarf.into());
+        } else {
+            self.returned.remove(dwarf);
+        }
     }
     /// A row reopens the unfinished draft; explicit question navigation uses open().
     pub fn open_thread(&mut self, dwarf: &str, root: &str) {
@@ -296,9 +341,11 @@ impl Panel {
             self.saved_replies.remove(&key);
             self.preserve_drafts.remove(&key);
             self.pending.remove(&key);
+            self.pending_targets.remove(&key);
         }
     }
     fn restore_pending(&mut self, key: &str) {
+        let target = self.pending_targets.remove(key);
         let preserve = self.preserve_drafts.remove(key);
         if let Some(sent) = self.pending.remove(key)
             && !preserve
@@ -315,6 +362,9 @@ impl Panel {
                 if !next.pictures.contains(&path) {
                     next.pictures.push(path);
                 }
+            }
+            if let Some(target) = target {
+                self.draft_targets.insert(key.into(), target);
             }
         }
     }
@@ -334,6 +384,7 @@ impl Panel {
             }
             if self.saved_replies.remove(&key).is_some() {
                 self.pending.remove(&key);
+                self.pending_targets.remove(&key);
                 self.preserve_drafts.remove(&key);
             } else {
                 self.restore_pending(&key);
@@ -373,6 +424,8 @@ impl Panel {
         // A picker can stay open indefinitely. Its result belongs to the next draft
         // if Karl sends while it is open; paste/drop decoding still locks Send.
         if !matches!(command, Command::Pick { .. }) {
+            let target = self.target_for_key(key);
+            self.draft_targets.entry(key.clone()).or_insert(target);
             *self.attaching.entry(key.clone()).or_default() += 1;
         }
         self.outbox.push(command);
@@ -382,14 +435,24 @@ impl Panel {
             *count = count.saturating_sub(1);
         }
         self.picked(key, result);
+        if !self.has_draft(key) && self.attaching.get(key).copied().unwrap_or(0) == 0 {
+            self.draft_targets.remove(key);
+        }
     }
     pub fn picked(&mut self, key: &str, result: Result<Option<PathBuf>, String>) {
         match result {
             Ok(Some(path)) => {
+                let target = self
+                    .draft_targets
+                    .get(key)
+                    .cloned()
+                    .or_else(|| self.pending_targets.get(key).cloned())
+                    .unwrap_or_else(|| self.target_for_key(key));
                 let draft = self.drafts.entry(key.into()).or_default();
                 if !draft.pictures.contains(&path) {
                     draft.pictures.push(path);
                 }
+                self.remember_target(key, target);
             }
             Ok(None) => {}
             Err(e) => self.error = Some(e),
@@ -450,6 +513,7 @@ impl Panel {
     }
     pub fn submit(&mut self, dwarf: &str, key: &str, parent: Option<String>) {
         let draft = self.drafts.entry(key.into()).or_default().clone();
+        let parent = self.draft_targets.get(key).cloned().unwrap_or(parent);
         self.send(dwarf, key, parent, draft, false);
     }
     fn answer(&mut self, dwarf: &str, parent: &str, text: &str) {
@@ -487,6 +551,8 @@ impl Panel {
         if preserve {
             self.preserve_drafts.insert(key.into());
         } else {
+            self.pending_targets.insert(key.into(), parent.clone());
+            self.draft_targets.remove(key);
             self.drafts.insert(key.into(), Draft::default());
         }
         self.outbox.push(Command::Send {
@@ -513,7 +579,8 @@ impl Panel {
             .collect();
         self.images.retain(|path, _| visible.contains(path));
         self.requested_images.retain(|path| visible.contains(path));
-        self.image_errors.retain(|path, _| visible.contains(path));
+        // Store attachments are immutable. Remember failures even while hidden so
+        // a decoder panic cannot be retried on every visit or reader restart.
     }
     pub fn show(&mut self, ui: &mut egui::Ui, dwarf: &str, name: &str, dead: bool, now: i64) {
         self.mark_seen(dwarf);

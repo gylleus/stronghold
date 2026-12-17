@@ -216,6 +216,19 @@ fn save_reply(
 }
 
 fn decode(path: &Path) -> Result<egui::ColorImage, String> {
+    decode_guard(|| decode_picture(path))
+}
+
+// A corrupt picture must produce a per-file failure before supervision restarts
+// the reader, otherwise the view would request the same poison picture again.
+fn decode_guard(
+    body: impl FnOnce() -> Result<egui::ColorImage, String>,
+) -> Result<egui::ColorImage, String> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(body))
+        .unwrap_or_else(|_| Err("Could not read this picture.".into()))
+}
+
+fn decode_picture(path: &Path) -> Result<egui::ColorImage, String> {
     use std::io::Read;
     let file = std::fs::File::open(path).map_err(|e| e.to_string())?;
     if !file.metadata().map_err(|e| e.to_string())?.is_file() {
@@ -389,22 +402,6 @@ impl StrongholdApp {
         if let Some(wait) = self.messages.recovery.wait(now) {
             ctx.request_repaint_after(wait);
         }
-        if let Some((dwarf, _)) = &self.messages.dead
-            && let Some(panel) = &self.input.messages
-            && let Some(id) = raised_target(
-                &panel.model,
-                self.snapshot.as_ref(),
-                self.graveyard.poll(),
-                dwarf,
-            )
-        {
-            self.messages.dead = None;
-            if let Some(panel) = self.input.messages.as_mut() {
-                panel.active = true;
-            }
-            self.select_and_focus(id);
-            self.bring_forward = Some(crate::ui::dock::Pane::Conversation);
-        }
         let commands = self
             .input
             .messages
@@ -420,6 +417,24 @@ impl StrongholdApp {
                     key,
                     pick,
                 ),
+                Command::OpenRaised(dwarf) => {
+                    let target = self.input.messages.as_ref().and_then(|panel| {
+                        raised_target(
+                            &panel.model,
+                            self.snapshot.as_ref(),
+                            self.graveyard.poll(),
+                            &dwarf,
+                        )
+                    });
+                    if let Some(id) = target {
+                        self.messages.dead = None;
+                        if let Some(panel) = self.input.messages.as_mut() {
+                            panel.active = true;
+                        }
+                        self.select_and_focus(id);
+                        self.bring_forward = Some(crate::ui::dock::Pane::Conversation);
+                    }
+                }
                 Command::Chat => {
                     if let Some(panel) = self.input.messages.as_mut() {
                         panel.active = false;
@@ -474,6 +489,15 @@ impl StrongholdApp {
 
     pub(super) fn messages_window(&mut self, ctx: &egui::Context) {
         if let Some((dwarf, name)) = self.messages.dead.clone() {
+            let returned = self.input.messages.as_ref().is_some_and(|panel| {
+                raised_target(
+                    &panel.model,
+                    self.snapshot.as_ref(),
+                    self.graveyard.poll(),
+                    &dwarf,
+                )
+                .is_some()
+            });
             let mut open = true;
             egui::Window::new(format!("{name} · Messages"))
                 .id(egui::Id::new("dead-dwarf-messages"))
@@ -481,6 +505,7 @@ impl StrongholdApp {
                 .default_size([560.0, 680.0])
                 .show(ctx, |ui| {
                     if let Some(panel) = self.input.messages.as_mut() {
+                        panel.set_returned(&dwarf, returned);
                         panel.show(ui, &dwarf, &name, true, super::now_ms());
                     }
                 });
@@ -608,6 +633,18 @@ mod final_tests {
     use super::*;
 
     #[test]
+    fn decoder_panic_is_a_per_picture_error_and_does_not_stop_the_reader() {
+        std::thread::spawn(|| {
+            let failed = decode_guard(|| panic!("synthetic decoder failure"));
+            assert_eq!(failed.unwrap_err(), "Could not read this picture.");
+            let valid = decode_guard(|| Ok(egui::ColorImage::filled([1, 1], egui::Color32::WHITE)));
+            assert_eq!(valid.unwrap().size, [1, 1]);
+        })
+        .join()
+        .unwrap();
+    }
+
+    #[test]
     fn stopped_reader_reports_termination_and_a_replacement_can_save() {
         let dir = tempfile::tempdir().unwrap();
         let ctx = egui::Context::default();
@@ -725,7 +762,7 @@ mod final_tests {
     }
 
     #[test]
-    fn dead_messages_follow_the_raised_dwarf_into_its_live_pane() {
+    fn explicit_open_resolves_the_raised_dwarfs_live_pane() {
         use crate::model::{ClanSnapshot, Node, NodeId, NodeKind, NodeState};
         let mut history = crate::messages::Snapshot::default();
         history.messages.push(crate::messages::Message {

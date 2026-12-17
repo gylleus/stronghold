@@ -9,6 +9,7 @@ The selected A inbox is rendered by the real `terminal_panel` and `ui::messages`
 | Answer saved, Next available | [Dark](answered-dark.png) | [Light](answered-light.png) |
 | Earlier statuses and finished threads | [Dark](history-dark.png) | [Light](history-light.png) |
 | Dead dwarf history | [Dark](tova-dark.png) | [Light](tova-light.png) |
+| Raised dwarf, waiting for Open | [Dark](tova-back-dark.png) | [Light](tova-back-light.png) |
 | No messages | [Dark](orrin-dark.png) | [Light](orrin-light.png) |
 | Narrow pane, 340 pt | [Dark](mobile-dark.png) | [Light](mobile-light.png) |
 | Standalone pane, 560 pt | [Dark](popout-dark.png) | [Light](popout-light.png) |
@@ -56,3 +57,5 @@ STRONGHOLD_DATA_DIR="$(mktemp -d)" cargo run --example messages_needs_audit -- C
 ```
 
 The copied-data comparison on 2026-12-17 found **5 before, 5 after, 5 unchanged, 0 additions, 0 removals**. Synthetic cases separately check a second live question, closed and parked dwarves, snoozed todos, old report dismissals and undo, and preserving bot report rows.
+
+Draft targets are captured at the first character or picture and survive new questions, reopening, failed saves, and raises. A different open question makes the composer name its saved target. A raised dwarf leaves the history window open with “Tova is back.” and an explicit Open button; incoming snapshots never select it. Decoder failures stay attached to their picture across navigation and reader recovery.

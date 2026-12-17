@@ -136,6 +136,9 @@ fn finished_rows_target_the_dwarf_and_never_karls_own_words() {
     p.drafts.entry("M-1".into()).or_default().text = "Keep backups".into();
     p.submit("term:a", "M-1", p.reply_target("term:a"));
     assert_eq!(sent(&p), vec![(None, "Keep backups")]);
+    p.saved("M-1", Ok("M-sent".into()));
+    s.messages
+        .push(msg("M-sent", KARL, "Keep backups", None, 2));
     let mut a = msg(
         "M-2",
         "term:a",
@@ -499,4 +502,241 @@ fn mixed_case_recommended_option_is_shown_and_sent_without_the_marker() {
         vec![key(egui::Key::Num2, egui::Modifiers::NONE)],
     );
     assert_eq!(sent(&p), vec![(Some("M-1"), "2. Per line")]);
+}
+
+fn follow_up_history() -> Snapshot {
+    let mut answer = msg("M-3", "term:a", "Deleted.", Some("M-2"), 3);
+    answer.kind = "answer".into();
+    snapshot(vec![
+        msg("M-1", "term:a", "Delete the old table?", None, 1),
+        msg("M-2", KARL, "Yes", Some("M-1"), 2),
+        answer,
+    ])
+}
+fn another_question(s: &mut Snapshot) {
+    s.messages.push(msg(
+        "M-4",
+        "term:a",
+        "Delete the production backups?\n1. Yes\n2. No",
+        Some("M-2"),
+        4,
+    ));
+}
+
+#[test]
+fn incoming_question_cannot_retarget_the_sentence_being_typed() {
+    let c = ctx();
+    let mut p = Panel::default();
+    let mut s = follow_up_history();
+    update(&mut p, &s);
+    p.open("term:a", "M-1");
+    focus(&mut p, &c, "term:a");
+    type_text(&mut p, &c, "term:a", "Yes, and clean the logs too");
+    another_question(&mut s);
+    update(&mut p, &s);
+    let shown = run(&mut p, &c, "term:a", vec![]);
+    assert!(shown.iter().any(|t| t == "Reply to: Deleted."));
+    assert_eq!(p.reply_target("term:a").as_deref(), Some("M-3"));
+    enter(&mut p, &c, "term:a");
+    assert_eq!(sent(&p), vec![(Some("M-3"), "Yes, and clean the logs too")]);
+}
+
+#[test]
+fn old_draft_reopens_its_original_question_without_new_question_shortcuts() {
+    let c = ctx();
+    let mut p = Panel::default();
+    let mut s = follow_up_history();
+    another_question(&mut s);
+    update(&mut p, &s);
+    p.drafts.entry("M-1".into()).or_default().text = "Yes, but".into();
+    p.open_thread("term:a", "M-1");
+    let shown = run(&mut p, &c, "term:a", vec![]);
+    assert!(shown.iter().any(|t| t == "Reply to: Delete the old table?"));
+    run(
+        &mut p,
+        &c,
+        "term:a",
+        vec![key(egui::Key::Num2, egui::Modifiers::NONE)],
+    );
+    assert!(sent(&p).is_empty());
+    focus(&mut p, &c, "term:a");
+    enter(&mut p, &c, "term:a");
+    assert_eq!(sent(&p), vec![(Some("M-1"), "Yes, but")]);
+}
+
+#[test]
+fn picture_draft_keeps_its_target_when_reopened_after_a_raise() {
+    let c = ctx();
+    let mut p = Panel::default();
+    let mut s = follow_up_history();
+    update(&mut p, &s);
+    p.open("term:a", "M-1");
+    p.picked("M-1", Ok(Some("receipt.png".into())));
+    another_question(&mut s);
+    s.links.push(
+        serde_json::from_value(serde_json::json!({"old":"term:a","new":"term:new","at_ms":20}))
+            .unwrap(),
+    );
+    update(&mut p, &s);
+    p.back("term:new");
+    p.open_thread("term:new", "M-1");
+    assert_eq!(p.reply_target("term:new").as_deref(), Some("M-3"));
+    focus(&mut p, &c, "term:new");
+    enter(&mut p, &c, "term:new");
+    assert!(p.outbox.iter().any(|command| matches!(command, Command::Send { dwarf, parent, draft, .. }
+        if dwarf == "term:new" && parent.as_deref() == Some("M-3") && draft.pictures == vec![PathBuf::from("receipt.png")])));
+}
+
+#[test]
+fn emptying_a_draft_releases_its_target_and_a_send_failure_restores_it() {
+    let c = ctx();
+    let mut p = Panel::default();
+    let mut s = follow_up_history();
+    update(&mut p, &s);
+    p.open("term:a", "M-1");
+    focus(&mut p, &c, "term:a");
+    type_text(&mut p, &c, "term:a", "Old follow-up");
+    another_question(&mut s);
+    update(&mut p, &s);
+    p.drafts.get_mut("M-1").unwrap().text.clear();
+    run(&mut p, &c, "term:a", vec![]);
+    assert!(!p.draft_targets.contains_key("M-1"));
+    type_text(&mut p, &c, "term:a", "Do not delete backups");
+    enter(&mut p, &c, "term:a");
+    assert_eq!(sent(&p), vec![(Some("M-4"), "Do not delete backups")]);
+    p.outbox.clear();
+    p.saved("M-1", Err("Disk is full".into()));
+    s.messages.push(msg(
+        "M-5",
+        "term:a",
+        "Delete another table?",
+        Some("M-4"),
+        5,
+    ));
+    update(&mut p, &s);
+    assert_eq!(p.reply_target("term:a").as_deref(), Some("M-4"));
+    p.back("term:a");
+    p.open_thread("term:a", "M-1");
+    assert_eq!(p.reply_target("term:a").as_deref(), Some("M-4"));
+}
+
+#[test]
+fn returned_window_keeps_another_dwarfs_typing_focus_until_open_is_clicked() {
+    let c = ctx();
+    c.enable_accesskit();
+    let mut p = Panel::default();
+    update(
+        &mut p,
+        &snapshot(vec![
+            msg("M-1", "term:old", "Resume?", None, 1),
+            msg("M-2", "term:b", "Which?", None, 2),
+        ]),
+    );
+    p.open("term:b", "M-2");
+    focus(&mut p, &c, "term:b");
+    type_text(&mut p, &c, "term:b", "At least ");
+    p.set_returned("term:old", true);
+    let render = |p: &mut Panel, events| {
+        c.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1200., 800.),
+                )),
+                events,
+                ..Default::default()
+            },
+            |ui| {
+                ui.columns(2, |cols| {
+                    p.show(&mut cols[0], "term:b", "Balin", false, 30);
+                    p.show(&mut cols[1], "term:old", "Tova", true, 30);
+                });
+            },
+        )
+    };
+    let mut output = render(
+        &mut p,
+        vec![
+            egui::Event::Text("2 copies".into()),
+            key(egui::Key::Num2, egui::Modifiers::NONE),
+        ],
+    );
+    let shown = crate::ui::test_util::texts(&output);
+    assert!(shown.iter().any(|t| t == "Tova is back."));
+    assert!(
+        !shown
+            .iter()
+            .any(|t| t == "Ask the ghost" || t == "Bring Tova back")
+    );
+    assert_eq!(p.drafts["M-2"].text, "At least 2 copies");
+    assert!(c.memory(|m| m.has_focus(p.input_id("term:b"))));
+    assert!(p.outbox.is_empty());
+    output.textures_delta.clear();
+    for _ in 0..3 {
+        output = render(&mut p, vec![]);
+        output.textures_delta.clear();
+    }
+    let pos = crate::ui::test_util::visible_text_center(&output, "Open").expect("Open button");
+    let mut hover = render(&mut p, vec![egui::Event::PointerMoved(pos)]);
+    hover.textures_delta.clear();
+    for pressed in [true, false] {
+        let mut output = render(
+            &mut p,
+            vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+        output.textures_delta.clear();
+    }
+    assert!(matches!(p.outbox.as_slice(), [Command::OpenRaised(dwarf)] if dwarf == "term:old"));
+}
+
+#[test]
+fn broken_picture_is_not_requested_after_recovery_or_leaving_the_pane() {
+    let c = ctx();
+    let path = PathBuf::from("poison.png");
+    let mut p = Panel::default();
+    update(&mut p, &follow_up_history());
+    p.open("term:a", "M-1");
+    p.picked("M-1", Ok(Some(path.clone())));
+    run(&mut p, &c, "term:a", vec![]);
+    assert!(matches!(p.outbox.as_slice(), [Command::Load(p)] if p == &path));
+    p.outbox.clear();
+    p.image_ready(&c, path.clone(), Err("Could not read this picture.".into()));
+    p.reader_stopped(true);
+    p.reader_ready();
+    p.back("term:a");
+    for _ in 0..3 {
+        run(&mut p, &c, "term:a", vec![]);
+    }
+    p.open_thread("term:a", "M-1");
+    let shown = run(&mut p, &c, "term:a", vec![]);
+    assert!(shown.iter().any(|t| t == "Could not read this picture."));
+    assert!(p.outbox.is_empty());
+}
+
+#[test]
+fn a_drop_pins_the_target_before_background_attachment_finishes() {
+    let c = ctx();
+    let mut p = Panel::default();
+    let mut s = follow_up_history();
+    update(&mut p, &s);
+    p.open("term:a", "M-1");
+    p.attach(Command::Attach {
+        key: "M-1".into(),
+        path: "receipt.png".into(),
+    });
+    another_question(&mut s);
+    update(&mut p, &s);
+    run(&mut p, &c, "term:a", vec![]);
+    assert_eq!(p.reply_target("term:a").as_deref(), Some("M-3"));
+    p.attached("M-1", Ok(Some("saved-receipt.png".into())));
+    p.submit("term:a", "M-1", p.reply_target("term:a"));
+    assert_eq!(sent(&p), vec![(Some("M-3"), "")]);
 }
