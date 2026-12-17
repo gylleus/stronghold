@@ -277,7 +277,7 @@ fn direct_reports_stay_when_work_resumes() {
             snapshot.node(&NodeId::terminal("agent")).unwrap().state,
             NodeState::Working
         );
-        let later = 11 + crate::ask::ASK_SETTLE_MS;
+        let later = 11 + 120_000;
         data.terminals[0].last_output_at = Some(crate::orca::Timestamp::Millis(later));
         let snapshot = ClanSnapshot::build(&data, later);
         q.refresh_reports(&data, &snapshot, None).unwrap();
@@ -388,7 +388,7 @@ fn unrelated_permission_prompts_do_not_clear_direct_question_or_blocked_reports(
             .state = NodeState::NeedsInput;
         let mut queue = AttentionQueue::load(dir.path().join(FILE));
         queue.refresh_reports(&data, &snapshot, None).unwrap();
-        let now = 20 + crate::ask::ASK_SETTLE_MS;
+        let now = 20 + 120_000;
         data.terminals[0].last_output_at = Some(crate::orca::Timestamp::Millis(now));
         let snapshot = ClanSnapshot::build(&data, now);
         queue.refresh_reports(&data, &snapshot, None).unwrap();
@@ -397,7 +397,7 @@ fn unrelated_permission_prompts_do_not_clear_direct_question_or_blocked_reports(
 }
 
 #[test]
-fn ask_reports_clear_with_the_existing_ask_predicate_even_after_restart() {
+fn ask_reports_survive_later_output_until_acknowledged_even_after_restart() {
     let dir = tempfile::tempdir().unwrap();
     let report_path = dir.path().join(crate::agent_reports::FILE);
     save_report(dir.path(), "agent", "question", 10);
@@ -423,17 +423,21 @@ fn ask_reports_clear_with_the_existing_ask_predicate_even_after_restart() {
             at_ms: 10,
         },
     );
-    for now in [20, 31_000, 31_001, 11 + crate::ask::ASK_SETTLE_MS] {
+    for now in [20, 31_000, 31_001, 11 + 120_000] {
         if now != 31_000 {
             data.terminals[0].last_output_at = Some(crate::orca::Timestamp::Millis(now));
         }
         let mut queue = AttentionQueue::load(dir.path().join(FILE));
         let snapshot = ClanSnapshot::build(&data, now);
         queue.refresh_reports(&data, &snapshot, None).unwrap();
-        asks.prune(&data, None);
+        asks.prune(&data, &queue);
         assert_eq!(queue.ordered_entries().is_empty(), asks.is_empty());
     }
-    assert!(asks.is_empty());
+    assert!(!asks.is_empty());
+    let mut queue = AttentionQueue::load(dir.path().join(FILE));
+    let id = queue.reports[0].report.as_ref().unwrap().id.clone();
+    queue.dismiss_archived(&id).unwrap();
+    assert!(asks.prune(&data, &queue));
     assert!(
         crate::agent_reports::Store::open(&report_path)
             .unwrap()
@@ -872,6 +876,7 @@ fn a_bot_keeps_one_report_that_needs_karl_without_a_live_dwarf() {
             label: "Pylon watch".into(),
             acknowledged: false,
             from_ask: false,
+            agent_inputs: Vec::new(),
             envoy: None,
         })
     };

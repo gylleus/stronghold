@@ -866,6 +866,8 @@ mod tests {
     fn grave(id: &str, died: i64) -> Grave {
         Grave {
             entry: IndexEntry {
+                archived_at_ms: None,
+                stats: None,
                 ghost_id: id.into(),
                 name: Some(format!("Sir {id}")),
                 label: id.into(),
@@ -891,6 +893,7 @@ mod tests {
 
     fn plot(n: usize) -> Plot {
         Plot {
+            archive: vec![],
             graves: (0..n)
                 .map(|i| grave(&format!("g{i}"), NOW_MS - 2 * DAY_MS - i as i64))
                 .collect(),
@@ -1212,6 +1215,7 @@ mod tests {
         let now = crate::control::server::now_ms();
         let (mut yard, scene, s) = risen_yard(10 * 60_000);
         yard.set_dead(Arc::new(Plot {
+            archive: vec![],
             graves: plot(4).graves,
             queued,
         }));
@@ -1281,6 +1285,7 @@ mod tests {
         let now = crate::control::server::now_ms();
         let (mut yard, _, s) = risen_yard(10 * 60_000);
         yard.set_dead(Arc::new(Plot {
+            archive: vec![],
             graves: plot(2).graves,
             queued: vec![
                 queued("closed-elsewhere", false),

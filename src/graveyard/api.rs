@@ -110,6 +110,12 @@ impl GraveyardRequest {
         };
         Ok(match op {
             Op::List => Self::List(Filter {
+                scope: match text("scope")?.as_deref() {
+                    None | Some("recent") => browse::Scope::Recent,
+                    Some("archive") => browse::Scope::Archive,
+                    Some("all") => browse::Scope::All,
+                    _ => return Err(invalid("scope must be recent, archive or all".into())),
+                },
                 query: text("query")?,
                 repo: text("repo")?,
                 since_ms: text("since")?
@@ -253,8 +259,8 @@ impl GraveyardRequest {
             }
             Self::Summon(args) => summon_for_real(graveyard, sources, args, summoner),
             Self::List(filter) => graveyard
-                .lines(filter)
-                .map(GraveyardReply::List)
+                .search(filter)
+                .map(|(lines, more)| GraveyardReply::List(lines, more))
                 .map_err(failed),
             Self::Get { ghost_id } => graveyard
                 .detail(ghost_id)
@@ -378,7 +384,7 @@ pub enum GraveyardReply {
         plan: Box<SummonPlan>,
         result: Value,
     },
-    List(Vec<GhostLine>),
+    List(Vec<GhostLine>, usize),
     Ghost(Box<GhostDetail>),
     Consult(Consultation),
     Pinned {
@@ -410,7 +416,9 @@ impl GraveyardReply {
                 value["blocked"] = json!(plan.blocked);
                 value
             }
-            Self::List(lines) => json!({"count": lines.len(), "ghosts": lines}),
+            Self::List(lines, more) => {
+                json!({"count": lines.len(), "ghosts": lines, "more_in_archive":more})
+            }
             Self::Ghost(detail) => untrusted(json!(detail)),
             Self::Consult(consultation) => untrusted(json!(consultation)),
             Self::Pinned { ghost_id, pinned } => json!({"ghost_id": ghost_id, "pinned": pinned}),
@@ -426,12 +434,18 @@ impl GraveyardReply {
         match self {
             Self::SummonPlan(plan) => plan_text(plan),
             Self::Summoned { .. } => summoned_text(&self.json()),
-            Self::List(lines) if lines.is_empty() => "No ghosts match.".into(),
-            Self::List(lines) => {
-                let mut out = format!("{} ghosts, newest first:", lines.len());
+            Self::List(lines, more) => {
+                let mut out = if lines.is_empty() {
+                    "No ghosts match.".into()
+                } else {
+                    format!("{} ghosts, newest first:", lines.len())
+                };
                 for line in lines {
                     out.push('\n');
                     out.push_str(&line_text(line));
+                }
+                if *more > 0 {
+                    out.push_str(&format!("\n{more} more in the Catacombs (scope: archive)"));
                 }
                 out
             }
@@ -439,9 +453,11 @@ impl GraveyardReply {
             Self::Consult(c) => consult_text(c),
             Self::Pinned { ghost_id, pinned } => {
                 if *pinned {
-                    format!("Pinned {ghost_id}: its soul is never pruned.")
+                    format!(
+                        "Pinned {ghost_id}. Pinning prevents archiving while a ghost is recent."
+                    )
                 } else {
-                    format!("Unpinned {ghost_id}: its soul is pruned with the others.")
+                    format!("Unpinned {ghost_id}. The 14-day archive rule applies.")
                 }
             }
             Self::Forgot {
@@ -473,7 +489,9 @@ fn line_text(l: &GhostLine) -> String {
     parts.extend(l.branch.clone());
     parts.extend(l.prs.iter().map(|pr| format!("PR {pr}")));
     parts.push(
-        if l.soul_kept {
+        if l.archived_at_ms.is_some() {
+            "Catacombs"
+        } else if l.soul_kept {
             "soul kept"
         } else {
             "soul pruned"
@@ -499,6 +517,17 @@ fn ghost_text(d: &GhostDetail) -> String {
     };
     let pinned = if g.pinned { ", pinned" } else { "" };
     let mut out = format!("Ghost {}: {soul}{pinned}.\n\n{UNTRUSTED}\n", g.ghost_id);
+    if let Some(at) = g.archived_at_ms {
+        let stats = g.stats.unwrap_or_default();
+        let tokens = stats.tokens.map_or_else(
+            || "—".into(),
+            |t| format!("{} ({})", t.total(), t.breakdown()),
+        );
+        let calls = stats
+            .tool_calls
+            .map_or_else(|| "—".into(), |n| n.to_string());
+        out.push_str(&format!("\nCatacombs since {} · tokens {tokens} · estimated cost {} · tool calls {calls} · séance only\n", local_time(at), stats.cost_label()));
+    }
     if let Some(eulogy) = &d.eulogy {
         out.push_str(&format!("\n## Eulogy\n\n{eulogy}\n"));
     }

@@ -724,6 +724,9 @@ impl StrongholdApp {
                 ));
             }
             let action = self.actions.submit(request.action.clone());
+            if matches!(request.kind, ui::terminal::InputKind::Text) {
+                self.attention.track_reply(action, &request.action);
+            }
             self.input.submitted(action, request);
         }
         if response.close_session {
@@ -1516,7 +1519,7 @@ impl eframe::App for StrongholdApp {
             {
                 log::warn!("agent reports: {error}");
             }
-            self.asks.prune(data, self.claude_data.as_ref());
+            self.asks.prune(data, &self.attention);
             snapshot.mark_waiting(&self.asks.waiting(data, self.claude_data.as_ref()));
             self.finished.prune(now, crate::model::RELEASED_FADE_MS);
             snapshot.add_finished(self.finished.maintenance());
@@ -1642,6 +1645,10 @@ impl eframe::App for StrongholdApp {
         self.poll_quick_commands();
         self.run_finish_closes();
         for result in self.actions.poll() {
+            match self.attention.finish_reply(&result) {
+                Ok(changed) => self.overlays_changed |= changed,
+                Err(e) => log::warn!("recording question reply: {e}"),
+            }
             for command in result.action.prompt_refresh() {
                 self.poller.send(command);
             }

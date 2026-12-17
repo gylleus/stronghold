@@ -157,6 +157,8 @@ fn clan() -> (ClanSnapshot, Plot) {
     let mut plot = Plot::default();
     plot.graves.push(Grave {
         entry: IndexEntry {
+            archived_at_ms: None,
+            stats: None,
             ghost_id: "grave-hild".into(),
             name: Some("Hild Stonewise".into()),
             label: "Hild Stonewise".into(),

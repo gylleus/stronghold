@@ -27,10 +27,14 @@ const HOMES: [&str; 3] = [
 
 /// Whether `path` (a worktree, a cwd or a branch) is one of the dedicated homes.
 pub(crate) fn is_home(path: &str) -> bool {
-    path.trim_end_matches('/')
-        .rsplit('/')
-        .next()
-        .is_some_and(|last| HOMES.contains(&last))
+    // Orca appends -2, -3, … when it creates a replacement home. Hook records
+    // can name a directory below it, with no Envoy node left to identify it.
+    path.split('/').any(|part| {
+        HOMES.contains(&part)
+            || part.rsplit_once('-').is_some_and(|(base, n)| {
+                HOMES.contains(&base) && !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit())
+            })
+    })
 }
 
 /// Whether `node` is never buried: subagents (they travel in their parent's soul), the King,
