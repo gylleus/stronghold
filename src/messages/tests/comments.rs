@@ -734,3 +734,43 @@ fn an_early_chat_reply_follows_the_question_when_its_turn_is_linked() {
     assert_eq!(v.card_thread("B-1").len(), 3);
     assert!(v.card_thread("B-2").is_empty());
 }
+
+#[test]
+fn ordinary_messages_and_replies_keep_closing_answers_off_the_dwarfs_card() {
+    let (_d, s) = fixture();
+    assigned(&s, "in_progress");
+    let f = fleet(&s, "old", AgentIdentity::Claude);
+    let turn = |at: i64, text: &str| {
+        let e = send(&s, &f, at);
+        append(
+            &s,
+            &[
+                json!({"type":"user","timestamp":at+1,"message":{"content":e.line()}}),
+                json!({"type":"assistant","timestamp":at+2,"message":{"id":format!("a{at}"),"stop_reason":"end_turn","content":[{"type":"text","text":text}]}}),
+                json!({"type":"system","timestamp":at+3}),
+            ],
+        );
+        s.poll(&f, at + 4).unwrap();
+    };
+
+    s.send("term:old", "Are you free?", vec![], 3).unwrap();
+    turn(4, "Yes, how can I help?");
+    let v = s.read().unwrap();
+    assert_eq!(v.messages[1].text, "Yes, how can I help?");
+    assert!(v.card_thread("B-1").is_empty());
+
+    s.reply(&v.messages[1].id, "Check the logs", vec![], 9)
+        .unwrap();
+    turn(10, "All clear");
+    let v = s.read().unwrap();
+    assert_eq!(v.messages[3].text, "All clear");
+    assert!(v.card_thread("B-1").is_empty());
+
+    // A report during another ordinary turn still belongs to the card.
+    s.send("term:old", "Any news?", vec![], 15).unwrap();
+    report(&s, "old", "Owner old", 17);
+    turn(16, "Asked");
+    let v = s.read().unwrap();
+    assert_eq!(v.card_thread("B-1"), [&v.messages[5]]);
+    assert_eq!(v.messages[5].reply_to.as_deref(), Some("M-5"));
+}

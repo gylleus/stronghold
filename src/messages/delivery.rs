@@ -724,7 +724,8 @@ impl Store {
                         kind: kind.into(),
                         text,
                         reply_to: Some(m.id.clone()),
-                        card: answer_card(&w.view, at),
+                        // Only a card conversation can move to another card.
+                        card: m.card.as_ref().and_then(|_| answer_card(&w.view, at)),
                         source: r.answer_key.or_else(|| Some(format!("answer:{}", m.id))),
                         ..Default::default()
                     })?;
