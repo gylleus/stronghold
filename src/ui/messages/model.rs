@@ -336,6 +336,9 @@ pub fn delivery(delivery: Option<&Delivery>, name: &str) -> String {
         }
         Some(Stage::Sent) => "Reads it at the next step".into(),
         Some(Stage::Sending) => "Sending to the dwarf…".into(),
+        Some(
+            Stage::Backlog | Stage::ToDo | Stage::Done | Stage::NoOwner | Stage::CardUnavailable,
+        ) => "Saved on the card. Not sent yet.".into(),
         Some(Stage::Draft) | None => "Saved. Waiting to deliver.".into(),
     }
 }
