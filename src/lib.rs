@@ -37,6 +37,7 @@ pub mod mail;
 pub mod mcp;
 pub mod mcp_auth;
 pub mod mcp_servers;
+pub mod messages;
 pub mod model;
 pub mod notify;
 pub mod orca;

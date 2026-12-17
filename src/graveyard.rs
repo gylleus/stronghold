@@ -47,15 +47,15 @@ use std::path::{Component, Path, PathBuf};
 use anyhow::{Context, Result, bail};
 use sha2::Digest;
 
-pub use browse::{Filter, GhostDetail, GhostLine, GhostView, SessionView, cause_names};
+pub use browse::{Filter, GhostDetail, GhostLine, GhostView, Scope, SessionView, cause_names};
 pub use certify::{Evidence, certify};
 pub use cli::run_cli;
 pub use consult::{Consultation, Runner};
+pub use manifest::ArchiveStats;
 pub use manifest::{
     Agent, Cause, DeathCertificate, EulogyState, FinishInfo, IndexEntry, Manifest, Rising, Role,
     SessionEntry, SoulFile,
 };
-pub use retention::{Pruned, RetentionPolicy};
 
 use capture::{Finding, Found};
 use manifest::{Death, OrcaInfo, WorktreeInfo};
@@ -126,6 +126,10 @@ pub struct AlreadyBuried {
 #[derive(Debug, thiserror::Error)]
 #[error("only helper sessions (claude -p) were found; nothing to bury")]
 pub struct OnlyHelpers;
+#[derive(Debug, thiserror::Error)]
+#[error("dedicated home sessions are excluded from burial")]
+struct DedicatedHome;
+
 /// No living ghost has this id.
 #[derive(Debug, thiserror::Error)]
 #[error("no ghost {ghost_id}")]
@@ -152,8 +156,18 @@ pub struct Ghost {
 
 impl Ghost {
     fn at(dir: PathBuf, manifest: Manifest) -> Self {
+        let mut epitaph = fs::read_to_string(dir.join("epitaph.md")).unwrap_or_default();
+        // Keep the historical file intact, but never offer its stale resume command.
+        if manifest.archived_at_ms.is_some()
+            && let Some(at) = epitaph.rfind("\n## How to summon\n")
+        {
+            epitaph.truncate(at);
+            epitaph.push_str(
+                "\n## How to summon\n\nOnly by séance, from this epitaph and the eulogy.\n",
+            );
+        }
         Self {
-            epitaph: fs::read_to_string(dir.join("epitaph.md")).unwrap_or_default(),
+            epitaph,
             manifest,
             dir,
         }
@@ -324,6 +338,21 @@ impl Graveyard {
 
     /// Matches what capture found to a ghost and picks the session to resume, without writing.
     pub(crate) fn resolve(&self, cert: &DeathCertificate, finding: Finding) -> Result<Burial> {
+        if [
+            cert.worktree.as_deref(),
+            cert.branch.as_deref(),
+            cert.orca_worktree_id.as_deref(),
+        ]
+        .into_iter()
+        .flatten()
+        .any(certify::is_home)
+            || finding
+                .found
+                .iter()
+                .any(|f| f.facts.cwd.as_deref().is_some_and(certify::is_home))
+        {
+            return Err(DedicatedHome.into());
+        }
         let Finding {
             mut found,
             mut warnings,
@@ -363,7 +392,7 @@ impl Graveyard {
         let mut owners = Vec::new();
         found.retain(|f| {
             let owner = entries.iter().find(|e| {
-                f.role != Role::Lineage
+                (f.role != Role::Lineage || e.archived_at_ms.is_some())
                     && Some(e.ghost_id.as_str()) != target.map(|t| t.ghost_id.as_str())
                     && e.sessions.contains(&f.id)
             });
@@ -414,6 +443,15 @@ impl Graveyard {
             ),
             None => self.new_dir(cert, &found, &ghost_id, &all)?,
         };
+        // The session ids remain owned even if Codex can still supply its original.
+        // Check both records in case the previous archive stopped between writes.
+        if target.is_some_and(|e| e.archived_at_ms.is_some())
+            || existing
+                .as_ref()
+                .is_some_and(|m| m.archived_at_ms.is_some())
+        {
+            return Err(AlreadyBuried { ghost_id }.into());
+        }
         Ok(Burial {
             ghost_id,
             rel_dir,
@@ -606,7 +644,7 @@ impl Graveyard {
         apply: bool,
     ) -> Result<Vec<RestoredFile>> {
         let (entry, dir, manifest) = self.load_existing(ghost_id)?;
-        if !entry.soul_kept {
+        if !entry.soul_kept || manifest.archived_at_ms.is_some() {
             bail!("the soul of {ghost_id} was pruned; summon it by séance");
         }
         let roots = [&sources.claude_projects, &sources.codex_sessions];
@@ -870,6 +908,8 @@ fn build_manifest(
             .previous_ghost
             .clone()
             .or_else(|| existing.and_then(|m| m.previous_ghost.clone())),
+        archived_at_ms: None,
+        stats: None,
         pinned: existing.is_some_and(|m| m.pinned),
         soul_kept: false,
         soul_bytes: 0,

@@ -150,6 +150,25 @@ impl RolloutLocator {
         terminals: &[Terminal],
         now_ms: i64,
     ) -> BTreeMap<String, RolloutMatch> {
+        let recent = self.for_terminals(terminals, now_ms);
+        Self::display(terminals, &recent)
+    }
+
+    pub(crate) fn for_terminals(&mut self, terminals: &[Terminal], now_ms: i64) -> Vec<Rollout> {
+        if terminals
+            .iter()
+            .any(|t| t.connected && t.effective_identity() == Some(&AgentIdentity::Codex))
+        {
+            self.recent(now_ms.saturating_sub(RECENT_WINDOW_MS))
+        } else {
+            vec![]
+        }
+    }
+
+    pub(crate) fn display(
+        terminals: &[Terminal],
+        rollouts: &[Rollout],
+    ) -> BTreeMap<String, RolloutMatch> {
         let mut groups: BTreeMap<&str, Vec<&Terminal>> = BTreeMap::new();
         for t in terminals {
             if !t.connected || t.effective_identity() != Some(&AgentIdentity::Codex) {
@@ -160,10 +179,6 @@ impl RolloutLocator {
             }
         }
         let mut out = BTreeMap::new();
-        if groups.is_empty() {
-            return out;
-        }
-        let rollouts = self.recent(now_ms.saturating_sub(RECENT_WINDOW_MS));
         for (worktree, mut group) in groups {
             let candidates: Vec<&Rollout> = rollouts
                 .iter()
@@ -409,6 +424,42 @@ pub(crate) mod tests {
         assert_eq!(map["quiet"].rollout.session_id, "b");
         assert!(map["busy"].ambiguous);
         assert!(!map.contains_key("third"), "more terminals than rollouts");
+    }
+
+    #[test]
+    fn process_starts_do_not_change_display_order_or_hide_long_resumes() {
+        let tmp = TempDir::new().unwrap();
+        let mut locator = RolloutLocator::new(tmp.path());
+        let p = write_rollout(tmp.path(), "2026/09/24", "one", WT, json!("cli"), NOW);
+        let mut f = fs::OpenOptions::new().append(true).open(&p).unwrap();
+        writeln!(
+            f,
+            "{}",
+            json!({"type":"event_msg","payload":{"type":"task_started"}})
+        )
+        .unwrap();
+        writeln!(
+            f,
+            "{}",
+            json!({"type":"response_item","payload":{"output":"x".repeat(600_000)}})
+        )
+        .unwrap();
+        set_mtime(&p, NOW);
+        let mut a = codex_terminal("busy", WT, NOW);
+        a.agent_started_ms = Some(NOW - 3 * MIN);
+        let first = locator.map_terminals(&[a.clone()], NOW);
+        assert_eq!(first["busy"].rollout.session_id, "one");
+        assert!(!first["busy"].ambiguous);
+        write_rollout(tmp.path(), "2026/09/24", "two", WT, json!("cli"), NOW - MIN);
+        let mut b = codex_terminal("quiet", WT, NOW - MIN);
+        b.agent_started_ms = Some(NOW - 2 * MIN);
+        let live = locator.map_terminals(&[a.clone(), b.clone()], NOW);
+        a.agent_started_ms = None;
+        b.agent_started_ms = None;
+        assert_eq!(live, locator.map_terminals(&[a, b], NOW));
+        assert_eq!(live["busy"].rollout.session_id, "one");
+        assert_eq!(live["quiet"].rollout.session_id, "two");
+        assert!(live.values().all(|m| m.ambiguous));
     }
 
     #[test]

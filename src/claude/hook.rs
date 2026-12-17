@@ -69,6 +69,7 @@ pub struct HookRecord {
     pub tab_id: Option<String>,
     pub worktree_id: Option<String>,
     pub session_id: String,
+    pub transcript_path: Option<PathBuf>,
     pub cwd: Option<String>,
     /// How the session started: `startup`, `clear`, `compact` or `resume`.
     pub source: Option<String>,

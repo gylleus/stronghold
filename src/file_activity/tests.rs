@@ -290,6 +290,7 @@ fn ambiguous_sessions_duplicate_paths_and_replaced_terminals_never_get_an_actor(
     data.codex.insert(
         "a".into(),
         CodexSession {
+            activity: None,
             rollout: RolloutMatch {
                 ambiguous: true,
                 rollout: Rollout {

@@ -264,6 +264,29 @@ pub struct Rising {
     pub worktree: Option<String>,
 }
 
+/// Saved before removing the soul. An absent measurement is different from zero.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ArchiveStats {
+    pub tokens: Option<crate::claude::TokenCounts>,
+    pub estimated_usd_micros: Option<u64>,
+    pub tool_calls: Option<u64>,
+}
+
+impl ArchiveStats {
+    pub fn cost_label(&self) -> String {
+        self.estimated_usd_micros.map_or_else(
+            || "—".into(),
+            |n| {
+                crate::spend::pricing::Estimate {
+                    usd: n as f64 / 1e6,
+                    ..Default::default()
+                }
+                .label()
+            },
+        )
+    }
+}
+
 /// `manifest.json`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Manifest {
@@ -303,6 +326,10 @@ pub struct Manifest {
     pub previous_ghost: Option<String>,
     #[serde(default)]
     pub pinned: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub archived_at_ms: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stats: Option<ArchiveStats>,
     pub soul_kept: bool,
     /// Compressed size of `soul/`.
     pub soul_bytes: u64,
@@ -352,6 +379,10 @@ pub struct IndexEntry {
     pub agent: Agent,
     /// The ghost dir, relative to the graveyard root.
     pub dir: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub archived_at_ms: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stats: Option<ArchiveStats>,
     pub soul_kept: bool,
     pub soul_bytes: u64,
     pub pinned: bool,
@@ -377,6 +408,8 @@ impl IndexEntry {
             cause: manifest.death.cause,
             agent: manifest.agent,
             dir: dir.to_owned(),
+            archived_at_ms: manifest.archived_at_ms,
+            stats: manifest.stats,
             soul_kept: manifest.soul_kept,
             soul_bytes: manifest.soul_bytes,
             pinned: manifest.pinned,

@@ -1,0 +1,6 @@
+    ▸ 2 tool calls · Running cargo test
+• Working (1m 49s • esc to interrupt) · 2 background terminals running · /ps to view · /stop to close
+  └ Tip: Use /subagents to navigate between this session’s subagents.
+› Ask Codex to do anything
+  GPT-6-Astra high · ~/orca/workspaces/shop/example · Check the build
+  ← for agents · ? for shortcuts                                  ⚠ 7 warnings · f2 to view

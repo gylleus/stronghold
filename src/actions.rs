@@ -109,6 +109,8 @@ pub enum Action {
         agent: Option<crate::orca::AgentIdentity>,
         inputs: Vec<TerminalInput>,
     },
+    /// A saved reply with stronger session and composer checks.
+    Deliver(Box<crate::messages::Envelope>),
     /// Revalidates the live dialog on the action worker before every input step.
     AnswerPrompt {
         target: crate::prompt::PromptTarget,
@@ -153,6 +155,7 @@ impl Action {
         let handle = match self {
             Self::AnswerPrompt { target, .. } => &target.handle,
             Self::CheckedSend { handle, .. } => handle,
+            Self::Deliver(e) => &e.target.handle,
             _ => return vec![],
         };
         vec![
@@ -165,6 +168,7 @@ impl Action {
     pub fn handle(&self) -> &str {
         match self {
             Action::AnswerPrompt { target, .. } => &target.handle,
+            Action::Deliver(e) => &e.target.handle,
             Action::AcknowledgeReport { node_id, .. } => node_id,
             Action::CompleteTodo { handle, .. }
             | Action::Send { handle, .. }
@@ -199,7 +203,9 @@ impl Action {
     pub fn cli_args(&self) -> Vec<String> {
         use crate::orca::commands;
         match self {
-            Action::CheckedSend { handle, .. } => commands::terminal_read_screen_args(handle),
+            Action::CheckedSend { .. } | Action::Deliver(_) => {
+                commands::terminal_read_screen_args(self.handle())
+            }
             Action::AnswerPrompt { .. }
             | Action::AcknowledgeReport { .. }
             | Action::CompleteTodo { .. } => Vec::new(),
@@ -373,11 +379,12 @@ impl ActionExecutor for OrcaExecutor {
                 if crate::prompt::resolve(&screen.tail, agent.as_ref(), &[]).is_some() {
                     return Err("A prompt appeared. Nothing was sent.".into());
                 }
-                for input in inputs {
-                    self.execute(&Action::Send { handle: handle.clone(), input: input.clone() })
-                        .map_err(|error| format!("{error}. Check Screen before retrying: input may already have reached the terminal."))?;
-                }
-                Ok(None)
+                self.send_checked(handle, inputs).map(|_| None)
+            }
+            Action::Deliver(e) => {
+                e.deliver(&self.client, self.reports_path.parent().unwrap(), || {
+                    self.send_checked(&e.target.handle, &[TerminalInput::line(e.line())])
+                })
             }
             Action::AnswerPrompt { .. } => self.execute_detailed(action).0,
             Action::CompleteTodo { handle, report_id } => {
@@ -503,6 +510,13 @@ impl ActionExecutor for OrcaExecutor {
 }
 
 impl OrcaExecutor {
+    fn send_checked(&self, handle: &str, inputs: &[TerminalInput]) -> Result<(), String> {
+        for input in inputs {
+            self.execute(&Action::Send { handle: handle.to_owned(), input: input.clone() })
+                        .map_err(|error| format!("{error}. Check Screen before retrying: input may already have reached the terminal."))?;
+        }
+        Ok(())
+    }
     fn acknowledge_closed(
         &self,
         handles: &[String],
@@ -533,9 +547,18 @@ pub(crate) fn activate_orca() -> Result<(), String> {
 /// Callback that wakes the UI when a result is ready.
 pub type Wake = Box<dyn Fn() + Send + Sync>;
 
-/// Runs actions one at a time on a background thread, in submission order.
+type Job = (ActionId, Action);
+
+/// Keep Karl's actions FIFO. Only start a background check when that queue is empty.
+fn next_job(jobs: &Receiver<Job>, checks: &Receiver<Job>) -> Option<Job> {
+    crossbeam_channel::select_biased! {
+        recv(jobs) -> action => action.ok().or_else(|| checks.recv().ok()),
+        recv(checks) -> check => check.ok().or_else(|| jobs.recv().ok()),
+    }
+}
+
 pub struct ActionRunner {
-    jobs: Option<Sender<(ActionId, Action)>>,
+    jobs: Option<(Sender<Job>, Sender<Job>)>,
     results: Receiver<ActionResult>,
     next_id: ActionId,
     thread: Option<JoinHandle<()>>,
@@ -543,12 +566,13 @@ pub struct ActionRunner {
 
 impl ActionRunner {
     pub fn spawn(executor: impl ActionExecutor, wake: Option<Wake>) -> Self {
-        let (job_tx, job_rx) = crossbeam_channel::unbounded::<(ActionId, Action)>();
+        let (job_tx, job_rx) = crossbeam_channel::unbounded();
+        let (check_tx, check_rx) = crossbeam_channel::unbounded();
         let (result_tx, result_rx) = crossbeam_channel::unbounded();
         let thread = std::thread::Builder::new()
             .name("orca-actions".into())
             .spawn(move || {
-                for (id, action) in job_rx {
+                while let Some((id, action)) = next_job(&job_rx, &check_rx) {
                     let (noted, prompt_outcome) =
                         std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                             executor.execute_detailed(&action)
@@ -582,7 +606,7 @@ impl ActionRunner {
             })
             .expect("spawn action thread");
         Self {
-            jobs: Some(job_tx),
+            jobs: Some((job_tx, check_tx)),
             results: result_rx,
             next_id: 1,
             thread: Some(thread),
@@ -593,7 +617,12 @@ impl ActionRunner {
     pub fn submit(&mut self, action: Action) -> ActionId {
         let id = self.next_id;
         self.next_id += 1;
-        if let Some(jobs) = &self.jobs {
+        if let Some((jobs, checks)) = &self.jobs {
+            let jobs = if matches!(action, Action::Deliver(_)) {
+                checks
+            } else {
+                jobs
+            };
             // The thread only exits once `jobs` is dropped, so a send can't fail.
             let _ = jobs.send((id, action));
         }
@@ -750,6 +779,16 @@ printf '%s\n' '{{"ok":true,"result":{{"send":{{"accepted":{accepted}}}}}}}'
             handle: handle.into(),
             input: TerminalInput::line(text),
         }
+    }
+
+    #[test]
+    fn queued_input_precedes_background_checks() {
+        let (jobs, normal) = crossbeam_channel::unbounded();
+        let (checks, background) = crossbeam_channel::unbounded();
+        checks.send((1, send("a", "check"))).unwrap();
+        jobs.send((2, send("a", "Karl"))).unwrap();
+        assert_eq!(next_job(&normal, &background).unwrap().0, 2);
+        assert_eq!(next_job(&normal, &background).unwrap().0, 1);
     }
 
     #[test]

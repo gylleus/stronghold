@@ -66,7 +66,7 @@ pub enum ComposerState {
 
 /// The composer on the bottom [`SCREEN_WINDOW`] rows of a rendered screen: the last input
 /// line of `agent` (Claude `❯`, Codex `›`, either when unknown), empty or holding text, or
-/// absent. A spinner row below the input line means the agent is working, so the composer
+/// absent. A spinner row above the input line means the agent is working, so the composer
 /// counts as absent.
 pub fn composer_state(lines: &[String], agent: Option<&AgentIdentity>) -> ComposerState {
     let rows: Vec<&str> = lines.iter().map(|l| l.trim_end()).collect();
@@ -77,6 +77,17 @@ pub fn composer_state(lines: &[String], agent: Option<&AgentIdentity>) -> Compos
     let Some(at) = window.iter().rposition(|l| is_input_line(l, agent)) else {
         return ComposerState::Absent;
     };
+    // Codex leaves its empty placeholder visible during work, sometimes with a tip
+    // or an animation between the live status line and the composer.
+    if agent == Some(&AgentIdentity::Codex)
+        && window[..at]
+            .iter()
+            .rev()
+            .take(TAIL_ROWS)
+            .any(|row| row.trim_start().starts_with('•') && row.contains("esc to interrupt)"))
+    {
+        return ComposerState::Absent;
+    }
     if window[..at].iter().rev().take(3).any(|l| is_spinner_row(l)) {
         return ComposerState::Absent;
     }

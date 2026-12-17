@@ -508,7 +508,7 @@ fn repo_of_worktree(path: &str, repos: &[Repo]) -> Option<Repo> {
 }
 
 /// The repo the dwarf worked in: by the repo id in its Orca worktree id, else by name.
-fn find_repo(m: &Manifest, repos: &[Repo]) -> Option<Repo> {
+pub(super) fn find_repo(m: &Manifest, repos: &[Repo]) -> Option<Repo> {
     let by_id = m
         .worktree
         .orca_id

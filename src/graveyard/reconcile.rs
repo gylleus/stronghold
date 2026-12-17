@@ -134,6 +134,13 @@ pub struct Pane {
 pub fn panes(records: impl Iterator<Item = HookRecord>) -> Vec<Pane> {
     let mut panes: BTreeMap<String, Pane> = BTreeMap::new();
     for r in records {
+        if r.cwd.as_deref().is_some_and(super::certify::is_home)
+            || r.worktree_id
+                .as_deref()
+                .is_some_and(super::certify::is_home)
+        {
+            continue;
+        }
         let Some(key) = r.pane_key.filter(|k| !k.is_empty()) else {
             continue;
         };
@@ -389,9 +396,10 @@ fn aging(
             .filter_map(|id| Some((id, locator.find_session(id, worktree)?.modified_ms)))
             .filter(|(id, mtime)| {
                 now_ms - mtime >= AGING_MS
-                    && !ghosts
-                        .iter()
-                        .any(|g| g.sessions.contains(id) && g.died_at_ms >= *mtime)
+                    && !ghosts.iter().any(|g| {
+                        g.sessions.contains(id)
+                            && (g.archived_at_ms.is_some() || g.died_at_ms >= *mtime)
+                    })
             })
             .max_by_key(|(_, mtime)| *mtime);
         if let Some((id, mtime)) = idle {

@@ -115,7 +115,7 @@ pub trait ClanSource: Send + 'static {
     fn agent_processes(
         &self,
         _terminals: &[Terminal],
-    ) -> Result<BTreeMap<String, crate::orca::processes::AgentProcess>, OrcaError> {
+    ) -> Result<BTreeMap<String, crate::orca::processes::Observation>, OrcaError> {
         Ok(BTreeMap::new())
     }
     fn terminals(&self) -> Result<Vec<Terminal>, OrcaError>;
@@ -166,15 +166,17 @@ impl ClanSource for OrcaClient {
     fn agent_processes(
         &self,
         terminals: &[Terminal],
-    ) -> Result<BTreeMap<String, crate::orca::processes::AgentProcess>, OrcaError> {
-        OrcaClient::agent_processes(self, terminals)
+    ) -> Result<BTreeMap<String, crate::orca::processes::Observation>, OrcaError> {
+        OrcaClient::agent_observations(self, terminals)
     }
 
     fn terminals(&self) -> Result<Vec<Terminal>, OrcaError> {
         OrcaClient::terminal_list(self).map(|l| l.terminals)
     }
     fn terminal_list(&self) -> Result<(Vec<Terminal>, bool), OrcaError> {
-        OrcaClient::terminal_list(self).map(|l| (l.terminals, l.truncated))
+        let mut list = OrcaClient::terminal_list(self)?;
+        self.load_codex_reports(&mut list.terminals);
+        Ok((list.terminals, list.truncated))
     }
 
     fn runs(&self) -> Result<Vec<Run>, OrcaError> {
@@ -245,7 +247,7 @@ const DORMANT_AFTER_MS: i64 = 10_000;
 /// What the clan poller last saw of one terminal in `terminal list`; paces the screen watch.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct TerminalActivity {
-    /// Orca's `lastOutputAt`, epoch ms.
+    /// Last agent activity, epoch ms.
     pub last_output_ms: Option<i64>,
     pub connected: bool,
     pub orphaned: bool,
@@ -254,7 +256,7 @@ pub struct TerminalActivity {
 impl TerminalActivity {
     pub fn of(terminal: &Terminal) -> Self {
         Self {
-            last_output_ms: terminal.last_output_at.as_ref().and_then(|t| t.epoch_ms()),
+            last_output_ms: terminal.activity_ms(),
             connected: terminal.connected,
             orphaned: terminal.orphaned,
         }
@@ -464,9 +466,7 @@ pub fn prompt_sample_candidates(
             )
         })
         .filter(|t| {
-            t.last_output_at
-                .as_ref()
-                .and_then(|ts| ts.epoch_ms())
+            t.activity_ms()
                 .is_none_or(|ms| now_ms.saturating_sub(ms) > idle_ms)
         })
         .collect();
@@ -885,16 +885,26 @@ impl PollState {
             } else {
                 self.data.failed_polls = 0;
                 self.data.fresh_at_ms = Some(wall_ms);
-                if let Some(screen) = &self.activity {
-                    let activity = self
-                        .data
-                        .terminals
-                        .iter()
-                        .map(|t| (t.handle.clone(), TerminalActivity::of(t)))
-                        .collect();
-                    let _ = screen.send(PollerCommand::TerminalActivity(activity));
-                }
             }
+        }
+        for terminal in &mut self.data.terminals {
+            terminal.session_identity = None;
+            terminal.codex_rollout = None;
+            if let Some(observed) = self.session_evidence.get(&terminal.handle) {
+                terminal.copy_session_identity(observed);
+            }
+        }
+        if due.terminals
+            && !self.errors.contains_key(&CallKey::Terminals)
+            && let Some(screen) = &self.activity
+        {
+            let activity = self
+                .data
+                .terminals
+                .iter()
+                .map(|t| (t.handle.clone(), TerminalActivity::of(t)))
+                .collect();
+            let _ = screen.send(PollerCommand::TerminalActivity(activity));
         }
         if due.runs_workers {
             let result = source.runs();
@@ -919,7 +929,7 @@ impl PollState {
                     for terminal in &self.data.terminals {
                         if let Some(process) = evidence.get(&terminal.handle) {
                             let mut observed = terminal.clone();
-                            observed.agent_process = process.clone();
+                            (observed.agent_process, observed.agent_started_ms) = process.clone();
                             self.process_evidence
                                 .insert(terminal.handle.clone(), observed);
                         }
@@ -935,6 +945,7 @@ impl PollState {
         }
         for terminal in &mut self.data.terminals {
             terminal.agent_process = crate::orca::processes::AgentProcess::Unknown;
+            terminal.agent_started_ms = None;
             if self
                 .process_checked_ms
                 .is_some_and(|at| wall_ms.saturating_sub(at) <= 15_000)
@@ -943,6 +954,7 @@ impl PollState {
                 && observed.pty_id == terminal.pty_id
             {
                 terminal.agent_process = observed.agent_process.clone();
+                terminal.agent_started_ms = observed.agent_started_ms;
                 match &terminal.agent_process {
                     crate::orca::processes::AgentProcess::Running { agent, .. } => {
                         terminal.agent_identity = Some(agent.clone())
@@ -950,12 +962,6 @@ impl PollState {
                     crate::orca::processes::AgentProcess::Absent => terminal.agent_identity = None,
                     crate::orca::processes::AgentProcess::Unknown => {}
                 }
-            }
-        }
-        for terminal in &mut self.data.terminals {
-            terminal.session_identity = None;
-            if let Some(observed) = self.session_evidence.get(&terminal.handle) {
-                terminal.copy_session_identity(observed);
             }
         }
         self.data.agent_history.extend(
@@ -1413,12 +1419,15 @@ mod tests {
         fn agent_processes(
             &self,
             _: &[Terminal],
-        ) -> Result<BTreeMap<String, crate::orca::processes::AgentProcess>, OrcaError> {
+        ) -> Result<BTreeMap<String, crate::orca::processes::Observation>, OrcaError> {
             self.with(|s| {
                 if s.fail_processes {
                     Err(api_error("process scan unavailable"))
                 } else {
-                    Ok(s.process_evidence.clone())
+                    Ok(s.process_evidence
+                        .iter()
+                        .map(|(k, v)| (k.clone(), (v.clone(), None)))
+                        .collect())
                 }
             })
         }

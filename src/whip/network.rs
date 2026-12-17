@@ -195,7 +195,7 @@ impl Recovery {
             if now < episode.retry_at || episode.exhausted {
                 continue;
             }
-            let output = t.last_output_at.as_ref().and_then(|t| t.epoch_ms());
+            let output = t.activity_ms();
             // Never type twice into the same stopped turn. If nothing happened after the
             // accepted send, leave it to Karl instead of adding duplicate context.
             if episode.attempts >= MAX_ATTEMPTS
@@ -252,7 +252,8 @@ fn eligible(data: &ClanData, handle: &str) -> bool {
     let Some(t) = data.terminal(handle) else {
         return false;
     };
-    if Provider::of(t.effective_identity()).is_none()
+    if t.codex_working()
+        || Provider::of(t.effective_identity()).is_none()
         || !t.connected
         || !t.writable
         || data.screen_needs_input(handle) != Some(false)
