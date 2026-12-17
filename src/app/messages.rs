@@ -1,6 +1,7 @@
 //! Disk reads, image decoding and durable writes live on a worker; egui consumes snapshots.
 use super::StrongholdApp;
 mod paste;
+mod recovery;
 use crate::{
     messages::Store,
     ui::messages::{Command, Model, Panel},
@@ -10,7 +11,7 @@ use eframe::egui;
 use std::{
     path::{Path, PathBuf},
     sync::Arc,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 enum Update {
@@ -29,6 +30,7 @@ pub(super) struct Messages {
     updates: Receiver<Update>,
     update_tx: Sender<Update>,
     dir: PathBuf,
+    recovery: recovery::Recovery,
     pub dead: Option<(String, String)>,
     paste: paste::Paste,
 }
@@ -43,6 +45,7 @@ impl Messages {
             updates,
             update_tx: tx,
             dir,
+            recovery: recovery::Recovery::default(),
             dead: None,
             paste,
         }
@@ -55,9 +58,7 @@ impl Messages {
 fn start_reader(dir: PathBuf, ctx: egui::Context, tx: Sender<Update>) -> Sender<Option<Command>> {
     let (commands, rx) = crossbeam_channel::unbounded();
     std::thread::spawn(move || {
-        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            reader(dir, ctx.clone(), rx, tx.clone());
-        }));
+        recovery::watch(|| reader(dir, ctx.clone(), rx, tx.clone()));
         let _ = tx.send(Update::Stopped);
         ctx.request_repaint();
     });
@@ -318,6 +319,8 @@ impl StrongholdApp {
             let panel = self.input.messages.get_or_insert_with(Panel::default);
             match update {
                 Update::Model(model) => {
+                    self.messages.recovery.working(Instant::now());
+                    panel.reader_ready();
                     let old = panel.model.clone();
                     let ready = panel.ready;
                     panel.update(model.clone());
@@ -365,16 +368,26 @@ impl StrongholdApp {
                 Update::Attached(key, result) => panel.attached(&key, result),
                 Update::Picked(key, result) => panel.picked(&key, result),
                 Update::Stopped => {
-                    panel.reader_stopped();
-                    self.messages.restart(ctx);
+                    let report = self.messages.recovery.stopped(Instant::now());
+                    panel.reader_stopped(report);
                 }
                 Update::Image(path, image) => panel.image_ready(ctx, path, image),
-                Update::Error(e) => panel.error = Some(e),
+                Update::Error(e) => {
+                    self.messages.recovery.read_error();
+                    panel.error = Some(e);
+                }
                 Update::Approved(id, result) => {
                     panel.approving.remove(&id);
                     panel.error = result.err();
                 }
             }
+        }
+        let now = Instant::now();
+        if self.messages.recovery.restart_due(now) {
+            self.messages.restart(ctx);
+        }
+        if let Some(wait) = self.messages.recovery.wait(now) {
+            ctx.request_repaint_after(wait);
         }
         if let Some((dwarf, _)) = &self.messages.dead
             && let Some(panel) = &self.input.messages
@@ -438,7 +451,22 @@ impl StrongholdApp {
                     }
                 }
                 command => {
-                    let _ = self.messages.commands.send(Some(command));
+                    // Preserve commands Karl has not dispatched yet during backoff.
+                    // A failed send also stays queued until the Stopped update arrives.
+                    let queued = if self.messages.recovery.wait(now).is_some() {
+                        Some(command)
+                    } else {
+                        self.messages
+                            .commands
+                            .send(Some(command))
+                            .err()
+                            .and_then(|e| e.0)
+                    };
+                    if let Some(command) = queued
+                        && let Some(panel) = self.input.messages.as_mut()
+                    {
+                        panel.outbox.push(command);
+                    }
                 }
             }
         }

@@ -50,8 +50,13 @@ pub fn parse(text: &str) -> Option<Choices> {
 /// Recommendation is UI metadata, never part of Karl's answer.
 pub fn clean(option: &str) -> (&str, bool) {
     let option = option.trim();
-    if let Some(answer) = option.strip_suffix("(recommended)") {
-        return (answer.trim_end(), true);
+    const MARKER: &str = "(recommended)";
+    if let Some(at) = option.len().checked_sub(MARKER.len())
+        && option
+            .get(at..)
+            .is_some_and(|suffix| suffix.eq_ignore_ascii_case(MARKER))
+    {
+        return (option[..at].trim_end(), true);
     }
     (option, false)
 }

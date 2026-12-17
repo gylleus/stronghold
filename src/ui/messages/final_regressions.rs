@@ -306,17 +306,24 @@ fn a_failed_send_restores_the_sent_draft_without_losing_new_typing() {
 }
 
 #[test]
-fn only_the_exact_recommended_marker_is_metadata() {
+fn only_the_trailing_parenthesized_recommended_marker_is_metadata() {
     assert_eq!(
         choices::clean("2. Per line (recommended)"),
         ("2. Per line", true)
     );
     for label in [
         "2. The one Frode recommended",
-        "2. Per line (Recommended)",
+        "2. (Recommended) Per line",
+        "2. Per line recommended",
+        "2. Per line (recommended approach)",
+        "2. rekommenderad 🦊",
         "2. recommended approach",
     ] {
         assert_eq!(choices::clean(label), (label, false));
+    }
+    for marker in ["(Recommended)", "(RECOMMENDED)", "(rEcOmMeNdEd)"] {
+        let option = format!("2. Per line {marker}");
+        assert_eq!(choices::clean(&option), ("2. Per line", true));
     }
     let c = ctx();
     let mut p = Panel::default();
@@ -412,7 +419,7 @@ fn stopped_reader_unlocks_work_without_resending_and_preserves_new_drafts() {
     p.drafts.get_mut("M-1").unwrap().text = "Next".into();
     p.attach(Command::Paste { key: "M-1".into() });
     p.outbox.clear();
-    p.reader_stopped();
+    p.reader_stopped(true);
     assert!(!p.busy("M-1"));
     assert_eq!(p.drafts["M-1"].text, "Unconfirmed\nNext");
     assert!(p.outbox.is_empty());
@@ -420,7 +427,7 @@ fn stopped_reader_unlocks_work_without_resending_and_preserves_new_drafts() {
     p.saved("M-1", Ok("M-2".into()));
     p.drafts.get_mut("M-1").unwrap().text = "New".into();
     p.outbox.clear();
-    p.reader_stopped();
+    p.reader_stopped(true);
     assert_eq!(p.drafts["M-1"].text, "New");
     assert!(!p.busy("M-1"));
     assert!(p.outbox.is_empty());
@@ -438,14 +445,58 @@ fn a_reader_restart_keeps_commands_not_yet_dispatched_locked_until_saved() {
     p.attach(Command::Paste {
         key: "new:term:a".into(),
     });
-    p.reader_stopped();
+    p.reader_stopped(true);
     assert!(p.busy("M-1"));
     assert!(p.busy("new:term:a"));
     assert!(p.drafts["M-1"].text.is_empty());
     assert_eq!(sent(&p), vec![(Some("M-1"), "Yes")]);
     p.outbox.clear();
-    p.reader_stopped();
+    p.reader_stopped(true);
     assert!(!p.busy("M-1"));
     assert!(!p.busy("new:term:a"));
     assert_eq!(p.drafts["M-1"].text, "Yes");
+}
+
+#[test]
+fn repeated_reader_failures_do_not_repeat_the_error_notice() {
+    let mut p = Panel::default();
+    p.reader_stopped(true);
+    assert!(
+        p.error
+            .as_deref()
+            .is_some_and(|e| e.contains("Messages stopped"))
+    );
+    p.reader_ready();
+    assert!(p.error.is_none());
+    p.reader_stopped(false);
+    assert!(p.error.is_none());
+    p.error = Some("This picture could not be read".into());
+    p.reader_ready();
+    assert_eq!(p.error.as_deref(), Some("This picture could not be read"));
+}
+
+#[test]
+fn mixed_case_recommended_option_is_shown_and_sent_without_the_marker() {
+    let c = ctx();
+    let mut p = Panel::default();
+    update(
+        &mut p,
+        &snapshot(vec![msg(
+            "M-1",
+            "term:a",
+            "Which?\n1. Per order\n2. Per line (Recommended)",
+            None,
+            1,
+        )]),
+    );
+    p.open("term:a", "M-1");
+    let shown = run(&mut p, &c, "term:a", vec![]);
+    assert!(shown.iter().any(|text| text.contains("recommended")));
+    run(
+        &mut p,
+        &c,
+        "term:a",
+        vec![key(egui::Key::Num2, egui::Modifiers::NONE)],
+    );
+    assert_eq!(sent(&p), vec![(Some("M-1"), "2. Per line")]);
 }

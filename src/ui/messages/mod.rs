@@ -56,6 +56,9 @@ pub enum Command {
     },
 }
 
+const READER_STOPPED: &str =
+    "Messages stopped. Trying again shortly. Check the thread before sending again.";
+
 pub struct Panel {
     pub model: Arc<Model>,
     pub ready: bool,
@@ -316,7 +319,7 @@ impl Panel {
         }
     }
     /// No automatic resend: a stopped worker may have persisted the command already.
-    pub fn reader_stopped(&mut self) {
+    pub fn reader_stopped(&mut self, report: bool) {
         let queued: HashSet<_> = self
             .outbox
             .iter()
@@ -350,7 +353,14 @@ impl Panel {
             }
         }
         self.requested_images.clear();
-        self.error = Some("Messages restarted. Check the thread before sending again.".into());
+        if report {
+            self.error = Some(READER_STOPPED.into());
+        }
+    }
+    pub fn reader_ready(&mut self) {
+        if self.error.as_deref() == Some(READER_STOPPED) {
+            self.error = None;
+        }
     }
     pub fn busy(&self, key: &str) -> bool {
         self.pending.contains_key(key) || self.attaching.get(key).copied().unwrap_or(0) > 0
