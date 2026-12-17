@@ -66,7 +66,7 @@ impl StrongholdApp {
     pub(super) fn refresh_needs(&mut self, now_ms: i64) {
         let default = ClanSnapshot::default();
         let dismissed = self.envoy_core.dismissed_requests();
-        let all = needs::collect(
+        let mut all = needs::collect(
             &NeedsInputs {
                 dismissals: &self.needs.dismissals,
                 drafts: self.envoy_core.drafts(),
@@ -84,6 +84,14 @@ impl StrongholdApp {
             },
             now_ms,
         );
+        if let Some(panel) = self.input.messages.as_ref().filter(|p| p.ready) {
+            crate::ui::messages::model::merge_needs(
+                &mut all,
+                &panel.model,
+                self.snapshot.as_ref(),
+                &self.needs.dismissals,
+            );
+        }
         if self.needs.all != all {
             self.control.invalidate();
         }
@@ -128,6 +136,7 @@ impl StrongholdApp {
 
     pub(super) fn open_needs(&mut self, target: NeedsTarget) {
         match target {
+            NeedsTarget::Message { dwarf, id } => self.open_message(&dwarf, &id),
             NeedsTarget::Dismiss(key) => self.dismiss_need(&key),
             NeedsTarget::Dwarf(id) => self.open_attention_dwarf(&id),
             NeedsTarget::EnvoyDraft(ref id) => {

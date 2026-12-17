@@ -48,6 +48,7 @@ pub const CHAT: char = '\u{e16c}';
 pub const CARET_DOWN: char = '\u{e136}';
 pub const CARET_RIGHT: char = '\u{e13a}';
 pub const DOTS: char = '\u{e1fe}';
+pub const PAPERCLIP: char = '\u{e39a}';
 pub const PLUS: char = '\u{e3d4}';
 pub const SIDEBAR: char = '\u{ec24}';
 pub const FOLDER: char = '\u{e25a}';

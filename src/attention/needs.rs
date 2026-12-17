@@ -64,6 +64,10 @@ impl NeedsKind {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum NeedsTarget {
+    Message {
+        dwarf: String,
+        id: String,
+    },
     EnvoyDraft(String),
     /// An Envoy ask or stuck delivery, by item key.
     EnvoyItem(String),

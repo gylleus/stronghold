@@ -178,6 +178,7 @@ struct Pending {
 /// terminal handle, in-flight actions and the interrupt guard.
 #[derive(Debug)]
 pub struct InputPanelState {
+    pub messages: Option<crate::ui::messages::Panel>,
     drafts: HashMap<String, String>,
     statuses: HashMap<String, InputStatus>,
     answers: HashMap<String, AnswerStatus>,
@@ -200,6 +201,7 @@ pub struct InputPanelState {
 impl Default for InputPanelState {
     fn default() -> Self {
         Self {
+            messages: None,
             drafts: HashMap::new(),
             statuses: HashMap::new(),
             answers: HashMap::new(),
@@ -218,6 +220,13 @@ impl Default for InputPanelState {
 }
 
 impl InputPanelState {
+    pub fn with_messages() -> Self {
+        Self {
+            messages: Some(Default::default()),
+            ..Self::default()
+        }
+    }
+
     pub fn set_suggestions(&mut self, suggestions: HashMap<String, Suggestion>) {
         self.suggestions = suggestions;
     }
@@ -230,6 +239,9 @@ impl InputPanelState {
 
     pub fn review_command(&mut self, handle: String, command: String) {
         self.show_screen = false;
+        if let Some(panel) = self.messages.as_mut() {
+            panel.active = false;
+        }
         self.command_review = Some((handle, command));
     }
 
@@ -643,11 +655,66 @@ pub fn terminal_panel(
             .and_then(|view| view.transcript.model.as_deref()),
         has_chat,
     };
+    if messages_node(node)
+        && let Some(panel) = state.messages.as_mut()
+    {
+        panel.select(node.id.as_str());
+    }
     pane_header(ui, &header, state, &mut response);
-    crate::status_summary::show_chat(ui, node, now_ms, &mut state.summary_collapsed);
+    if !messages_active(state, node) {
+        crate::status_summary::show_chat(ui, node, now_ms, &mut state.summary_collapsed);
+    }
     tab_strip(ui, &header, state, review_rows, &mut response);
-    ui.add_space(space::XS);
+    ui.add_space(if messages_active(state, node) {
+        space::XXL
+    } else {
+        space::XS
+    });
 
+    if messages_active(state, node) {
+        if let Some(panel) = state.messages.as_mut() {
+            panel.shortcuts_blocked = screen.is_some_and(|s| s.pending_prompt.is_some())
+                || sampled_pending.is_some()
+                || sampled_prompt.is_some();
+            panel.delivery_override_allowed = node.live && node.parked_at_ms.is_none();
+        }
+        if let Some(pending) = screen
+            .filter(|s| s.error.is_none())
+            .and_then(|s| s.pending_prompt.as_deref())
+        {
+            let max_height = ui.available_height() * 0.6;
+            prompt_card::show(
+                ui,
+                prompt_card::Card {
+                    name: &node.label,
+                    prompt: pending,
+                    terminal,
+                    transcript: prompt_transcript,
+                    screen,
+                    state,
+                    blocked: input_block_reason(terminal, screen),
+                    max_height,
+                    now_ms,
+                    requests: &mut response.requests,
+                },
+            );
+        } else if sampled_pending.is_some() || sampled_prompt.is_some() {
+            notice(
+                ui,
+                icons::HOURGLASS_HIGH,
+                Tone::Warning,
+                "Reading the prompt…",
+            );
+        }
+        state.messages.as_mut().unwrap().show(
+            ui,
+            node.id.as_str(),
+            &node.label,
+            !node.live,
+            now_ms,
+        );
+        return response;
+    }
     let agent = AgentKind::from_identity(node.agent.as_ref());
     let Some(handle) = handle else {
         if conversation.is_some() {
@@ -1025,7 +1092,12 @@ fn pane_header(
     response: &mut TerminalPanelResponse,
 ) {
     let Header { node, handle, .. } = *header;
-    let tone = kit::state_tone(node.state);
+    let in_graveyard = messages_node(node) && !node.live;
+    let tone = if in_graveyard {
+        Tone::Neutral
+    } else {
+        kit::state_tone(node.state)
+    };
     let narrow = ui.available_width() < ACTIONS_INLINE_MIN_WIDTH;
     // Right to left, so a cluster reads pill, Open in Orca, ···, ×.
     let cluster = |ui: &mut egui::Ui, height: f32| {
@@ -1052,7 +1124,16 @@ fn pane_header(
     let actions = below.as_mut().unwrap_or(&mut trailing);
     overflow_menu(actions, header, state, response);
     open_in_orca(actions, node, handle, response);
-    kit::pill(&mut trailing, tone, true, state_label(node.state));
+    kit::pill(
+        &mut trailing,
+        tone,
+        true,
+        if in_graveyard {
+            "in the graveyard"
+        } else {
+            state_label(node.state)
+        },
+    );
     let identity_right = (trailing.min_rect().left() - space::LG).max(rect.left());
     let mut identity = ui.new_child(
         egui::UiBuilder::new()
@@ -1213,9 +1294,22 @@ fn overflow_menu(
                 .clicked()
         {
             state.show_scrollback = true;
+            if let Some(panel) = state.messages.as_mut() {
+                panel.active = false;
+            }
             ui.close();
         }
     });
+}
+
+fn messages_node(node: &Node) -> bool {
+    !matches!(
+        node.kind,
+        NodeKind::King | NodeKind::Envoy | NodeKind::Subagent
+    )
+}
+fn messages_active(state: &InputPanelState, node: &Node) -> bool {
+    messages_node(node) && state.messages.as_ref().is_some_and(|p| p.active)
 }
 
 /// Chat and Screen as underline tabs, a disabled one greyed out; the dwarf's PR links sit at
@@ -1244,8 +1338,27 @@ fn tab_strip(
             .layout(egui::Layout::left_to_right(egui::Align::Max)),
     );
     strip.spacing_mut().item_spacing.x = space::XL + 2.0;
-    let chat = has_chat && !state.show_screen && !state.show_scrollback;
-    let screen = (state.show_screen || !has_chat) && !state.show_scrollback;
+    let messages = messages_active(state, node);
+    if messages_node(node)
+        && let Some(panel) = state.messages.as_mut()
+    {
+        let unread = panel.unread(node.id.as_str());
+        if kit::tabs(
+            &mut strip,
+            &[("Messages", None)],
+            if messages { 0 } else { 1 },
+        )
+        .is_some()
+        {
+            panel.active = true;
+            panel.mark_seen(node.id.as_str());
+        }
+        if unread {
+            kit::dot(&mut strip, Tone::Accent);
+        }
+    }
+    let chat = !messages && has_chat && !state.show_screen && !state.show_scrollback;
+    let screen = !messages && (state.show_screen || !has_chat) && !state.show_scrollback;
     for (label, enabled, on, show_screen) in [
         (CHAT_TAB, has_chat, chat, false),
         (SCREEN_TAB, handle.is_some(), screen, true),
@@ -1258,6 +1371,9 @@ fn tab_strip(
             .inner
             .is_some();
         if clicked {
+            if let Some(panel) = state.messages.as_mut() {
+                panel.active = false;
+            }
             state.show_screen = show_screen;
             state.show_scrollback = false;
         }
@@ -2839,6 +2955,65 @@ mod tests {
                     0,
                 )
             });
+        }
+    }
+
+    #[test]
+    fn messages_is_first_and_default_only_for_dwarves() {
+        use crate::ui::test_util::texts;
+        for kind in [NodeKind::Worker, NodeKind::Envoy, NodeKind::King] {
+            let dwarf = node(kind, true, Some("messages-fixture"));
+            let mut state = InputPanelState::with_messages();
+            state.messages.as_mut().unwrap().ready = true;
+            let output = frame(|ui| {
+                terminal_panel(
+                    ui,
+                    &dwarf,
+                    None,
+                    PanelInput {
+                        review_rows: &[],
+                        state: &mut state,
+                        terminal: None,
+                        sampled_prompt: None,
+                        sampled_pending: None,
+                        prompt_transcript: None,
+                        conversation: None,
+                        names: &|_| None,
+                    },
+                    0,
+                );
+            });
+            let labels = texts(&output);
+            if kind == NodeKind::Worker {
+                assert!(
+                    labels.iter().position(|s| s == "Messages").unwrap()
+                        < labels.iter().position(|s| s == "Chat").unwrap()
+                );
+                assert!(labels.iter().any(|s| s == "No messages yet."));
+                crate::ui::test_util::click_label("Screen", |ui| {
+                    terminal_panel(
+                        ui,
+                        &dwarf,
+                        None,
+                        PanelInput {
+                            review_rows: &[],
+                            state: &mut state,
+                            terminal: None,
+                            sampled_prompt: None,
+                            sampled_pending: None,
+                            prompt_transcript: None,
+                            conversation: None,
+                            names: &|_| None,
+                        },
+                        0,
+                    )
+                });
+                assert!(!state.messages.as_ref().unwrap().active);
+                state.messages.as_mut().unwrap().select("term:another");
+                assert!(state.messages.as_ref().unwrap().active);
+            } else {
+                assert!(!labels.iter().any(|s| s == "Messages"));
+            }
         }
     }
 
