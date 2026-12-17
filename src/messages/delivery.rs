@@ -660,6 +660,7 @@ impl Store {
             // Some rollouts record the MCP call indirectly. Only use
             // timestamps as evidence when both boundaries came from the
             // session, and only for this exact sender.
+            let parent_card = w.view.message(&m.id).and_then(|p| p.card.as_ref());
             let ids: Vec<_> = w
                 .view
                 .messages
@@ -679,7 +680,10 @@ impl Store {
                     (during || (r.reports.contains(&p.text) && p.reply_to.is_none()))
                         && w.view.latest(p.dwarf()) == w.view.latest(m.dwarf())
                 })
-                .map(|p| (p.id.clone(), p.at_ms))
+                .map(|p| {
+                    let recheck = parent_card.is_some() && p.card.as_ref() != parent_card;
+                    (p.id.clone(), p.at_ms, recheck)
+                })
                 .collect();
             let board = std::cell::OnceCell::new();
             let answer_card = |view: &Snapshot, at| {
@@ -687,8 +691,13 @@ impl Store {
                 let b = board.get_or_init(|| self.board()).as_ref()?;
                 view.card_for(b, parent.dwarf(), None, at, parent.card.as_deref())
             };
-            for (id, reported_at) in ids {
-                let card = answer_card(&w.view, reported_at);
+            for (id, reported_at, recheck) in ids {
+                // The card may already be Done. None preserves the saved attribution.
+                let card = if recheck {
+                    answer_card(&w.view, reported_at)
+                } else {
+                    None
+                };
                 w.push(Record::Joined {
                     id,
                     reply_to: m.id.clone(),
