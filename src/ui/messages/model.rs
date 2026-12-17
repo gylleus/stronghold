@@ -383,9 +383,14 @@ pub fn age(now: i64, at: i64) -> String {
     }
 }
 
+/// Shared delivery wording for the Messages pane and Board comments.
 pub fn delivery(delivery: Option<&Delivery>, name: &str) -> String {
     use crate::messages::Stage;
     match delivery.map(|d| d.stage) {
+        Some(Stage::Backlog | Stage::ToDo) => "Saved on the card until work starts.".into(),
+        Some(Stage::Done) => "Saved as a note. The card is done.".into(),
+        Some(Stage::NoOwner) => "Waits for someone to own the card.".into(),
+        Some(Stage::CardUnavailable) => "The card is gone, so this wasn't sent.".into(),
         Some(Stage::Read | Stage::Answered) => {
             let at = delivery
                 .and_then(|d| d.read_at_ms)

@@ -178,6 +178,21 @@ fn delivery_words_and_zero_age_are_explicit() {
     assert_eq!(model::age(10, 20), "just now");
 }
 
+#[test]
+fn card_waiting_reasons_use_shared_board_wording_without_an_override() {
+    for (stage, words) in [
+        ("backlog", "Saved on the card until work starts."),
+        ("to_do", "Saved on the card until work starts."),
+        ("done", "Saved as a note. The card is done."),
+        ("no_owner", "Waits for someone to own the card."),
+        ("card_unavailable", "The card is gone, so this wasn't sent."),
+    ] {
+        let d = serde_json::from_value(serde_json::json!({"id":"r", "at_ms":1,"stage":stage,"attempts":0,"retry_at_ms":0,"read_at_ms":null})).unwrap();
+        assert_eq!(model::delivery(Some(&d), "Dagny"), words);
+        assert!(!d.can_send_anyway(), "{stage}");
+    }
+}
+
 fn frame(
     panel: &mut Panel,
     ctx: &egui::Context,
@@ -342,6 +357,11 @@ fn send_anyway_is_only_an_eligible_single_message_action() {
     assert!(text_position(&frame(&mut panel, &ctx, false, vec![]), "Send anyway").is_none());
     panel.delivery_override_allowed = true;
     for stage in [
+        "backlog",
+        "to_do",
+        "done",
+        "no_owner",
+        "card_unavailable",
         "no_receipt",
         "multiple_receipts",
         "prompt",

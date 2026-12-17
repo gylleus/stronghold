@@ -1387,3 +1387,28 @@ fn an_ordinary_receipt_beats_a_later_unused_approval() {
     assert_eq!(v.deliveries["M-1"].stage, Stage::Answered);
     assert_eq!(v.deliveries["M-1"].attempts, 1);
 }
+
+#[test]
+fn card_comments_are_unaddressed_and_sorted_by_time() {
+    let (_d, s) = fixture();
+    s.comment("B-4", "Second", vec![], 20).unwrap();
+    let m = s.comment("B-4", "First", vec![], 10).unwrap();
+    s.comment("B-5", "Elsewhere", vec![], 1).unwrap();
+    assert_eq!(m.from, KARL);
+    assert_eq!(m.kind, "comment");
+    assert!(m.to.is_empty());
+    assert_eq!(m.card.as_deref(), Some("B-4"));
+    assert_eq!(
+        s.read()
+            .unwrap()
+            .card_thread("B-4")
+            .iter()
+            .map(|m| m.text.as_str())
+            .collect::<Vec<_>>(),
+        ["First", "Second"]
+    );
+    assert!(s.comment("B-4", "", vec![], 21).is_err());
+    assert!(s.comment("B-4", "bad\x1b", vec![], 22).is_err());
+}
+
+mod comments;
