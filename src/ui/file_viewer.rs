@@ -55,13 +55,21 @@ struct Reader {
     sidebar: Option<Box<Reader>>,
     sidebar_focused: bool,
     new_tab: Option<Location>,
-    browser_on_load: bool,
+    browser: html::Browser,
     history: Vec<Location>,
     history_index: usize,
 }
 
 impl Reader {
     pub fn open(&mut self, ctx: &egui::Context, location: Location) {
+        if let Some(location) = self.browser.route(ctx, location) {
+            self.navigate(ctx, location);
+        } else if let Some(current) = &self.current {
+            self.input = current.path.display().to_string();
+        }
+    }
+
+    fn navigate(&mut self, ctx: &egui::Context, location: Location) {
         if self.history.get(self.history_index) != Some(&location) {
             self.history.truncate(self.history_index + 1);
             self.history.push(location.clone());
@@ -70,9 +78,9 @@ impl Reader {
             }
             self.history_index = self.history.len() - 1;
         }
-        let browser_on_load = location.line.is_none() && html::is_document(&location.path);
+        let source_line = location.line.is_some() && html::is_document(&location.path);
         self.load(ctx, location);
-        self.browser_on_load = browser_on_load;
+        self.jump |= source_line;
     }
 
     fn history_step(&mut self, ctx: &egui::Context, forward: bool) {
@@ -88,7 +96,7 @@ impl Reader {
     }
 
     fn load(&mut self, ctx: &egui::Context, location: Location) {
-        self.browser_on_load = false;
+        self.browser = html::Browser::default();
         self.save_place();
         self.place = self
             .saved
@@ -163,7 +171,6 @@ impl Reader {
 
     pub fn show(&mut self, ui: &mut Ui) {
         self.tick(ui.ctx());
-        self.dispatch_html_open(ui.ctx());
         ui.horizontal(|ui| {
             let input = ui.add(
                 egui::TextEdit::singleline(&mut self.input)
@@ -222,12 +229,19 @@ impl Reader {
                 if ui.button("Reveal in Finder").clicked() {
                     self.system_action(&location.path, true);
                 }
-                if self.document.as_ref().is_some_and(|d| d.html) {
+                if self.document.as_ref().map_or_else(
+                    || html::is_document(&location.path),
+                    |document| document.html,
+                ) {
                     if ui.button("Open in browser").clicked() {
-                        self.open_html_browser(ui.ctx());
+                        self.open(
+                            ui.ctx(),
+                            Location {
+                                path: location.path.clone(),
+                                line: None,
+                            },
+                        );
                     }
-                    ui.selectable_value(&mut self.place.source, false, "Overview");
-                    ui.selectable_value(&mut self.place.source, true, "Source");
                 } else if ui.button("Open in default app").clicked() {
                     self.system_action(&location.path, false);
                 }
@@ -273,6 +287,7 @@ impl Reader {
         if let Some(warning) = &self.watch_error {
             ui.weak(format!("Auto refresh unavailable: {warning}. Use Reload."));
         }
+        self.browser.show_error(ui);
         if let Some(error) = &self.error {
             ui.colored_label(ui.visuals().error_fg_color, error);
         }
@@ -291,18 +306,9 @@ impl Reader {
             }
             return;
         };
-        if document.html {
-            if !self.place.source {
-                ui.add_space(16.0);
-                ui.heading("HTML document");
-                ui.label("HTML opens in your default web browser for full layout and styling.");
-                ui.label("Use Open in browser to open it again, or Source to inspect it here.");
-                return;
-            }
-            if let Some(error) = &document.source_error {
-                ui.colored_label(ui.visuals().error_fg_color, error);
-                return;
-            }
+        if let Some(error) = &document.source_error {
+            ui.colored_label(ui.visuals().error_fg_color, error);
+            return;
         }
         if let Some(directory) = &document.directory {
             if let Some(open) = directory.show(ui, &mut self.place.folder, self.revision, false) {

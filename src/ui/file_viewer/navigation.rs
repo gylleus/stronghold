@@ -51,7 +51,7 @@ impl Reader {
     }
 
     pub(super) fn suspend(&mut self) {
-        self.browser_on_load = false;
+        self.browser = Default::default();
         self.save_place();
         self.document = None;
         self.texture = None;
@@ -63,6 +63,9 @@ impl Reader {
     }
 
     pub(super) fn tick(&mut self, ctx: &egui::Context) {
+        if let Some(folder) = self.browser.poll() {
+            self.navigate(ctx, folder);
+        }
         self.poll();
         if self.pending.is_none()
             && self.watcher.as_mut().is_some_and(|w| w.changed())
@@ -175,7 +178,7 @@ impl Reader {
                     .sidebar
                     .get_or_insert_with(|| Box::new(Reader::default()));
                 if sidebar.current.as_ref().is_none_or(|c| c.path != parent) {
-                    sidebar.open(
+                    sidebar.navigate(
                         ui.ctx(),
                         Location {
                             path: parent,

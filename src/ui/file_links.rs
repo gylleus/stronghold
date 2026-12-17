@@ -65,7 +65,7 @@ pub fn overlay(ui: &mut Ui, galley: &Galley, origin: Pos2, id: egui::Id) {
                         egui::Sense::click(),
                     )
                     .on_hover_cursor(egui::CursorIcon::PointingHand)
-                    .on_hover_text(format!("Open in Files: {target}"))
+                    .on_hover_text(format!("Open: {target}"))
                     .clicked()
                     && let Some(location) = crate::file_paths::Location::resolve(target, None)
                 {

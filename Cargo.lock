@@ -4071,6 +4071,7 @@ dependencies = [
  "toml",
  "ureq 3.4.2",
  "url",
+ "webbrowser",
 ]
 
 [[package]]

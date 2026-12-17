@@ -1005,7 +1005,7 @@ pub(super) fn link_ui(ui: &mut Ui, text: RichText, url: &str) -> Response {
             .add(egui::Hyperlink::from_label_and_url(link, url))
             .on_hover_text(url),
         Some(crate::links::Target::Local(_)) => {
-            let response = ui.link(link).on_hover_text(format!("Open in Files: {url}"));
+            let response = ui.link(link).on_hover_text(format!("Open: {url}"));
             if response.clicked()
                 && let Some(location) = crate::file_paths::Location::resolve(url, None)
             {
@@ -1180,7 +1180,7 @@ mod tests {
     }
 
     #[test]
-    fn clicking_a_missing_local_link_requests_the_viewer_without_opening_a_browser() {
+    fn clicking_a_missing_local_link_queues_a_file_request_without_launching_anything() {
         let path = std::path::PathBuf::from("/missing/report.html");
         let message = format!("Open the [report]({}).", path.display());
         let target = crate::ui::test_util::click_label("report", |ui| {

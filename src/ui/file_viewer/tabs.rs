@@ -1,5 +1,5 @@
 //! A small tab shell around independent readers. Inactive tabs retain places, not decoded images.
-use super::{RECENTS, Reader};
+use super::{RECENTS, Reader, html::Browser};
 use crate::file_paths::Location;
 use eframe::egui::{self, Ui};
 
@@ -13,6 +13,8 @@ pub struct FileViewer {
     pub focused: bool,
     pub requested: Option<Location>,
     pub pop_requested: bool,
+    incoming: Browser,
+    browser: Browser,
     tabs: Vec<Tab>,
     active: usize,
     next_id: u64,
@@ -27,6 +29,8 @@ impl Default for FileViewer {
             focused: false,
             requested: None,
             pop_requested: false,
+            incoming: Browser::default(),
+            browser: Browser::default(),
             tabs: vec![Tab {
                 id: 0,
                 reader: Reader {
@@ -110,7 +114,38 @@ impl FileViewer {
         self.reveal_tab = true;
         self.remember();
     }
+    /// Only in-app requests should switch views or close the originating panel.
+    pub(crate) fn open_requested(&mut self, ctx: &egui::Context) -> bool {
+        let target = match super::take_request(ctx).or(self.requested.take()) {
+            Some(location) => self.incoming.route(ctx, location),
+            None => self.incoming.poll(),
+        };
+        if let Some(location) = target {
+            self.open_tab(ctx, location);
+            return true;
+        }
+        if let Some(error) = &self.incoming.error {
+            let modal = egui::Modal::new(egui::Id::new("html_open_error")).show(ctx, |ui| {
+                ui.set_max_width(440.0);
+                ui.colored_label(ui.visuals().error_fg_color, error);
+                if ui.button("Dismiss").clicked() {
+                    ui.close();
+                }
+            });
+            if modal.should_close() {
+                self.incoming.error = None;
+            }
+        }
+        false
+    }
+
     pub fn open(&mut self, ctx: &egui::Context, location: Location) {
+        if let Some(location) = self.browser.route(ctx, location) {
+            self.open_tab(ctx, location);
+        }
+    }
+
+    fn open_tab(&mut self, ctx: &egui::Context, location: Location) {
         if let Some(index) = self.tabs.iter().position(|tab| {
             tab.reader
                 .current
@@ -118,14 +153,11 @@ impl FileViewer {
                 .is_some_and(|at| at.path == location.path)
         }) {
             self.activate(ctx, index);
-            if location.line.is_some() || super::html::is_document(&location.path) {
-                let source_line = location.line.is_some();
+            if location.line.is_some() {
                 let reader = &mut self.tabs[index].reader;
-                reader.open(ctx, location);
-                if source_line {
-                    reader.jump = true;
-                    reader.place.source = true;
-                }
+                reader.navigate(ctx, location);
+                reader.jump = true;
+                reader.place.source = true;
             }
             self.remember();
             return;
@@ -133,7 +165,7 @@ impl FileViewer {
         if self.tabs[self.active].reader.current.is_some() && !self.new_tab(ctx) {
             return;
         }
-        self.tabs[self.active].reader.open(ctx, location);
+        self.tabs[self.active].reader.navigate(ctx, location);
         self.remember();
     }
 
@@ -174,6 +206,9 @@ impl FileViewer {
     }
 
     pub fn show(&mut self, ui: &mut Ui) {
+        if let Some(folder) = self.browser.poll() {
+            self.open_tab(ui.ctx(), folder);
+        }
         ui.horizontal_wrapped(|ui| {
             ui.heading("Files");
             ui.weak("Read only");
@@ -274,6 +309,7 @@ impl FileViewer {
         if let Some(index) = close {
             self.close(ui.ctx(), index);
         }
+        self.browser.show_error(ui);
         if let Some(notice) = &self.notice {
             ui.label(notice);
         }

@@ -1,7 +1,8 @@
 # Files in Stronghold
 
 Click a file or folder path in a report, status summary, chat message, agent detail, notification,
-terminal screen, or scrollback to read it inside Stronghold. The **Files** button also
+terminal screen, or scrollback to read it inside Stronghold. HTML opens directly in your
+default browser unless the path includes a line number. The **Files** button also
 accepts a pasted path. The reader fills the main window below the toolbar; **Back to
 Hold** restores the existing dock arrangement. **Pop out** uses Stronghold's existing
 native pane windows, including their Dock back button and saved geometry.
@@ -57,14 +58,14 @@ introducing a browser or a second Markdown implementation.
   **Fit image** preserves the aspect ratio; **Actual size** allows scrolling around
   large screenshots. Animated and multipage files show the first frame or page.
   SVG remains plain source text.
-- HTML (`.html`, `.htm`, `.xhtml`, case insensitive): an explicit file open sends the
-  document to the default web browser, which handles its layout, CSS, and scripts.
-  Stronghold keeps a tab with **Open in browser** and an inert **Source** view. Reloads,
-  automatic refreshes, history navigation, and tab switches never relaunch the browser.
-  A `:line` link opens source directly. Missing and special files never launch a browser.
-  Oversized or non-UTF-8 HTML can still open in the browser; its source view explains
-  the display limit. The native egui UI has no HTML/CSS engine, so this fallback avoids
-  adding an embedded webview and keeps active HTML outside Stronghold.
+- Clicking an HTML file (`.html`, `.htm`, or `.xhtml`, case insensitive) opens it in
+  the default browser. Your current view, tabs, and history stay in place, even if
+  you choose **Open in new tab**. Stronghold shows an error if it can't read the file
+  or launch the browser. Special files stay inert.
+  To inspect source, open a line such as `report.html:42` in Files. The toolbar
+  includes **Open in browser**. Reloads, automatic refreshes, history navigation,
+  and tab switches never launch the browser. Oversized or non-UTF-8 HTML can still
+  open in the browser. The source view explains the display limit.
 - Other UTF-8 text and source code: monospaced, numbered lines. A
   `:line` or `:line:column` suffix opens source view at the line (columns are ignored).
 - The last twelve files or folders are saved between launches. **Reload** rereads the current
@@ -88,9 +89,8 @@ remote file hosts and executable URL schemes stay inert.
 Detection follows the installed Orca helpers in
 `Orca.app/Contents/Resources/app.asar.unpacked/out/shared/`:
 `terminal-markdown-file-links.js`, `terminal-file-uri-link.js`, and
-`explicit-file-link-target.js`. Stronghold opens local targets in Files; HTML documents also request the default browser
-on explicit open. The egui macOS browser backend selects the browser registered for HTTPS,
-even when the target is a local file URL, rather than the default HTML editor.
+`explicit-file-link-target.js`. On macOS, the `webbrowser` library uses the app
+registered for HTTPS even when the target is a local HTML file URL.
 
 ## Verification
 
@@ -104,9 +104,8 @@ cargo run --example file_viewer -- docs/assets/tests/file-viewer
 The example uses `examples/support/headless.rs`: an offscreen wgpu target with no
 window or browser. It renders the real reader with fixtures under `tests/fixtures/files`.
 
-- [HTML browser fallback, desktop](assets/tests/file-viewer/html-desktop.png)
-- [HTML browser fallback, narrow window](assets/tests/file-viewer/html-narrow.png)
-- [Inert HTML source](assets/tests/file-viewer/html-source.png)
+- [HTML source, desktop](assets/tests/file-viewer/html-desktop.png)
+- [HTML source, narrow window](assets/tests/file-viewer/html-narrow.png)
 - [Tabs and folder sidebar, desktop](assets/tests/file-viewer/tabs-desktop.png)
 - [Tabs, narrow window](assets/tests/file-viewer/tabs-narrow.png)
 - [Image zoom](assets/tests/file-viewer/image-zoom.png)
