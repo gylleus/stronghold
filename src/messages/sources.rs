@@ -71,9 +71,9 @@ impl Store {
                             old: true,
                             unanswered: false,
                         }))?;
-                    } else if r.acknowledged
-                        || matches!(e.kind, Kind::Acknowledged | Kind::WrappedUp)
-                    {
+                    } else if matches!(e.kind, Kind::Acknowledged | Kind::WrappedUp) {
+                        // Archive repeats the original report with the acknowledged
+                        // bit already set. Only this event has the settlement time.
                         let in_chat = r.from_ask
                             && !w
                                 .view
@@ -197,47 +197,6 @@ impl Store {
         if let Err(e) = result {
             log::warn!("updating legacy report: {e}")
         }
-    }
-}
-
-impl Store {
-    /// Legacy ask detection considers any later prompt an answer. Don't
-    /// apply that heuristic to a reply explicitly addressed to a sibling.
-    pub(crate) fn addressed_elsewhere(
-        &self,
-        report: &crate::agent_reports::Report,
-        last_prompt: Option<i64>,
-    ) -> io::Result<bool> {
-        let view = self.read()?;
-        let Some(id) = view.sources.get(&format!("report:{}", report.id)) else {
-            return Ok(false);
-        };
-        let Some(question) = view.message(id) else {
-            return Ok(false);
-        };
-        Ok(view.messages.iter().any(|m| {
-            if m.kind != "reply"
-                || m.reply_to.as_ref() == Some(id)
-                || view.latest(m.dwarf()) != view.latest(question.dwarf())
-            {
-                return false;
-            }
-            let Some(d) = view.deliveries.get(&m.id) else {
-                return false;
-            };
-            if d.attempts == 0 {
-                return false;
-            }
-            match (last_prompt, d.read_at_ms) {
-                (Some(at), Some(read)) => at == read,
-                (Some(at), None) => at >= m.at_ms && !d.cursors.is_empty(),
-                (None, _) => {
-                    let at = d.read_at_ms.unwrap_or(d.at_ms);
-                    at >= report.at_ms
-                        && crate::control::server::now_ms().saturating_sub(at) <= 15_000
-                }
-            }
-        }))
     }
 }
 

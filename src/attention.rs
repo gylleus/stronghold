@@ -481,15 +481,6 @@ impl AttentionQueue {
                         claude.is_some_and(|c| crate::ask::replies::confirmed(c, terminal, report))
                     })
                 })
-                && !crate::messages::Store::new(path.parent().expect("report directory"))
-                    .addressed_elsewhere(
-                        report,
-                        handle.and_then(|h| claude?.turn(h)?.last_prompt_ms),
-                    )
-                    .unwrap_or_else(|e| {
-                        log::warn!("checking message recipient: {e}");
-                        false
-                    })
             {
                 report.acknowledged = true;
                 changed = true;
