@@ -15,6 +15,7 @@ pub(super) const MAX_ATTEMPTS: u32 = 2;
 #[derive(Default, Debug)]
 pub struct Fleet {
     pub(crate) terminals: Vec<Terminal>,
+    pub(crate) owners: Vec<crate::board::Owner>,
     pub(crate) parked: HashSet<String>,
     pub(crate) busy_input: HashSet<String>,
     pub(crate) sessions: HashMap<String, (String, PathBuf)>,
@@ -55,9 +56,10 @@ impl Fleet {
         view: &Snapshot,
         m: &Message,
         lost: &[String],
-        approved: Option<&anyway::Override>,
+        delivery: &Delivery,
     ) -> Result<(PromptTarget, Option<Cursor>), Stage> {
-        let node = view.latest(m.dwarf());
+        let approved = delivery.approved();
+        let node = view.latest(delivery.recipient(m));
         let Some(t) = view.current_terminal(&node, &self.terminals) else {
             return Err(if lost.contains(&node) {
                 Stage::Lost
@@ -121,11 +123,19 @@ pub enum Plan {
 }
 
 impl Snapshot {
-    pub(super) fn payload(&self, m: &Message) -> Option<String> {
+    pub(super) fn payload(&self, m: &Message, delivery: &Delivery) -> Option<String> {
         if m.kind == "chat" {
             return Some(m.text.clone());
         }
-        let mut line = if m.kind == "message" && m.reply_to.is_none() {
+        let mut line = if m.kind == "comment" {
+            format!(
+                "Karl comments on {} \"{}\" ({}): {}",
+                m.card.as_deref()?,
+                delivery.route.as_ref()?.title,
+                m.id,
+                m.text
+            )
+        } else if m.kind == "message" && m.reply_to.is_none() {
             m.text.clone()
         } else {
             let p = self.message(m.reply_to.as_deref()?)?;
@@ -153,6 +163,10 @@ impl Snapshot {
 }
 
 fn mark(text: &mut String, m: &Message) {
+    // The card prefix already carries this message's own unique id.
+    if m.kind == "comment" {
+        return;
+    }
     // Leave the entire Picture line usable as a path.
     text.push(if m.attachments.is_empty() { ' ' } else { '\n' });
     text.push_str(&format!("({})", m.id));
@@ -174,6 +188,7 @@ impl Delivery {
             anyway: None,
             typed_into: None,
             typed_started_ms: None,
+            route: None,
         }
     }
     pub(super) fn receipt(
@@ -391,24 +406,53 @@ impl Store {
     ) -> io::Result<Vec<Plan>> {
         let mut plans = vec![];
         let mut queued = HashSet::new();
+        let board = std::cell::OnceCell::new();
         for m in view
             .messages
             .iter()
             .filter(|m| m.from == KARL && !view.settled.contains_key(&m.id))
         {
-            let Some(mut text) = view.payload(m) else {
-                continue;
-            };
             let mut previous = view.deliveries.get(&m.id).cloned();
             let mut d = previous
                 .clone()
                 .unwrap_or_else(|| Delivery::new(&m.id, now, Stage::Unverified));
-            let closed = is_closed(m.dwarf());
-            let live = view.current_terminal(m.dwarf(), &fleet.terminals);
+            if m.kind == "comment" && d.attempts == 0 {
+                let route = cards::Route::resolve(
+                    board.get_or_init(|| self.board()).as_ref(),
+                    m,
+                    view,
+                    fleet,
+                    lost,
+                );
+                if d.route.as_ref() != route.as_ref().ok() {
+                    d.anyway = None;
+                    d.retry_at_ms = 0;
+                    if let Some(check) = checks.get_mut(&m.id) {
+                        check.next = 0;
+                        check.count = 0;
+                    }
+                }
+                match route {
+                    Ok(route) => d.route = Some(route),
+                    Err(stage) => {
+                        d.route = None;
+                        d.stage = stage;
+                        d.at_ms = now;
+                        self.hold(previous.as_ref(), d)?;
+                        continue;
+                    }
+                }
+            }
+            let Some(mut text) = view.payload(m, &d) else {
+                continue;
+            };
+            let node = view.latest(d.recipient(m));
+            let closed = is_closed(&node);
+            let live = view.current_terminal(&node, &fleet.terminals);
             let started_ms = live.and_then(|t| t.agent_started_ms);
             if let Some(a) = d.approved() {
                 if a.attempted_at.is_none()
-                    && (view.latest(m.dwarf()) != format!("term:{}", a.target.handle)
+                    && (node != format!("term:{}", a.target.handle)
                         || (fleet.complete && live.is_none())
                         || live.is_some_and(|t| a.replaced(t)))
                 {
@@ -423,7 +467,7 @@ impl Store {
                     continue;
                 }
             }
-            let target = fleet.target(view, m, lost, d.approved());
+            let target = fleet.target(view, m, lost, &d);
             let current = target
                 .as_ref()
                 .ok()
@@ -465,10 +509,24 @@ impl Store {
                 continue;
             }
             d.at_ms = now;
+            if d.attempts > 0
+                && let Some(route) = &mut d.route
+            {
+                if d.stage == Stage::NoReceipt {
+                    continue;
+                }
+                if let Err(stage) =
+                    route.retry(board.get_or_init(|| self.board()).as_ref(), m, view)
+                {
+                    d.stage = stage;
+                    d.anyway = None;
+                    self.hold(previous.as_ref(), d)?;
+                    continue;
+                }
+            }
             if d.approved().is_none() {
                 d.anyway = match &target {
-                    Err(Stage::Unverified) => view
-                        .current_terminal(m.dwarf(), &fleet.terminals)
+                    Err(Stage::Unverified) => live
                         .filter(|t| fleet.ambiguous.contains(&t.handle))
                         .and_then(anyway::Override::hold),
                     _ => None,
@@ -477,7 +535,7 @@ impl Store {
             match target {
                 Err(stage) => {
                     if stage == Stage::Waking {
-                        plans.push(Plan::Wake(view.latest(m.dwarf())))
+                        plans.push(Plan::Wake(node))
                     }
                     d.stage = stage;
                     self.hold(previous.as_ref(), d)?;
@@ -509,7 +567,9 @@ impl Store {
     }
 
     pub(super) fn hold(&self, previous: Option<&Delivery>, d: Delivery) -> io::Result<()> {
-        if previous.is_some_and(|p| p.stage == d.stage && p.anyway == d.anyway) {
+        if previous
+            .is_some_and(|p| p.stage == d.stage && p.anyway == d.anyway && p.route == d.route)
+        {
             return Ok(());
         }
         self.write(|w| {

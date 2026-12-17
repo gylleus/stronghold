@@ -37,6 +37,7 @@ impl Store {
     ) -> io::Result<()> {
         self.write(|w| {
             let first = active.filter(|_| !w.view.imported);
+            let board = std::cell::OnceCell::new();
             for e in events {
                 if let Some(r) = &e.report {
                     if r.envoy.is_some() || r.node_id.starts_with("run-failures:") {
@@ -48,7 +49,17 @@ impl Store {
                         .as_ref()
                         .map(|h| format!("term:{h}"))
                         .unwrap_or_else(|| r.node_id.clone());
+                    let source = format!("report:{}", r.id);
+                    let card = if w.view.sources.contains_key(&source) {
+                        None
+                    } else {
+                        board
+                            .get_or_init(|| self.board())
+                            .as_ref()
+                            .and_then(|b| w.view.report_card(b, &from, &r.label, r.at_ms))
+                    };
                     let id = w.add(Message {
+                        card,
                         at_ms: r.at_ms,
                         from,
                         to: KARL.into(),
@@ -57,7 +68,7 @@ impl Store {
                         url: r.url.clone(),
                         action: r.action.clone(),
                         action_type: r.action_type.clone(),
-                        source: Some(format!("report:{}", r.id)),
+                        source: Some(source),
                         report_id: Some(r.id.clone()),
                         ..Default::default()
                     })?;

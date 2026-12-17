@@ -131,6 +131,8 @@ pub struct Delivery {
     typed_into: Option<crate::prompt::PromptTarget>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     typed_started_ms: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    route: Option<cards::Route>,
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Settlement {
@@ -213,6 +215,14 @@ impl Snapshot {
                 self.settled.entry(s.id.clone()).or_insert(s);
             }
             Record::Delivery(d) => {
+                // Commit the recipient in the same log record as the first attempt.
+                if let Some(target) = &d.typed_into
+                    && let Some(i) = self.ids.get(&d.id)
+                    && self.messages[*i].kind == "comment"
+                    && self.messages[*i].to.is_empty()
+                {
+                    self.messages[*i].to = format!("term:{}", target.handle);
+                }
                 self.deliveries.insert(d.id.clone(), d);
             }
             Record::Link(l) => self.links.push(l),
