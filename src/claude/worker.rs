@@ -57,6 +57,7 @@ impl ClaudeData {
     /// Carry session evidence alongside Orca metadata, without rewriting its identity.
     pub fn apply_identities(&self, terminals: &mut [Terminal]) {
         for terminal in terminals {
+            terminal.codex_rollout = None;
             if !self.identity_terminals.iter().any(|observed| {
                 observed.handle == terminal.handle
                     && observed.pty_id == terminal.pty_id
@@ -72,7 +73,8 @@ impl ClaudeData {
                 .is_some()
             {
                 Some(crate::orca::AgentIdentity::Claude)
-            } else if self.codex.contains_key(&terminal.handle) {
+            } else if let Some(session) = self.codex.get(&terminal.handle) {
+                terminal.codex_rollout = session.activity;
                 Some(crate::orca::AgentIdentity::Codex)
             } else {
                 None
@@ -841,6 +843,7 @@ mod tests {
         data.codex.insert(
             "agent".into(),
             crate::codex::CodexSession {
+                activity: None,
                 rollout: crate::codex::RolloutMatch {
                     rollout: crate::codex::Rollout {
                         session_id: "codex".into(),

@@ -1,0 +1,5 @@
+▸ Worked for 7s • 10:15
+• Checks passed.
+› Ask Codex to do anything
+  GPT-6-Astra high · ~/orca/workspaces/shop/example · Check the build
+  ← for agents · ? for shortcuts                                  ⚠ 7 warnings · f2 to view
