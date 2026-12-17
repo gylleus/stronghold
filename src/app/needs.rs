@@ -88,8 +88,9 @@ impl StrongholdApp {
             crate::ui::messages::model::merge_needs(
                 &mut all,
                 &panel.model,
-                self.snapshot.as_ref(),
+                Some(self.snapshot.as_ref().unwrap_or(&default)),
                 &self.needs.dismissals,
+                now_ms,
             );
         }
         if self.needs.all != all {

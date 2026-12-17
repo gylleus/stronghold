@@ -15,8 +15,8 @@ use std::{
 
 enum Update {
     Model(Arc<Model>),
-    Saved(String, Result<(), String>),
-    Attached(String, Result<PathBuf, String>),
+    Saved(String, Result<String, String>),
+    Attached(String, Result<Option<PathBuf>, String>),
     Image(PathBuf, Result<egui::ColorImage, String>),
     Error(String),
     Approved(String, Result<(), String>),
@@ -35,105 +35,164 @@ impl Messages {
         let (commands, rx) = crossbeam_channel::unbounded();
         let (tx, updates) = crossbeam_channel::unbounded();
         let picker_tx = commands.clone();
-        std::thread::spawn(move || {
-            let store = Store::new(&dir);
-            let mut stamp = None;
-            let mut initial = true;
-            loop {
-                let command = match rx.recv_timeout(Duration::from_millis(500)) {
-                    Ok(Some(c)) => Some(c),
-                    Ok(None) => break,
-                    Err(crossbeam_channel::RecvTimeoutError::Timeout) => None,
-                    Err(_) => break,
-                };
-                if let Some(command) = command {
-                    match command {
-                        Command::SendAnyway(id) => {
-                            let result = store
-                                .send_anyway(&id, super::now_ms())
-                                .map_err(|e| e.to_string());
-                            let _ = tx.send(Update::Approved(id, result));
-                            initial = true;
-                        }
-                        Command::Send {
-                            dwarf,
-                            key,
-                            parent,
-                            draft,
-                        } => {
-                            let result = if let Some(parent) = parent {
-                                store.reply(&parent, &draft.text, draft.pictures, super::now_ms())
-                            } else {
-                                store.send(&dwarf, &draft.text, draft.pictures, super::now_ms())
-                            };
-                            let _ = tx.send(Update::Saved(
-                                key,
-                                result.map(|_| ()).map_err(|e| e.to_string()),
-                            ));
-                            initial = true;
-                        }
-                        Command::Attach { key, path } => {
-                            let result = decode(&path)
-                                .and_then(|_| store.attach(&path).map_err(|e| e.to_string()));
-                            let _ = tx.send(Update::Attached(key, result));
-                        }
-                        Command::Paste { key } => {
-                            // A text paste is normal; no image on the clipboard is not an error.
-                            if let Ok(mut clipboard) = arboard::Clipboard::new()
-                                && let Ok(image) = clipboard.get_image()
-                            {
-                                let result = encode_clipboard(image).and_then(|bytes| {
-                                    store.attach_bytes(&bytes, "png").map_err(|e| e.to_string())
-                                });
-                                let _ = tx.send(Update::Attached(key, result));
-                            }
-                        }
-                        Command::Pick { key } => {
-                            let sender = picker_tx.clone();
-                            let errors = tx.clone();
-                            std::thread::spawn(move || match pick() {
-                                Ok(Some(path)) => {
-                                    let _ = sender.send(Some(Command::Attach { key, path }));
-                                }
-                                Ok(None) => {}
-                                Err(e) => {
-                                    let _ = errors.send(Update::Error(e));
-                                }
-                            });
-                        }
-                        Command::Load(path) => {
-                            let result = decode(&path);
-                            let _ = tx.send(Update::Image(path, result));
-                        }
-                        _ => {}
-                    }
-                }
-                let next_stamp = std::fs::metadata(dir.join(crate::messages::FILE))
-                    .ok()
-                    .map(|m| (m.len(), m.modified().ok()));
-                if initial || next_stamp != stamp {
-                    match store.read() {
-                        Ok(snapshot) => {
-                            let _ =
-                                tx.send(Update::Model(Arc::new(Model::from_snapshot(snapshot))));
-                            stamp = next_stamp;
-                            initial = false;
-                        }
-                        Err(e) => {
-                            let _ = tx.send(Update::Error(format!("Cannot read messages: {e}")));
-                            initial = false;
-                        }
-                    }
-                }
-                ctx.request_repaint();
-            }
-        });
+        std::thread::spawn(move || reader(dir, ctx, rx, tx, picker_tx));
         Self {
             commands,
             updates,
             dead: None,
             paste,
         }
+    }
+}
+
+fn reader(
+    dir: PathBuf,
+    ctx: egui::Context,
+    rx: Receiver<Option<Command>>,
+    tx: Sender<Update>,
+    picker_tx: Sender<Option<Command>>,
+) {
+    let store = Store::new(&dir);
+    let mut stamp = [None, None, None];
+    let mut initial = true;
+    loop {
+        let command = match rx.recv_timeout(Duration::from_millis(500)) {
+            Ok(Some(c)) => Some(c),
+            Ok(None) => break,
+            Err(crossbeam_channel::RecvTimeoutError::Timeout) => None,
+            Err(_) => break,
+        };
+        let mut changed = command.is_some();
+        if let Some(command) = command {
+            match command {
+                Command::SendAnyway(id) => {
+                    let result = store
+                        .send_anyway(&id, super::now_ms())
+                        .map_err(|e| e.to_string());
+                    let _ = tx.send(Update::Approved(id, result));
+                    initial = true;
+                }
+                Command::Send {
+                    dwarf,
+                    key,
+                    parent,
+                    draft,
+                } => {
+                    let result = save_reply(&store, &dwarf, parent.as_deref(), draft);
+                    let _ = tx.send(Update::Saved(
+                        key,
+                        result.map(|m| m.id).map_err(|e| e.to_string()),
+                    ));
+                    initial = true;
+                }
+                Command::Attach { key, path } => {
+                    let result =
+                        decode(&path).and_then(|_| store.attach(&path).map_err(|e| e.to_string()));
+                    let _ = tx.send(Update::Attached(key, result.map(Some)));
+                }
+                Command::Paste { key } => {
+                    // A text paste is normal; no image on the clipboard is not an error.
+                    let result = match arboard::Clipboard::new().and_then(|mut c| c.get_image()) {
+                        Ok(image) => encode_clipboard(image)
+                            .and_then(|bytes| {
+                                store.attach_bytes(&bytes, "png").map_err(|e| e.to_string())
+                            })
+                            .map(Some),
+                        Err(_) => Ok(None),
+                    };
+                    let _ = tx.send(Update::Attached(key, result));
+                }
+                Command::Pick { key } => {
+                    let sender = picker_tx.clone();
+                    let errors = tx.clone();
+                    let picker_ctx = ctx.clone();
+                    std::thread::spawn(move || {
+                        match pick() {
+                            Ok(Some(path)) => {
+                                let _ = sender.send(Some(Command::Attach { key, path }));
+                            }
+                            Ok(None) => {
+                                let _ = errors.send(Update::Attached(key, Ok(None)));
+                            }
+                            Err(e) => {
+                                let _ = errors.send(Update::Attached(key, Err(e)));
+                            }
+                        }
+                        picker_ctx.request_repaint();
+                    });
+                }
+                Command::Load(path) => {
+                    let result = decode(&path);
+                    let _ = tx.send(Update::Image(path, result));
+                }
+                _ => {}
+            }
+        }
+        let next_stamp = [
+            crate::messages::FILE,
+            crate::agent_reports::FILE,
+            crate::history::FILE,
+        ]
+        .map(|file| {
+            std::fs::metadata(dir.join(file))
+                .ok()
+                .map(|m| (m.len(), m.modified().ok()))
+        });
+        if initial || next_stamp != stamp {
+            changed = true;
+            match read_model(&store, &dir) {
+                Ok(model) => {
+                    let _ = tx.send(Update::Model(Arc::new(model)));
+                    stamp = next_stamp;
+                    initial = false;
+                }
+                Err(e) => {
+                    stamp = next_stamp;
+                    let _ = tx.send(Update::Error(format!("Cannot read messages: {e}")));
+                    initial = false;
+                }
+            }
+        }
+        if changed {
+            ctx.request_repaint();
+        }
+    }
+}
+
+fn read_model(store: &Store, dir: &Path) -> std::io::Result<Model> {
+    let history = crate::history::History::new(dir).read()?;
+    let current: Vec<crate::agent_reports::Report> =
+        crate::envoy::inbox::load(&dir.join(crate::agent_reports::FILE))?;
+    Ok(Model::from_snapshot(store.read()?).with_reports(
+        history
+            .events
+            .into_iter()
+            .filter_map(|e| e.report)
+            .chain(current),
+    ))
+}
+
+fn save_reply(
+    store: &Store,
+    dwarf: &str,
+    parent: Option<&str>,
+    draft: crate::ui::messages::Draft,
+) -> std::io::Result<crate::messages::Message> {
+    if let Some(parent) = parent {
+        let snapshot = store.read()?;
+        let message = snapshot
+            .messages
+            .iter()
+            .find(|m| m.id == parent)
+            .ok_or_else(|| std::io::Error::other("The question could not be found."))?;
+        if snapshot.latest(message.dwarf()) != snapshot.latest(dwarf) {
+            return Err(std::io::Error::other(
+                "The question belongs to another dwarf.",
+            ));
+        }
+        store.reply(parent, &draft.text, draft.pictures, super::now_ms())
+    } else {
+        store.send(dwarf, &draft.text, draft.pictures, super::now_ms())
     }
 }
 
@@ -210,6 +269,9 @@ fn pick() -> Result<Option<PathBuf>, String> {
 
 impl StrongholdApp {
     pub(super) fn poll_messages(&mut self, ctx: &egui::Context) {
+        if let Some(panel) = self.input.messages.as_mut() {
+            panel.prune_images(ctx);
+        }
         if let Some(selected) = &self.selected
             && self.messages.dead.is_none()
             && let Some(panel) = self.input.messages.as_mut()
@@ -217,14 +279,9 @@ impl StrongholdApp {
             panel.select(selected.as_str());
         }
         if self.messages.paste.take()
-            && let Some(panel) = self.input.messages.as_ref().filter(|p| p.active)
-            && let Some((id, key)) = &panel.paste_target
-            && ctx.memory(|m| m.has_focus(*id))
+            && let Some(panel) = self.input.messages.as_mut()
         {
-            let _ = self
-                .messages
-                .commands
-                .send(Some(Command::Paste { key: key.clone() }));
+            panel.paste(ctx);
         }
         let updates: Vec<_> = self.messages.updates.try_iter().collect();
         for update in updates {
@@ -275,15 +332,7 @@ impl StrongholdApp {
                     }
                 }
                 Update::Saved(key, result) => panel.saved(&key, result),
-                Update::Attached(key, result) => match result {
-                    Ok(path) => {
-                        let draft = panel.drafts.entry(key).or_default();
-                        if !draft.pictures.contains(&path) {
-                            draft.pictures.push(path);
-                        }
-                    }
-                    Err(e) => panel.error = Some(e),
-                },
+                Update::Attached(key, result) => panel.attached(&key, result),
                 Update::Image(path, image) => panel.image_ready(ctx, path, image),
                 Update::Error(e) => panel.error = Some(e),
                 Update::Approved(id, result) => {
@@ -300,17 +349,15 @@ impl StrongholdApp {
             .unwrap_or_default();
         for command in commands {
             match command {
-                Command::Chat { dwarf, text } => {
+                Command::Chat => {
                     if let Some(panel) = self.input.messages.as_mut() {
                         panel.active = false;
                     }
                     self.input.show_screen = false;
                     self.input.show_scrollback = false;
-                    if !text.is_empty() {
-                        *self
-                            .input
-                            .draft_mut(dwarf.strip_prefix("term:").unwrap_or(&dwarf)) = text;
-                    }
+                }
+                Command::OpenLink { dwarf, url } => {
+                    self.open_agent_link(Some(&crate::model::NodeId(dwarf)), &url)
                 }
                 Command::Run { dwarf, command } => self.input.review_command(
                     dwarf.strip_prefix("term:").unwrap_or(&dwarf).into(),
@@ -418,5 +465,55 @@ mod tests {
             .set_len(20 * 1024 * 1024 + 1)
             .unwrap();
         assert!(decode(&large).is_err());
+    }
+}
+
+#[cfg(test)]
+mod review_tests {
+    use super::*;
+    use crate::ui::messages::Draft;
+
+    #[test]
+    fn worker_refuses_a_parent_from_another_dwarf() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::new(dir.path());
+        let question = store.send("term:a", "Hello", vec![], 1).unwrap();
+        assert!(
+            save_reply(
+                &store,
+                "term:b",
+                Some(&question.id),
+                Draft {
+                    text: "Yes".into(),
+                    ..Default::default()
+                }
+            )
+            .is_err()
+        );
+        assert_eq!(store.read().unwrap().messages.len(), 1);
+    }
+
+    #[test]
+    fn unchanged_reader_does_not_send_updates_or_request_repaints() {
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = egui::Context::default();
+        let (wake, wakes) = crossbeam_channel::unbounded();
+        ctx.set_request_repaint_callback(move |_| {
+            let _ = wake.send(());
+        });
+        let (commands, rx) = crossbeam_channel::unbounded();
+        let (tx, updates) = crossbeam_channel::unbounded();
+        let path = dir.path().to_path_buf();
+        let send = commands.clone();
+        let worker = std::thread::spawn(move || reader(path, ctx, rx, tx, send));
+        assert!(matches!(
+            updates.recv_timeout(Duration::from_secs(5)).unwrap(),
+            Update::Model(_)
+        ));
+        wakes.recv_timeout(Duration::from_secs(2)).unwrap();
+        assert!(updates.recv_timeout(Duration::from_millis(1100)).is_err());
+        assert!(wakes.try_recv().is_err());
+        commands.send(None).unwrap();
+        worker.join().unwrap();
     }
 }

@@ -319,7 +319,7 @@ fn main() {
                     | "closed"
                     | "todo"
             ) {
-                panel.thread = Some(if scenario == "todo" { "todo" } else { "q" }.into());
+                panel.open("term:dvalin", if scenario == "todo" { "todo" } else { "q" });
             }
             if scenario == "replying" {
                 panel.drafts.insert(
@@ -431,7 +431,7 @@ fn main() {
     for _ in 0..200 {
         let start = Instant::now();
         let mut summary = stronghold::attention::needs::NeedsSummary::default();
-        stronghold::ui::messages::model::merge_needs(&mut summary, &model, None, &dismissals);
+        stronghold::ui::messages::model::merge_needs(&mut summary, &model, None, &dismissals, NOW);
         let _visible = summary.clone().visible();
         needs_times.push(start.elapsed().as_secs_f64() * 1000.0);
     }

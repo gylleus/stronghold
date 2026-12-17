@@ -67,7 +67,7 @@ fn dismissal_only_hides_needs_and_keeps_navigation_at_the_message() {
     let model = model(vec![message("q1", "First?"), message("q2", "Second?")]);
     let mut all = NeedsSummary::default();
     let mut dismissed = Dismissals::default();
-    model::merge_needs(&mut all, &model, None, &dismissed);
+    model::merge_needs(&mut all, &model, None, &dismissed, 1_797_000_001_000);
     assert_eq!(all.items.len(), 2);
     assert!(matches!(&all.items[0].target, NeedsTarget::Message { id, .. } if id == "q1"));
     let dir = tempfile::tempdir().unwrap();
@@ -75,7 +75,7 @@ fn dismissal_only_hides_needs_and_keeps_navigation_at_the_message() {
         .dismiss(&dir.path().join("dismissals"), &all.items[0])
         .unwrap();
     let mut again = NeedsSummary::default();
-    model::merge_needs(&mut again, &model, None, &dismissed);
+    model::merge_needs(&mut again, &model, None, &dismissed, 1_797_000_001_000);
     assert_eq!(again.visible().items.len(), 1);
     assert_eq!(model.dwarf("term:dvalin").unwrap().waiting.len(), 2);
 }
@@ -106,6 +106,10 @@ fn unread_is_new_incoming_only_and_opening_clears_the_dot() {
 #[test]
 fn failed_and_in_flight_sends_preserve_independent_drafts() {
     let mut panel = Panel::default();
+    panel.update(model(vec![
+        message("q1", "First?"),
+        message("q2", "Second?"),
+    ]));
     panel.drafts.insert(
         "q1".into(),
         Draft {
@@ -127,7 +131,7 @@ fn failed_and_in_flight_sends_preserve_independent_drafts() {
     assert_eq!(panel.drafts["q1"].text, "one");
     panel.submit("term:dvalin", "q1", Some("q1".into()));
     panel.drafts.get_mut("q1").unwrap().text = "new draft".into();
-    panel.saved("q1", Ok(()));
+    panel.saved("q1", Ok("r".into()));
     assert_eq!(panel.drafts["q1"].text, "new draft");
     assert_eq!(panel.drafts["q2"].text, "two");
 }
@@ -286,7 +290,7 @@ fn inbox_opens_in_place_and_next_keeps_the_other_question() {
     panel.update(model(vec![first.clone(), second.clone()]));
     let _ = frame(&mut panel, &ctx, false, vec![]);
     click(&mut panel, &ctx, "First?");
-    assert_eq!(panel.thread.as_deref(), Some("q1"));
+    assert_eq!(panel.thread_id("term:dvalin"), Some("q1"));
     let mut reply = message("r", "Yes");
     reply.kind = "reply".into();
     reply.from = "Karl".into();
@@ -294,9 +298,9 @@ fn inbox_opens_in_place_and_next_keeps_the_other_question() {
     reply.reply_to = Some("q1".into());
     panel.update(model(vec![first, second, reply]));
     click(&mut panel, &ctx, "Next");
-    assert_eq!(panel.thread.as_deref(), Some("q2"));
+    assert_eq!(panel.thread_id("term:dvalin"), Some("q2"));
     click(&mut panel, &ctx, "Back");
-    assert!(panel.thread.is_none());
+    assert!(panel.thread_id("term:dvalin").is_none());
 }
 
 #[test]
@@ -550,7 +554,7 @@ fn recommended_choice_is_outlined_inline_and_sends_only_the_answer() {
     reply.kind = "reply".into();
     reply.reply_to = Some("q".into());
     panel.update(model(vec![question, reply]));
-    panel.saved("q", Ok(()));
+    panel.saved("q", Ok("r".into()));
     let output = frame(&mut panel, &ctx, false, vec![]);
     let texts = crate::ui::test_util::texts(&output);
     assert!(texts.iter().any(|t| t == "Per order"));
@@ -598,6 +602,7 @@ fn dead_questions_are_uncounted_history_and_never_enter_needs() {
         &panel.model,
         Some(&crate::model::ClanSnapshot::default()),
         &Dismissals::default(),
+        1_797_000_001_000,
     );
     assert!(needs.items.is_empty());
     let output = frame(&mut panel, &ctx, true, vec![]);

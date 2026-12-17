@@ -660,6 +660,15 @@ pub fn terminal_panel(
     {
         panel.select(node.id.as_str());
     }
+    if messages_active(state, node) {
+        state
+            .messages
+            .as_mut()
+            .unwrap()
+            .accept_drop(ui, node.id.as_str(), !node.live);
+    } else if let Some(panel) = state.messages.as_mut() {
+        panel.paste_targets.remove(&ui.ctx().viewport_id());
+    }
     pane_header(ui, &header, state, &mut response);
     if !messages_active(state, node) {
         crate::status_summary::show_chat(ui, node, now_ms, &mut state.summary_collapsed);
@@ -2959,6 +2968,52 @@ mod tests {
     }
 
     #[test]
+    fn p12_open_screen_from_the_prompt_card_on_messages() {
+        let dwarf = node(NodeKind::Worker, true, Some("t1"));
+        let value: serde_json::Value = serde_json::from_str(
+            &std::fs::read_to_string(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/tests/fixtures/prompts/claude-bash.json"
+            ))
+            .unwrap(),
+        )
+        .unwrap();
+        let rows: Vec<String> = serde_json::from_value(value["tail"].clone()).unwrap();
+        let prompt =
+            crate::prompt::resolve(&rows, Some(&crate::orca::AgentIdentity::Claude), &[]).unwrap();
+        let screen = ScreenUpdate {
+            handle: "t1".into(),
+            lines: rows,
+            pending_prompt: Some(Box::new(prompt)),
+            status: None,
+            read_at_ms: 0,
+            error: None,
+        };
+        let mut state = InputPanelState::with_messages();
+        state.messages.as_mut().unwrap().ready = true;
+        crate::ui::test_util::click_label("Open Screen", |ui| {
+            terminal_panel(
+                ui,
+                &dwarf,
+                Some(&screen),
+                PanelInput {
+                    review_rows: &[],
+                    state: &mut state,
+                    terminal: None,
+                    sampled_prompt: None,
+                    sampled_pending: None,
+                    prompt_transcript: None,
+                    conversation: None,
+                    names: &|_| None,
+                },
+                0,
+            )
+        });
+        assert!(state.show_screen);
+        assert!(!state.messages.as_ref().unwrap().active);
+    }
+
+    #[test]
     fn messages_is_first_and_default_only_for_dwarves() {
         use crate::ui::test_util::texts;
         for kind in [NodeKind::Worker, NodeKind::Envoy, NodeKind::King] {
@@ -3010,7 +3065,7 @@ mod tests {
                 });
                 assert!(!state.messages.as_ref().unwrap().active);
                 state.messages.as_mut().unwrap().select("term:another");
-                assert!(state.messages.as_ref().unwrap().active);
+                assert!(!state.messages.as_ref().unwrap().active);
             } else {
                 assert!(!labels.iter().any(|s| s == "Messages"));
             }

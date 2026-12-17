@@ -1,6 +1,6 @@
 use super::{Command, Panel, model};
 use crate::{
-    messages::{KARL, State},
+    messages::KARL,
     ui::{
         icons,
         kit::{self, Kind},
@@ -19,21 +19,8 @@ pub(super) fn show(
 ) {
     let name = name.split_whitespace().next().unwrap_or(name);
     let model = panel.model.clone();
-    let thread = panel.thread.as_deref().and_then(|id| model.thread(id));
-    if !dead
-        && ui
-            .ctx()
-            .pointer_hover_pos()
-            .is_some_and(|pos| ui.max_rect().contains(pos))
-    {
-        let key = thread.map_or_else(|| format!("new:{dwarf}"), |t| t.id.clone());
-        for file in ui.input_mut(|i| std::mem::take(&mut i.raw.dropped_files)) {
-            panel.outbox.push(Command::Attach {
-                key: key.clone(),
-                path: file.path().to_path_buf(),
-            });
-        }
-    }
+    let thread = panel.thread_id(dwarf).and_then(|id| model.thread(id));
+    panel.accept_drop(ui, dwarf, dead);
     if let Some(error) = &panel.error {
         kit::text(ui, error, ty::SMALL, tokens::of(ui).p.danger);
     }
@@ -68,25 +55,30 @@ pub(super) fn show(
                     }
                 });
             } else {
-                let key = thread.map_or_else(|| format!("new:{dwarf}"), |t| t.id.clone());
-                let parent = thread.map(|t| {
-                    t.waiting
-                        .as_deref()
-                        .unwrap_or(&t.messages.last().unwrap().id)
-                        .to_owned()
-                });
-                composer(
-                    ui,
-                    panel,
-                    dwarf,
-                    &key,
-                    parent,
-                    &if thread.is_some() {
-                        "Reply…".into()
+                let key = panel.draft_key(dwarf);
+                let parent = panel.thread_id(dwarf).map(str::to_owned);
+                let hint = if let Some(thread) = thread {
+                    if thread
+                        .messages
+                        .iter()
+                        .filter(|m| model.is_open(&m.id))
+                        .count()
+                        > 1
+                    {
+                        let title = thread
+                            .messages
+                            .iter()
+                            .find(|m| Some(m.id.as_str()) == parent.as_deref())
+                            .map(|m| m.text.lines().next().unwrap_or_default())
+                            .unwrap_or_default();
+                        format!("Reply to: {title}")
                     } else {
-                        format!("New message to {name}…")
-                    },
-                );
+                        "Reply…".into()
+                    }
+                } else {
+                    format!("New message to {name}…")
+                };
+                composer(ui, panel, dwarf, &key, parent, &hint);
             }
         });
     if let Some(d) = model.dwarf(dwarf) {
@@ -100,15 +92,16 @@ pub(super) fn show(
                 .show(ui)
                 .clicked()
             {
-                panel.thread = None;
+                panel.back(dwarf);
             }
-            if thread.state != State::WaitsOnKarl
+            if !panel.thread_id(dwarf).is_some_and(|id| model.is_open(id))
                 && let Some(next) = model
-                    .dwarf(dwarf)
-                    .and_then(|d| d.waiting.iter().find(|id| *id != &thread.id))
+                    .open
+                    .iter()
+                    .find(|m| model.latest(m.dwarf()) == model.latest(dwarf))
                 && kit::button(Kind::Ghost, "Next").show(ui).clicked()
             {
-                panel.thread = Some(next.clone());
+                panel.open(dwarf, &next.id);
             }
         });
         ui.add_space(space::MD);
@@ -150,10 +143,7 @@ pub(super) fn show(
                         tokens::of(ui).p.text_secondary,
                     );
                     if kit::button(Kind::Ghost, "Open Chat").show(ui).clicked() {
-                        panel.outbox.push(Command::Chat {
-                            dwarf: dwarf.into(),
-                            text: String::new(),
-                        });
+                        panel.outbox.push(Command::Chat);
                     }
                 }
                 if thread.old {
@@ -239,7 +229,10 @@ pub(super) fn show(
                                 let thread = &model.threads[&ids[index - 1]];
                                 let r = thread_row(ui, thread, g, dead, now);
                                 if r.clicked() {
-                                    panel.thread = Some(thread.id.clone());
+                                    panel.open(
+                                        dwarf,
+                                        thread.waiting.as_deref().unwrap_or(&thread.id),
+                                    );
                                 }
                                 break;
                             }
@@ -261,6 +254,7 @@ pub(super) fn show(
         }
     }
     if let Some(path) = panel.enlarged.clone() {
+        panel.shown_images.insert(path.clone());
         let mut open = true;
         egui::Window::new(picture_name(&path))
             .id(egui::Id::new("message-picture"))
@@ -321,7 +315,10 @@ fn composer(
     parent: Option<String>,
     hint: &str,
 ) {
-    let busy = panel.pending.contains_key(key);
+    if hint.starts_with("Reply to:") {
+        kit::text(ui, hint, ty::SMALL, tokens::of(ui).p.text_secondary);
+    }
+    let busy = panel.busy(key);
     let t = tokens::of(ui);
     kit::card_frame(ui.ctx())
         .fill(t.p.panel)
@@ -345,7 +342,7 @@ fn composer(
                     .on_hover_text("Add picture")
                     .clicked()
                 {
-                    panel.outbox.push(Command::Pick { key: key.into() });
+                    panel.attach(Command::Pick { key: key.into() });
                 }
                 let draft = panel.drafts.entry(key.into()).or_default();
                 let width = (ui.available_width() - 40.0).max(40.0);
@@ -353,7 +350,11 @@ fn composer(
                     [width, 28.0],
                     egui::TextEdit::multiline(&mut draft.text)
                         .id(super::input_id(key))
-                        .hint_text(hint)
+                        .hint_text(if hint.starts_with("Reply to:") {
+                            "Reply…"
+                        } else {
+                            hint
+                        })
                         .desired_rows(1)
                         .desired_width(width)
                         .frame(egui::Frame::NONE)
@@ -377,11 +378,19 @@ fn composer(
                         });
                         send
                     });
-                panel.paste_target = response.has_focus().then(|| (response.id, key.to_owned()));
+                let viewport = ui.ctx().viewport_id();
+                if response.has_focus() {
+                    panel
+                        .paste_targets
+                        .insert(viewport, (response.id, key.to_owned()));
+                } else {
+                    panel.paste_targets.remove(&viewport);
+                }
                 if !cfg!(target_os = "macos")
                     && response.has_focus()
                     && ui.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::Paste(_))))
                 {
+                    *panel.attaching.entry(key.into()).or_default() += 1;
                     panel.outbox.push(Command::Paste { key: key.into() });
                 }
                 let enabled =
@@ -405,6 +414,7 @@ fn composer(
 }
 
 fn picture(ui: &mut egui::Ui, panel: &mut Panel, path: &std::path::Path, removable: bool) -> bool {
+    panel.shown_images.insert(path.into());
     let mut remove = false;
     ui.horizontal_wrapped(|ui| {
         if let Some(texture) = panel.images.get(path) {
@@ -583,7 +593,17 @@ fn thread_message(
         .unwrap_or(text)
         .trim_end();
     message_text(ui, &message.id, text, choices.is_none());
-    let waiting = !dead && thread.waiting.as_deref() == Some(&message.id);
+    let waiting = !dead && model.is_open(&message.id);
+    if waiting
+        && panel.thread_id(&thread.dwarf) != Some(message.id.as_str())
+        && kit::button(Kind::Ghost, "Reply to this")
+            .small()
+            .show(ui)
+            .clicked()
+    {
+        panel.open(&thread.dwarf, &message.id);
+    }
+
     if waiting && let Some(choices) = choices {
         ui.add_space(space::SM);
         ui.horizontal_wrapped(|ui| {
@@ -600,9 +620,11 @@ fn thread_message(
                     egui::Key::Num8,
                     egui::Key::Num9,
                 ][i];
-                let enabled = !panel.pending.contains_key(&thread.id);
+                let enabled = !panel.busy(&message.id);
                 let shortcut = enabled
                     && !panel.shortcuts_blocked
+                    && !panel.frame_blocks_shortcuts
+                    && panel.thread_id(&thread.dwarf) == Some(message.id.as_str())
                     && !ui.ctx().text_edit_focused()
                     && !egui::Popup::is_any_open(ui.ctx())
                     && ui.ctx().memory(|m| m.top_modal_layer().is_none())
@@ -637,21 +659,20 @@ fn thread_message(
                     )
                     .clicked();
                 if clicked || shortcut {
-                    panel.drafts.entry(thread.id.clone()).or_default().text = answer.to_owned();
-                    panel.submit(&thread.dwarf, &thread.id, Some(message.id.clone()));
+                    panel.answer(&thread.dwarf, &message.id, answer);
                 }
             }
         });
     }
     if let Some(url) = &message.url {
-        ui.hyperlink(url);
+        agent_link(ui, panel, &thread.dwarf, url);
     }
     if let Some(action) = &message.action {
         if command.is_some() {
             command_box(ui, action);
         } else if !message.text.contains(action) && message.url.as_ref() != Some(action) {
             if message.action_type.as_deref() == Some("link") {
-                ui.hyperlink(action);
+                agent_link(ui, panel, &thread.dwarf, action);
             } else {
                 kit::text(ui, action, ty::SMALL, t.p.text_secondary);
             }
@@ -663,8 +684,7 @@ fn thread_message(
     if waiting && message.kind == "todo" {
         ui.horizontal_wrapped(|ui| {
             if kit::button(Kind::Primary, "Done").show(ui).clicked() {
-                panel.drafts.entry(thread.id.clone()).or_default().text = "Done".into();
-                panel.submit(&thread.dwarf, &thread.id, Some(message.id.clone()));
+                panel.answer(&thread.dwarf, &message.id, "Done");
             }
             if let Some(command) = command
                 && kit::button(Kind::Secondary, "Run in terminal")
@@ -853,4 +873,13 @@ fn finished_row(ui: &mut egui::Ui, count: usize, open: bool) -> bool {
         t.p.text_secondary,
     );
     response.clicked()
+}
+
+fn agent_link(ui: &mut egui::Ui, panel: &mut Panel, dwarf: &str, url: &str) {
+    if ui.link(url).clicked() {
+        panel.outbox.push(Command::OpenLink {
+            dwarf: dwarf.into(),
+            url: url.into(),
+        });
+    }
 }
