@@ -1,6 +1,6 @@
 //! Durable dwarf correspondence. Use Store::new(data_dir).read() off the UI
 //! thread, Snapshot::threads and Snapshot::statuses_for with a node id (term:…).
-//! Store::reply saves Karl's answer; the app handles delivery and turn tracking.
+//! Store::send starts a thread and Store::reply saves Karl's answer; the app handles delivery and turn tracking.
 //! Message ids are permanent, including when a later event joins two messages.
 mod attachments;
 mod delivery;
@@ -29,7 +29,7 @@ pub struct Message {
     pub at_ms: i64,
     pub from: String,
     pub to: String,
-    /// question, blocked, todo, done, notify, finish, reply, chat or answer.
+    /// question, blocked, todo, done, notify, finish, message, reply, chat or answer.
     pub kind: String,
     pub text: String,
     pub url: Option<String>,
@@ -330,6 +330,28 @@ impl Store {
         self.acknowledge(id);
         Ok(())
     }
+    /// Start a thread addressed to a dwarf node (term:…). The original
+    /// text goes to its terminal without a quote or a message id.
+    pub fn send(
+        &self,
+        dwarf_node: &str,
+        text: &str,
+        attachments: Vec<PathBuf>,
+        at_ms: i64,
+    ) -> io::Result<Message> {
+        if dwarf_node.trim().is_empty() || dwarf_node == KARL {
+            return Err(io::Error::other("expected a dwarf node"));
+        }
+        self.outgoing(Message {
+            to: dwarf_node.into(),
+            kind: "message".into(),
+            at_ms,
+            text: text.into(),
+            attachments,
+            ..Default::default()
+        })
+    }
+
     /// Pass absolute paths returned by attach/attach_bytes. Saving a reply
     /// answers only its parent, even if another report is now the latest.
     pub fn reply(
@@ -339,37 +361,42 @@ impl Store {
         attachments: Vec<PathBuf>,
         at_ms: i64,
     ) -> io::Result<Message> {
-        if (text.trim().is_empty() && attachments.is_empty())
+        let message = self.outgoing(Message {
+            kind: "reply".into(),
+            reply_to: Some(parent.into()),
+            text: text.trim().into(),
+            attachments,
+            at_ms,
+            ..Default::default()
+        })?;
+        self.acknowledge(parent);
+        Ok(message)
+    }
+    fn outgoing(&self, mut message: Message) -> io::Result<Message> {
+        let text = &message.text;
+        if (text.trim().is_empty() && message.attachments.is_empty())
             || text.chars().any(|c| c.is_control() && c != '\n')
         {
             return Err(io::Error::other(
                 "empty reply or terminal control characters",
             ));
         }
-        for p in &attachments {
+        for p in &message.attachments {
             self.verify_attachment(p)?;
         }
-        let m = self.write(|w| {
-            let p = w
-                .view
-                .message(parent)
-                .ok_or_else(|| io::Error::other("unknown message"))?;
-            let m = Message {
-                at_ms,
-                from: KARL.into(),
-                to: p.dwarf().into(),
-                kind: "reply".into(),
-                text: text.trim().into(),
-                attachments,
-                reply_to: Some(parent.into()),
-                card: p.card.clone(),
-                ..Default::default()
-            };
-            let id = w.add(m)?;
+        message.from = KARL.into();
+        self.write(|w| {
+            if let Some(parent) = message.reply_to.as_deref() {
+                let p = w
+                    .view
+                    .message(parent)
+                    .ok_or_else(|| io::Error::other("unknown message"))?;
+                message.to = p.dwarf().into();
+                message.card = p.card.clone();
+            }
+            let id = w.add(message)?;
             Ok(w.view.message(&id).unwrap().clone())
-        })?;
-        self.acknowledge(parent);
-        Ok(m)
+        })
     }
 }
 

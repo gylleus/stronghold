@@ -115,22 +115,26 @@ impl Snapshot {
         if m.kind == "chat" {
             return Some(m.text.clone());
         }
-        let p = self.message(m.reply_to.as_deref()?)?;
-        let kind = if p.kind == "question" {
-            "question"
+        let mut line = if m.kind == "message" && m.reply_to.is_none() {
+            m.text.clone()
         } else {
-            "message"
+            let p = self.message(m.reply_to.as_deref()?)?;
+            let kind = if p.kind == "question" {
+                "question"
+            } else {
+                "message"
+            };
+            let quote: String = p
+                .text
+                .chars()
+                .filter(|c| !c.is_control())
+                .take(100)
+                .collect();
+            format!(
+                "Karl answers your {kind} \"{quote}\" ({}): {}",
+                p.id, m.text
+            )
         };
-        let quote: String = p
-            .text
-            .chars()
-            .filter(|c| !c.is_control())
-            .take(100)
-            .collect();
-        let mut line = format!(
-            "Karl answers your {kind} \"{quote}\" ({}): {}",
-            p.id, m.text
-        );
         for path in &m.attachments {
             line.push_str(&format!("\nPicture: {}", path.display()));
         }

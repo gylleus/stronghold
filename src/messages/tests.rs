@@ -504,3 +504,33 @@ fn an_unread_reply_follows_a_summon_after_the_old_session_is_archived() {
     assert_eq!(retried.cursor.session, "next");
     assert_eq!(retried.line(), e.line());
 }
+
+#[test]
+fn karl_starts_a_thread_without_a_quote_or_an_implicit_answer() {
+    let (_d, s) = fixture();
+    seed(&s);
+    let f = fleet(&s, "old", AgentIdentity::Codex);
+    let picture = s.attach_bytes(b"pic", "png").unwrap();
+    let text = "  New topic\ncheck this  ";
+    let m = s.send("term:old", text, vec![picture.clone()], 2).unwrap();
+    assert!(m.reply_to.is_none());
+    let v = s.read().unwrap();
+    let t = v.threads("term:old");
+    assert_eq!(t[0].state, State::WaitsOnKarl);
+    assert_eq!(t[1].state, State::WaitsOnDwarf);
+    let e = send(&s, &f, 3);
+    assert_eq!(e.line(), format!("{text}\nPicture: {}", picture.display()));
+    append(
+        &s,
+        &[
+            json!({"type":"event_msg","payload":{"type":"user_message","message":e.line()}}),
+            json!({"type":"event_msg","payload":{"type":"task_complete","last_agent_message":"Checked."}}),
+        ],
+    );
+    assert!(s.poll(&f, 4).unwrap().is_empty());
+    let v = s.read().unwrap();
+    let t = v.threads("term:old");
+    assert_eq!(t[1].state, State::Settled);
+    assert_eq!(t[1].messages[1].reply_to.as_ref(), Some(&m.id));
+    assert_eq!(v.deliveries[&m.id].stage, Stage::Answered);
+}
