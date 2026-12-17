@@ -132,7 +132,7 @@ pub struct Delivery {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     typed_started_ms: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    route: Option<cards::Route>,
+    route: Option<Box<cards::Route>>,
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Settlement {

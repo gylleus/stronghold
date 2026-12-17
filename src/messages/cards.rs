@@ -154,10 +154,10 @@ impl Route {
         if assignment(c) != self.assignment
             || owner.name != self.owner.name
             || (owner.terminal != self.owner.terminal
-                && !owner
+                && owner
                     .terminal
                     .as_ref()
-                    .is_some_and(|h| view.latest(&format!("term:{h}")) == view.latest(&self.node)))
+                    .is_none_or(|h| view.latest(&format!("term:{h}")) != view.latest(&self.node)))
         {
             return Err(Stage::NoReceipt);
         }

@@ -1297,3 +1297,5 @@ fn card_comments_are_unaddressed_and_sorted_by_time() {
     assert!(s.comment("B-4", "", vec![], 21).is_err());
     assert!(s.comment("B-4", "bad\x1b", vec![], 22).is_err());
 }
+
+mod comments;

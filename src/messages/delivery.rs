@@ -340,7 +340,7 @@ impl Store {
         }
         let node = format!("term:{handle}");
         let parent = self.write(|w| {
-            let Some(parent) = w
+            let Some((parent, card)) = w
                 .view
                 .messages
                 .iter()
@@ -360,7 +360,7 @@ impl Store {
                                     .any(|r| r.reply_to.as_ref() == Some(&m.id)))
                 })
                 .max_by_key(|m| m.at_ms)
-                .map(|m| m.id.clone())
+                .map(|m| (m.id.clone(), m.card.clone()))
             else {
                 return Ok(None);
             };
@@ -369,6 +369,7 @@ impl Store {
                 from: KARL.into(),
                 to: node,
                 kind: "chat".into(),
+                card,
                 text: text.into(),
                 reply_to: Some(parent.clone()),
                 ..Default::default()
@@ -424,7 +425,7 @@ impl Store {
                     fleet,
                     lost,
                 );
-                if d.route.as_ref() != route.as_ref().ok() {
+                if d.route.as_deref() != route.as_ref().ok() {
                     d.anyway = None;
                     d.retry_at_ms = 0;
                     if let Some(check) = checks.get_mut(&m.id) {
@@ -433,7 +434,7 @@ impl Store {
                     }
                 }
                 match route {
-                    Ok(route) => d.route = Some(route),
+                    Ok(route) => d.route = Some(Box::new(route)),
                     Err(stage) => {
                         d.route = None;
                         d.stage = stage;

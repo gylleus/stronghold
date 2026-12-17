@@ -6,6 +6,8 @@
 //! handle and incarnation from Orca. Never use a regular workspace.
 //!
 //! cargo run --example messages_live -- HANDLE INCARNATION start
+//! In a fresh scratch directory use comment to create a disposable owner
+//! and board and check one answer through both thread views.
 //! Then run one, picture, busy (during a sleep), menu (in /model), draft
 //! (with unsubmitted text) and restart. After each hold clear the obstruction
 //! manually and run resume. For restart kill the process at "kill now" then
@@ -266,6 +268,41 @@ fn main() -> Result<()> {
     );
     let now = now_ms();
     let m = match case.as_str() {
+        "comment" => {
+            use stronghold::board::{Actor, BOARD_FILE, Board, CardDraft, Owner};
+            let path = dir.join(BOARD_FILE);
+            ensure!(
+                !path.try_exists()? && !path.with_extension("json.tmp").try_exists()?,
+                "expected a fresh disposable board"
+            );
+            let mut board = Board::default();
+            let id = board
+                .create(
+                    CardDraft {
+                        title: "Delivery test".into(),
+                        lane: "in_progress".into(),
+                        ..Default::default()
+                    },
+                    Actor::User,
+                    now,
+                )
+                .map_err(anyhow::Error::msg)?;
+            board
+                .assign(
+                    id,
+                    Some(Owner {
+                        name: "Delivery test".into(),
+                        terminal: Some(handle.clone()),
+                    }),
+                    Actor::User,
+                    now,
+                )
+                .map_err(anyhow::Error::msg)?;
+            board.save(&path)?;
+            let m = store.comment(&id.to_string(), "Respond only LIVE-COMMENT", vec![], now)?;
+            ensure!(m.to.is_empty(), "comment already addressed");
+            m
+        }
         "start" => store.send(
             &node,
             "Respond with exactly the question: Ready for delivery?",
@@ -420,6 +457,18 @@ fn main() -> Result<()> {
                     children.next().is_none() && v.latest(&child.from) == node,
                     "unexpected answers"
                 );
+                if case == "comment" {
+                    let thread = v.card_thread("B-1");
+                    ensure!(
+                        d.attempts == 1
+                            && thread.len() == 2
+                            && thread[0].to == node
+                            && thread[1] == child
+                            && v.threads(&node).iter().any(|t| t.messages == thread),
+                        "expected one matching card and dwarf thread"
+                    );
+                    println!("B-1 and the recipient share one thread");
+                }
                 println!("{} -> {}: {}", m.id, child.id, child.text);
                 let answer = child.text.to_ascii_lowercase();
                 if m.attachments.is_empty() {
