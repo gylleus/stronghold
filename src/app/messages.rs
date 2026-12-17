@@ -20,11 +20,15 @@ enum Update {
     Image(PathBuf, Result<egui::ColorImage, String>),
     Error(String),
     Approved(String, Result<(), String>),
+    Picked(String, Result<Option<PathBuf>, String>),
+    Stopped,
 }
 
 pub(super) struct Messages {
     commands: Sender<Option<Command>>,
     updates: Receiver<Update>,
+    update_tx: Sender<Update>,
+    dir: PathBuf,
     pub dead: Option<(String, String)>,
     paste: paste::Paste,
 }
@@ -32,26 +36,59 @@ pub(super) struct Messages {
 impl Messages {
     pub fn new(dir: PathBuf, ctx: egui::Context) -> Self {
         let paste = paste::Paste::new(ctx.clone());
-        let (commands, rx) = crossbeam_channel::unbounded();
         let (tx, updates) = crossbeam_channel::unbounded();
-        let picker_tx = commands.clone();
-        std::thread::spawn(move || reader(dir, ctx, rx, tx, picker_tx));
+        let commands = start_reader(dir.clone(), ctx, tx.clone());
         Self {
             commands,
             updates,
+            update_tx: tx,
+            dir,
             dead: None,
             paste,
         }
     }
+    fn restart(&mut self, ctx: &egui::Context) {
+        self.commands = start_reader(self.dir.clone(), ctx.clone(), self.update_tx.clone());
+    }
 }
 
-fn reader(
+fn start_reader(dir: PathBuf, ctx: egui::Context, tx: Sender<Update>) -> Sender<Option<Command>> {
+    let (commands, rx) = crossbeam_channel::unbounded();
+    std::thread::spawn(move || {
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            reader(dir, ctx.clone(), rx, tx.clone());
+        }));
+        let _ = tx.send(Update::Stopped);
+        ctx.request_repaint();
+    });
+    commands
+}
+
+// Independent of the reader: an open native dialog neither blocks Send nor loses
+// its result when the reader restarts.
+fn start_picker(
     dir: PathBuf,
     ctx: egui::Context,
-    rx: Receiver<Option<Command>>,
     tx: Sender<Update>,
-    picker_tx: Sender<Option<Command>>,
+    key: String,
+    choose: impl FnOnce() -> Result<Option<PathBuf>, String> + Send + 'static,
 ) {
+    std::thread::spawn(move || {
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            choose()?
+                .map(|path| {
+                    decode(&path)
+                        .and_then(|_| Store::new(&dir).attach(&path).map_err(|e| e.to_string()))
+                })
+                .transpose()
+        }))
+        .unwrap_or_else(|_| Err("Could not read the chosen picture.".into()));
+        let _ = tx.send(Update::Picked(key, result));
+        ctx.request_repaint();
+    });
+}
+
+fn reader(dir: PathBuf, ctx: egui::Context, rx: Receiver<Option<Command>>, tx: Sender<Update>) {
     let store = Store::new(&dir);
     let mut stamp = [None, None, None];
     let mut initial = true;
@@ -101,25 +138,6 @@ fn reader(
                         Err(_) => Ok(None),
                     };
                     let _ = tx.send(Update::Attached(key, result));
-                }
-                Command::Pick { key } => {
-                    let sender = picker_tx.clone();
-                    let errors = tx.clone();
-                    let picker_ctx = ctx.clone();
-                    std::thread::spawn(move || {
-                        match pick() {
-                            Ok(Some(path)) => {
-                                let _ = sender.send(Some(Command::Attach { key, path }));
-                            }
-                            Ok(None) => {
-                                let _ = errors.send(Update::Attached(key, Ok(None)));
-                            }
-                            Err(e) => {
-                                let _ = errors.send(Update::Attached(key, Err(e)));
-                            }
-                        }
-                        picker_ctx.request_repaint();
-                    });
                 }
                 Command::Load(path) => {
                     let result = decode(&path);
@@ -267,6 +285,18 @@ fn pick() -> Result<Option<PathBuf>, String> {
     Err("Drop or paste a picture to attach it.".into())
 }
 
+fn raised_target(
+    model: &Model,
+    snapshot: Option<&crate::model::ClanSnapshot>,
+    plot: &crate::graveyard::watch::Plot,
+    dwarf: &str,
+) -> Option<crate::model::NodeId> {
+    match crate::attention::navigation::destination(snapshot, plot, model.latest(dwarf)) {
+        crate::attention::navigation::Destination::Live(id) => Some(id),
+        _ => None,
+    }
+}
+
 impl StrongholdApp {
     pub(super) fn poll_messages(&mut self, ctx: &egui::Context) {
         if let Some(panel) = self.input.messages.as_mut() {
@@ -333,6 +363,11 @@ impl StrongholdApp {
                 }
                 Update::Saved(key, result) => panel.saved(&key, result),
                 Update::Attached(key, result) => panel.attached(&key, result),
+                Update::Picked(key, result) => panel.picked(&key, result),
+                Update::Stopped => {
+                    panel.reader_stopped();
+                    self.messages.restart(ctx);
+                }
                 Update::Image(path, image) => panel.image_ready(ctx, path, image),
                 Update::Error(e) => panel.error = Some(e),
                 Update::Approved(id, result) => {
@@ -340,6 +375,22 @@ impl StrongholdApp {
                     panel.error = result.err();
                 }
             }
+        }
+        if let Some((dwarf, _)) = &self.messages.dead
+            && let Some(panel) = &self.input.messages
+            && let Some(id) = raised_target(
+                &panel.model,
+                self.snapshot.as_ref(),
+                self.graveyard.poll(),
+                dwarf,
+            )
+        {
+            self.messages.dead = None;
+            if let Some(panel) = self.input.messages.as_mut() {
+                panel.active = true;
+            }
+            self.select_and_focus(id);
+            self.bring_forward = Some(crate::ui::dock::Pane::Conversation);
         }
         let commands = self
             .input
@@ -349,6 +400,13 @@ impl StrongholdApp {
             .unwrap_or_default();
         for command in commands {
             match command {
+                Command::Pick { key } => start_picker(
+                    self.messages.dir.clone(),
+                    ctx.clone(),
+                    self.messages.update_tx.clone(),
+                    key,
+                    pick,
+                ),
                 Command::Chat => {
                     if let Some(panel) = self.input.messages.as_mut() {
                         panel.active = false;
@@ -504,8 +562,7 @@ mod review_tests {
         let (commands, rx) = crossbeam_channel::unbounded();
         let (tx, updates) = crossbeam_channel::unbounded();
         let path = dir.path().to_path_buf();
-        let send = commands.clone();
-        let worker = std::thread::spawn(move || reader(path, ctx, rx, tx, send));
+        let worker = std::thread::spawn(move || reader(path, ctx, rx, tx));
         assert!(matches!(
             updates.recv_timeout(Duration::from_secs(5)).unwrap(),
             Update::Model(_)
@@ -515,5 +572,180 @@ mod review_tests {
         assert!(wakes.try_recv().is_err());
         commands.send(None).unwrap();
         worker.join().unwrap();
+    }
+}
+
+#[cfg(test)]
+mod final_tests {
+    use super::*;
+
+    #[test]
+    fn stopped_reader_reports_termination_and_a_replacement_can_save() {
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = egui::Context::default();
+        let (tx, updates) = crossbeam_channel::unbounded();
+        let commands = start_reader(dir.path().into(), ctx.clone(), tx.clone());
+        commands.send(None).unwrap();
+        assert!(matches!(
+            updates.recv_timeout(Duration::from_secs(5)).unwrap(),
+            Update::Stopped
+        ));
+        let commands = start_reader(dir.path().into(), ctx, tx);
+        commands
+            .send(Some(Command::Send {
+                dwarf: "term:a".into(),
+                key: "new:term:a".into(),
+                parent: None,
+                draft: crate::ui::messages::Draft {
+                    text: "After restart".into(),
+                    pictures: vec![],
+                },
+            }))
+            .unwrap();
+        assert!(matches!(
+            updates.recv_timeout(Duration::from_secs(5)).unwrap(),
+            Update::Saved(_, Ok(_))
+        ));
+        assert_eq!(
+            Store::new(dir.path()).read().unwrap().messages[0].text,
+            "After restart"
+        );
+        commands.send(None).unwrap();
+    }
+
+    #[test]
+    fn reader_panic_wakes_the_ui_with_a_stopped_update() {
+        // read_model uses History, but a synthetic panic in the repaint callback is
+        // also inside the supervised reader, after its first successful snapshot.
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = egui::Context::default();
+        let once = Arc::new(std::sync::atomic::AtomicBool::new(true));
+        ctx.set_request_repaint_callback(move |_| {
+            if once.swap(false, std::sync::atomic::Ordering::SeqCst) {
+                panic!("reader fixture");
+            }
+        });
+        let (tx, updates) = crossbeam_channel::unbounded();
+        let _commands = start_reader(dir.path().into(), ctx, tx);
+        assert!(matches!(
+            updates.recv_timeout(Duration::from_secs(5)).unwrap(),
+            Update::Model(_)
+        ));
+        assert!(matches!(
+            updates.recv_timeout(Duration::from_secs(5)).unwrap(),
+            Update::Stopped
+        ));
+    }
+
+    #[test]
+    fn picker_survives_reader_replacement_and_does_not_block_a_send() {
+        let dir = tempfile::tempdir().unwrap();
+        let image = dir.path().join("receipt.png");
+        image::RgbaImage::from_pixel(2, 2, image::Rgba([255, 0, 0, 255]))
+            .save(&image)
+            .unwrap();
+        let ctx = egui::Context::default();
+        let (tx, updates) = crossbeam_channel::unbounded();
+        let (choose, chosen) = crossbeam_channel::bounded(1);
+        start_picker(
+            dir.path().into(),
+            ctx.clone(),
+            tx.clone(),
+            "draft".into(),
+            move || chosen.recv().unwrap(),
+        );
+        let reader = start_reader(dir.path().into(), ctx.clone(), tx.clone());
+        reader.send(None).unwrap();
+        assert!(matches!(
+            updates.recv_timeout(Duration::from_secs(5)).unwrap(),
+            Update::Stopped
+        ));
+        let reader = start_reader(dir.path().into(), ctx, tx);
+        reader
+            .send(Some(Command::Send {
+                dwarf: "term:a".into(),
+                key: "draft".into(),
+                parent: None,
+                draft: crate::ui::messages::Draft {
+                    text: "While picking".into(),
+                    pictures: vec![],
+                },
+            }))
+            .unwrap();
+        assert!(matches!(
+            updates.recv_timeout(Duration::from_secs(5)).unwrap(),
+            Update::Saved(_, Ok(_))
+        ));
+        assert!(matches!(
+            updates.recv_timeout(Duration::from_secs(5)).unwrap(),
+            Update::Model(_)
+        ));
+        choose.send(Ok(Some(image))).unwrap();
+        match updates.recv_timeout(Duration::from_secs(5)).unwrap() {
+            Update::Picked(key, Ok(Some(path))) => {
+                assert_eq!(key, "draft");
+                assert!(path.exists());
+            }
+            _ => panic!("picker result lost after reader restart"),
+        }
+        reader.send(None).unwrap();
+        assert!(
+            Store::new(dir.path()).read().unwrap().messages[0]
+                .attachments
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn dead_messages_follow_the_raised_dwarf_into_its_live_pane() {
+        use crate::model::{ClanSnapshot, Node, NodeId, NodeKind, NodeState};
+        let mut history = crate::messages::Snapshot::default();
+        history.messages.push(crate::messages::Message {
+            id: "M-1".into(),
+            from: "term:old".into(),
+            to: crate::messages::KARL.into(),
+            kind: "question".into(),
+            text: "Resume?".into(),
+            ..Default::default()
+        });
+        history.links.push(
+            serde_json::from_value(
+                serde_json::json!({"old":"term:old","new":"term:new","at_ms":20}),
+            )
+            .unwrap(),
+        );
+        let model = Model::from_snapshot(history);
+        let mut live = ClanSnapshot::default();
+        live.nodes.push(Node {
+            status_summary: None,
+            mission: None,
+            id: NodeId::terminal("new"),
+            kind: NodeKind::Terminal,
+            label: "Tova".into(),
+            terminal_handle: Some("new".into()),
+            live: true,
+            run_id: None,
+            task_id: None,
+            dispatch_id: None,
+            agent: None,
+            worktree_path: None,
+            branch: None,
+            last_output_ms: None,
+            preview: None,
+            state: NodeState::Idle,
+            worker_state: None,
+            dispatch_status: None,
+            worker_terminal_state: None,
+            released_at_ms: None,
+            parked_at_ms: None,
+        });
+        assert_eq!(
+            raised_target(&model, None, &Default::default(), "term:old"),
+            None
+        );
+        assert_eq!(
+            raised_target(&model, Some(&live), &Default::default(), "term:old"),
+            Some(NodeId::terminal("new"))
+        );
     }
 }

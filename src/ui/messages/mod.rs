@@ -149,6 +149,39 @@ impl Panel {
                 .unwrap_or_else(|| format!("new:{dwarf}"))
         })
     }
+    /// Keep the composer key stable, but address a follow-up to the dwarf's last words.
+    pub fn reply_target(&self, dwarf: &str) -> Option<String> {
+        let opened = self.thread_id(dwarf)?;
+        if self.model.is_open(opened) {
+            return Some(opened.into());
+        }
+        self.model
+            .thread(opened)?
+            .messages
+            .iter()
+            .rev()
+            .find(|m| m.from != crate::messages::KARL)
+            .map(|m| m.id.clone())
+    }
+    /// A row reopens the unfinished draft; explicit question navigation uses open().
+    pub fn open_thread(&mut self, dwarf: &str, root: &str) {
+        let Some(thread) = self.model.thread(root) else {
+            return;
+        };
+        let target = thread
+            .messages
+            .iter()
+            .rev()
+            .find(|m| {
+                self.drafts
+                    .get(&m.id)
+                    .is_some_and(|d| !d.text.is_empty() || !d.pictures.is_empty())
+            })
+            .map(|m| m.id.clone())
+            .or_else(|| thread.waiting.clone())
+            .unwrap_or_else(|| thread.id.clone());
+        self.open(dwarf, &target);
+    }
     pub fn input_id(&self, dwarf: &str) -> egui::Id {
         input_id(&self.draft_key(dwarf))
     }
@@ -179,28 +212,27 @@ impl Panel {
                 .collect();
         }
         // A resurrected terminal carries its read position with the history.
-        for (old, count) in self.seen.clone() {
+        for (old, count) in std::mem::take(&mut self.seen) {
             self.seen
                 .entry(model.latest(&old).to_owned())
                 .and_modify(|seen| *seen = (*seen).max(count))
                 .or_insert(count);
         }
         // Preserve the actual keys (and thus widget focus) across a raise.
-        let mut owners: Vec<_> = self
-            .draft_owners
-            .iter()
-            .map(|(old, key)| (old.clone(), key.clone()))
-            .collect();
-        owners.extend(
-            self.drafts
-                .keys()
-                .chain(self.pending.keys())
-                .chain(self.attaching.keys())
-                .filter_map(|key| {
-                    key.strip_prefix("new:")
-                        .map(|old| (old.to_owned(), key.clone()))
-                }),
-        );
+        let mut owners = std::mem::take(&mut self.draft_owners);
+        let registered: HashSet<_> = owners.values().cloned().collect();
+        for key in self
+            .drafts
+            .keys()
+            .chain(self.pending.keys())
+            .chain(self.attaching.keys())
+        {
+            if !registered.contains(key)
+                && let Some(old) = key.strip_prefix("new:")
+            {
+                owners.entry(old.to_owned()).or_insert_with(|| key.clone());
+            }
+        }
         for (old, key) in owners {
             let latest = model.latest(&old).to_owned();
             let occupied = |key: &str| {
@@ -217,7 +249,7 @@ impl Panel {
                 self.draft_owners.insert(latest, key);
             }
         }
-        for (old, message) in self.threads.clone() {
+        for (old, message) in std::mem::take(&mut self.threads) {
             self.threads
                 .entry(model.latest(&old).into())
                 .or_insert(message);
@@ -245,8 +277,7 @@ impl Panel {
                 self.finish_saved();
             }
             Err(error) => {
-                self.pending.remove(key);
-                self.preserve_drafts.remove(key);
+                self.restore_pending(key);
                 self.error = Some(error);
             }
         }
@@ -260,14 +291,66 @@ impl Panel {
             .collect();
         for key in complete {
             self.saved_replies.remove(&key);
-            let preserve = self.preserve_drafts.remove(&key);
-            if let Some(sent) = self.pending.remove(&key)
-                && !preserve
-                && self.drafts.get(&key) == Some(&sent)
-            {
-                self.drafts.remove(&key);
+            self.preserve_drafts.remove(&key);
+            self.pending.remove(&key);
+        }
+    }
+    fn restore_pending(&mut self, key: &str) {
+        let preserve = self.preserve_drafts.remove(key);
+        if let Some(sent) = self.pending.remove(key)
+            && !preserve
+        {
+            let next = self.drafts.entry(key.into()).or_default();
+            if !sent.text.is_empty() {
+                next.text = if next.text.is_empty() {
+                    sent.text
+                } else {
+                    format!("{}\n{}", sent.text, next.text)
+                };
+            }
+            for path in sent.pictures {
+                if !next.pictures.contains(&path) {
+                    next.pictures.push(path);
+                }
             }
         }
+    }
+    /// No automatic resend: a stopped worker may have persisted the command already.
+    pub fn reader_stopped(&mut self) {
+        let queued: HashSet<_> = self
+            .outbox
+            .iter()
+            .filter_map(|command| match command {
+                Command::Send { key, .. } => Some(key.clone()),
+                _ => None,
+            })
+            .collect();
+        for key in self.pending.keys().cloned().collect::<Vec<_>>() {
+            if queued.contains(&key) {
+                continue;
+            }
+            if self.saved_replies.remove(&key).is_some() {
+                self.pending.remove(&key);
+                self.preserve_drafts.remove(&key);
+            } else {
+                self.restore_pending(&key);
+            }
+        }
+        self.attaching.clear();
+        self.approving.clear();
+        for command in &self.outbox {
+            match command {
+                Command::Attach { key, .. } | Command::Paste { key } => {
+                    *self.attaching.entry(key.clone()).or_default() += 1
+                }
+                Command::SendAnyway(id) => {
+                    self.approving.insert(id.clone());
+                }
+                _ => {}
+            }
+        }
+        self.requested_images.clear();
+        self.error = Some("Messages restarted. Check the thread before sending again.".into());
     }
     pub fn busy(&self, key: &str) -> bool {
         self.pending.contains_key(key) || self.attaching.get(key).copied().unwrap_or(0) > 0
@@ -277,13 +360,20 @@ impl Panel {
             Command::Attach { key, .. } | Command::Paste { key } | Command::Pick { key } => key,
             _ => return,
         };
-        *self.attaching.entry(key.clone()).or_default() += 1;
+        // A picker can stay open indefinitely. Its result belongs to the next draft
+        // if Karl sends while it is open; paste/drop decoding still locks Send.
+        if !matches!(command, Command::Pick { .. }) {
+            *self.attaching.entry(key.clone()).or_default() += 1;
+        }
         self.outbox.push(command);
     }
     pub fn attached(&mut self, key: &str, result: Result<Option<PathBuf>, String>) {
         if let Some(count) = self.attaching.get_mut(key) {
             *count = count.saturating_sub(1);
         }
+        self.picked(key, result);
+    }
+    pub fn picked(&mut self, key: &str, result: Result<Option<PathBuf>, String>) {
         match result {
             Ok(Some(path)) => {
                 let draft = self.drafts.entry(key.into()).or_default();
@@ -386,6 +476,8 @@ impl Panel {
         self.pending.insert(key.into(), draft.clone());
         if preserve {
             self.preserve_drafts.insert(key.into());
+        } else {
+            self.drafts.insert(key.into(), Draft::default());
         }
         self.outbox.push(Command::Send {
             dwarf: self.model.latest(dwarf).into(),
@@ -438,3 +530,6 @@ pub fn input_id(key: &str) -> egui::Id {
 
 #[cfg(test)]
 mod review_regressions;
+
+#[cfg(test)]
+mod final_regressions;

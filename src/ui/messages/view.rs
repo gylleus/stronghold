@@ -56,7 +56,7 @@ pub(super) fn show(
                 });
             } else {
                 let key = panel.draft_key(dwarf);
-                let parent = panel.thread_id(dwarf).map(str::to_owned);
+                let parent = panel.reply_target(dwarf);
                 let hint = if let Some(thread) = thread {
                     if thread
                         .messages
@@ -229,10 +229,7 @@ pub(super) fn show(
                                 let thread = &model.threads[&ids[index - 1]];
                                 let r = thread_row(ui, thread, g, dead, now);
                                 if r.clicked() {
-                                    panel.open(
-                                        dwarf,
-                                        thread.waiting.as_deref().unwrap_or(&thread.id),
-                                    );
+                                    panel.open_thread(dwarf, &thread.id);
                                 }
                                 break;
                             }
@@ -594,12 +591,24 @@ fn thread_message(
         .trim_end();
     message_text(ui, &message.id, text, choices.is_none());
     let waiting = !dead && model.is_open(&message.id);
-    if waiting
+    let has_draft = panel
+        .drafts
+        .get(&message.id)
+        .is_some_and(|d| !d.text.is_empty() || !d.pictures.is_empty());
+    if !dead
+        && (waiting || has_draft)
         && panel.thread_id(&thread.dwarf) != Some(message.id.as_str())
-        && kit::button(Kind::Ghost, "Reply to this")
-            .small()
-            .show(ui)
-            .clicked()
+        && kit::button(
+            Kind::Ghost,
+            if has_draft {
+                "Continue reply"
+            } else {
+                "Reply to this"
+            },
+        )
+        .small()
+        .show(ui)
+        .clicked()
     {
         panel.open(&thread.dwarf, &message.id);
     }
@@ -628,7 +637,16 @@ fn thread_message(
                     && !ui.ctx().text_edit_focused()
                     && !egui::Popup::is_any_open(ui.ctx())
                     && ui.ctx().memory(|m| m.top_modal_layer().is_none())
-                    && ui.input_mut(|input| input.consume_key(egui::Modifiers::NONE, key));
+                    && ui.input_mut(|input| {
+                        let mut pressed = false;
+                        input.events.retain(|event| {
+                            let matches = matches!(event, egui::Event::Key { key: k, pressed: true, modifiers, .. }
+                                if *k == key && *modifiers == egui::Modifiers::NONE);
+                            pressed |= matches;
+                            !matches
+                        });
+                        pressed
+                    });
                 let mut job = kit::job(ui.ctx(), answer, ty::LABEL, t.p.text, f32::INFINITY);
                 if recommended {
                     job.append(
