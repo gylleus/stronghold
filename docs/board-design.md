@@ -206,8 +206,9 @@ biased by earlier cards, and one stuck card blocks the whole lane.
 Status: design for cards B-4 (comments and attachments) and B-5 (a cleaner opened card with an
 assignee), 2026-12-15. On 2026-12-16 Karl chose direction B, a conversation with a side panel.
 **Built on 2026-12-17:** the assignee and the reading view (steps 1 and 2 of the
-[smallest version](#smallest-useful-first-version)). The card's thread waits for B-3's store,
-which Solveig is building; on 2026-12-17 the shared model dropped `read_messages` and `reply`.
+[smallest version](#smallest-useful-first-version)), then the card's thread and comment box on
+B-3's store, with Solveig's delivery hooks (step 3). On 2026-12-17 the shared model dropped
+`read_messages` and `reply`.
 Mockups: [design/board-card/](design/board-card/README.md). How it works today:
 [board.md](board.md).
 
@@ -355,7 +356,7 @@ Delivery is at least once and survives a restart of Stronghold, as B-3 describes
   the one it claimed last; there is no `card` argument.
 - **Notifications:** as in B-3. A plain reply notifies you quietly and stays out of Needs you,
   unless it asks something. There are no unread counters; a dot on the tile marks a new message
-  since you last opened the card.
+  since you last opened the card (not built yet).
 - **The King** comments only when you ask it to, and its comments show the crown.
 - **One flat list:** a card's thread is all its messages in time order. A reply shows a one-line
   quote of the message it answers.
@@ -364,8 +365,9 @@ Delivery is at least once and survives a restart of Stronghold, as B-3 describes
   and leaves the card where it is. A move's note shows in the thread too. This is how a dwarf
   that doesn't own a card notes something it found there.
 - **What reaches the owner:** only your comments and the King's are typed into its terminal.
-  **(default)** Other dwarves' notes ride along with the next comment you send ("Also on B-4:
-  Solveig: …"), and whoever starts the card gets the whole thread in its brief.
+  **(default, not built yet)** Other dwarves' notes ride along with the next comment you send
+  ("Also on B-4: Solveig: …"), and whoever starts the card gets the whole thread in its brief.
+  Both need the deliverer; until then a note is for you to read.
 
 ### Attachments on a card
 
@@ -391,8 +393,8 @@ Delivery is at least once and survives a restart of Stronghold, as B-3 describes
 - `board_claim_card {id, owner?}`, and `owner?` on `board_create_card` (built 2026-12-17).
 - No tools for comments or replies: delivery is typed text, and the answer is the owner's closing
   message or its report, as in B-3.
-- **(default)** `board_move_card {id, lane?, note?}`: a note without a lane goes on the card's
-  thread.
+- `board_move_card {id, lane?, note?}`: a note without a lane goes on the card's thread (built
+  2026-12-17, as `Store::card_note`).
 
 ### Smallest useful first version
 
@@ -402,7 +404,8 @@ Delivery is at least once and survives a restart of Stronghold, as B-3 describes
    folded details on the right; editing as a separate step. **Built 2026-12-17**, without the
    thread. Until the thread exists the brief shows whole; the 4-line cut and "Show more" come with
    it, since they're there to keep the thread in view.
-3. **The card's thread,** once B-3's store and deliverer exist (Solveig is building them):
+3. **The card's thread,** on B-3's store and deliverer. **Built 2026-12-17**; ⌘V pasting comes with
+   B-3's Messages tab, and thumbnails with its picture loading:
    - comments with pasted or dropped pictures;
    - delivery to the owner on active cards: held at a prompt, a parked owner woken, and your
      choice when the owner is dead;
