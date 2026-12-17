@@ -166,6 +166,20 @@ impl Cursor {
             if v["isMeta"] == true || p["channel"] == "analysis" || p["phase"] == "commentary" {
                 continue;
             }
+            let tool_result = typ == "user"
+                && v["message"]["content"]
+                    .as_array()
+                    .is_some_and(|blocks| blocks.iter().any(|b| b["type"] == "tool_result"));
+            if tool_result || v["isApiErrorMessage"] == true {
+                continue;
+            }
+            // Claude records mid-turn prompts as queued_command attachments.
+            // A new top-level prompt belongs to another turn, even when the
+            // previous one failed without a closing record.
+            if receipt.read_at.is_some() && typ == "user" {
+                receipt.end = Some(parser.poll(instant + SETTLE).unwrap_or(TurnEvent::Aborted));
+                break;
+            }
             let at = timestamp(&v);
             if typ == "queue-operation" && receipt.read_at.is_none() {
                 if text(&v["content"]).is_some_and(|s| matches_prompt(&s, needle, true))

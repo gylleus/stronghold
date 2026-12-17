@@ -110,21 +110,8 @@ impl Store {
 
     pub(crate) fn unanswered(&self, report_id: &str, now: i64) -> io::Result<()> {
         self.write(|w| {
-            if let Some(id) = w.view.sources.get(&format!("report:{report_id}"))
-                && !w.view.settled.contains_key(id)
-                && !w
-                    .view
-                    .messages
-                    .iter()
-                    .any(|m| m.reply_to.as_ref() == Some(id))
-            {
-                w.push(Record::Settled(Settlement {
-                    id: id.clone(),
-                    at_ms: now,
-                    in_chat: false,
-                    old: false,
-                    unanswered: true,
-                }))?;
+            if let Some(id) = w.view.sources.get(&format!("report:{report_id}")).cloned() {
+                w.unanswered(&id, now)?;
             }
             Ok(())
         })
@@ -251,5 +238,20 @@ impl Store {
                 }
             }
         }))
+    }
+}
+
+impl Write<'_> {
+    pub(super) fn unanswered(&mut self, id: &str, now: i64) -> io::Result<()> {
+        if self.view.message(id).is_some_and(|m| self.view.is_open(m)) {
+            self.push(Record::Settled(Settlement {
+                id: id.into(),
+                at_ms: now,
+                in_chat: false,
+                old: false,
+                unanswered: true,
+            }))?;
+        }
+        Ok(())
     }
 }

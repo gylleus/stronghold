@@ -42,6 +42,8 @@ pub struct ClaudeData {
     pub usage: BTreeMap<String, SessionUsage>,
     /// Rollout and token usage per Codex terminal handle.
     pub codex: BTreeMap<String, CodexSession>,
+    /// Messages uses process evidence independently of display order.
+    pub message_sessions: crate::messages::Sessions,
     /// Terminals forwarded to with `orca terminal send`, per watched handle (see
     /// [`ClaudeWorker::watch_forwards`]) with a mapped session.
     pub forwards: BTreeMap<String, Vec<Forward>>,
@@ -288,6 +290,7 @@ pub fn collect(
         usage,
         turns,
         codex: BTreeMap::new(),
+        message_sessions: Default::default(),
         forwards: BTreeMap::new(),
         at_ms: now_ms,
         lorekeeper_activity: None,
@@ -362,7 +365,10 @@ fn run_loop(config: ClaudeWorkerConfig, outputs: &Outputs, commands: &Receiver<C
                     &hooks,
                     now_ms,
                 );
-                data.codex = codex.refresh(terms, now_ms);
+                let (display, recent) = codex.refresh_with_rollouts(terms, now_ms);
+                data.codex = display;
+                data.message_sessions =
+                    crate::messages::Sessions::scan(terms, &config.session_map_path, recent);
                 data.forwards = forwards.refresh(&forward_transcripts(&data, &forward_handles));
                 let mut sends = send_watch.refresh(&sender_transcripts(&data), now_ms);
                 sends.extend(ledger_watch.refresh(&ledger_transcripts(&data), now_ms));

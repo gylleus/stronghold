@@ -19,6 +19,9 @@ pub use delivery::Envelope;
 #[doc(hidden)]
 pub use delivery::{Fleet, Plan, Poller};
 mod identity;
+mod sessions;
+#[doc(hidden)]
+pub use sessions::Sessions;
 mod sources;
 use crate::history::History;
 pub use identity::Link;
@@ -91,7 +94,7 @@ pub enum Stage {
     Lost,
     Dead,
     Unverified,
-    /// One explicitly authorized attempt, still no matching input. Never retried.
+    /// Two ordinary attempts or one Send anyway, still no matching input. Never retried.
     NoReceipt,
     /// More than one candidate recorded the text. No answer can be attributed.
     MultipleReceipts,
@@ -118,6 +121,8 @@ pub struct Delivery {
     anyway: Option<anyway::Override>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     typed_into: Option<crate::prompt::PromptTarget>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    typed_started_ms: Option<i64>,
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Settlement {
@@ -382,7 +387,7 @@ impl Store {
         Ok(())
     }
     /// Start a thread addressed to a dwarf node (term:…). The original
-    /// text goes to its terminal without a quote or a message id.
+    /// text goes to its terminal without a quote. Only Send anyway appends an id.
     pub fn send(
         &self,
         dwarf_node: &str,

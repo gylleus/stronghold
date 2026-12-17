@@ -9,7 +9,7 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs::{self, File};
-use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
+use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -150,6 +150,25 @@ impl RolloutLocator {
         terminals: &[Terminal],
         now_ms: i64,
     ) -> BTreeMap<String, RolloutMatch> {
+        let recent = self.for_terminals(terminals, now_ms);
+        Self::display(terminals, &recent)
+    }
+
+    pub(crate) fn for_terminals(&mut self, terminals: &[Terminal], now_ms: i64) -> Vec<Rollout> {
+        if terminals
+            .iter()
+            .any(|t| t.connected && t.effective_identity() == Some(&AgentIdentity::Codex))
+        {
+            self.recent(now_ms.saturating_sub(RECENT_WINDOW_MS))
+        } else {
+            vec![]
+        }
+    }
+
+    pub(crate) fn display(
+        terminals: &[Terminal],
+        rollouts: &[Rollout],
+    ) -> BTreeMap<String, RolloutMatch> {
         let mut groups: BTreeMap<&str, Vec<&Terminal>> = BTreeMap::new();
         for t in terminals {
             if !t.connected || t.effective_identity() != Some(&AgentIdentity::Codex) {
@@ -160,38 +179,18 @@ impl RolloutLocator {
             }
         }
         let mut out = BTreeMap::new();
-        if groups.is_empty() {
-            return out;
-        }
-        let rollouts = self.recent(now_ms.saturating_sub(RECENT_WINDOW_MS));
         for (worktree, mut group) in groups {
-            let mut candidates: Vec<&Rollout> = rollouts
+            let candidates: Vec<&Rollout> = rollouts
                 .iter()
                 .filter(|r| in_worktree(&r.cwd, worktree))
                 .collect();
             group.sort_by(|a, b| {
                 let a_ms = a.last_output_at.as_ref().and_then(|t| t.epoch_ms());
                 let b_ms = b.last_output_at.as_ref().and_then(|t| t.epoch_ms());
-                // Assign the most constrained (newest) process first.
-                b.agent_started_ms
-                    .cmp(&a.agent_started_ms)
-                    .then_with(|| b_ms.cmp(&a_ms))
-                    .then_with(|| a.handle.cmp(&b.handle))
+                b_ms.cmp(&a_ms).then_with(|| a.handle.cmp(&b.handle))
             });
-            let shared = group.len() != 1;
-            for terminal in group {
-                // Older files left by another CLI cannot identify a new one.
-                // Keep the display fallback for terminals without process data.
-                let mut eligible = candidates.iter().enumerate().filter(|(_, r)| {
-                    terminal
-                        .agent_started_ms
-                        .is_none_or(|start| active_since(r, start))
-                });
-                let Some((index, _)) = eligible.next() else {
-                    continue;
-                };
-                let ambiguous = shared || eligible.next().is_some();
-                let rollout = candidates.remove(index);
+            let ambiguous = group.len() != 1 || candidates.len() != 1;
+            for (terminal, rollout) in group.into_iter().zip(candidates) {
                 out.insert(
                     terminal.handle.clone(),
                     RolloutMatch {
@@ -203,45 +202,6 @@ impl RolloutLocator {
         }
         out
     }
-}
-
-/// A resume appends task_started to the old rollout at the first new prompt.
-/// A file touch alone is not a resume. Bound the read on the worker thread and
-/// fail closed until the next observed turn if the tail has no such record.
-fn active_since(r: &Rollout, start: i64) -> bool {
-    if r.modified_ms < start {
-        return false;
-    }
-    let Ok(mut file) = File::open(&r.path) else {
-        return false;
-    };
-    let Ok(meta) = file.metadata() else {
-        return false;
-    };
-    if meta.created().is_ok_and(|at| system_time_ms(at) >= start) {
-        return true;
-    }
-    let from = meta.len().saturating_sub(512 * 1024);
-    if file.seek(SeekFrom::Start(from)).is_err() {
-        return false;
-    }
-    BufReader::new(file)
-        .split(b'\n')
-        .map_while(Result::ok)
-        .any(|line| {
-            if !line.windows(12).any(|w| w == b"task_started") {
-                return false;
-            }
-            let Ok(v) = serde_json::from_slice::<serde_json::Value>(&line) else {
-                return false;
-            };
-            v["type"] == "event_msg"
-                && v["payload"]["type"] == "task_started"
-                && v["timestamp"]
-                    .as_str()
-                    .and_then(crate::orca::parse_timestamp_ms)
-                    .is_some_and(|at| at >= start)
-        })
 }
 
 /// True when `cwd` is `worktree` or inside it.
@@ -464,6 +424,42 @@ pub(crate) mod tests {
         assert_eq!(map["quiet"].rollout.session_id, "b");
         assert!(map["busy"].ambiguous);
         assert!(!map.contains_key("third"), "more terminals than rollouts");
+    }
+
+    #[test]
+    fn process_starts_do_not_change_display_order_or_hide_long_resumes() {
+        let tmp = TempDir::new().unwrap();
+        let mut locator = RolloutLocator::new(tmp.path());
+        let p = write_rollout(tmp.path(), "2026/09/24", "one", WT, json!("cli"), NOW);
+        let mut f = fs::OpenOptions::new().append(true).open(&p).unwrap();
+        writeln!(
+            f,
+            "{}",
+            json!({"type":"event_msg","payload":{"type":"task_started"}})
+        )
+        .unwrap();
+        writeln!(
+            f,
+            "{}",
+            json!({"type":"response_item","payload":{"output":"x".repeat(600_000)}})
+        )
+        .unwrap();
+        set_mtime(&p, NOW);
+        let mut a = codex_terminal("busy", WT, NOW);
+        a.agent_started_ms = Some(NOW - 3 * MIN);
+        let first = locator.map_terminals(&[a.clone()], NOW);
+        assert_eq!(first["busy"].rollout.session_id, "one");
+        assert!(!first["busy"].ambiguous);
+        write_rollout(tmp.path(), "2026/09/24", "two", WT, json!("cli"), NOW - MIN);
+        let mut b = codex_terminal("quiet", WT, NOW - MIN);
+        b.agent_started_ms = Some(NOW - 2 * MIN);
+        let live = locator.map_terminals(&[a.clone(), b.clone()], NOW);
+        a.agent_started_ms = None;
+        b.agent_started_ms = None;
+        assert_eq!(live, locator.map_terminals(&[a, b], NOW));
+        assert_eq!(live["busy"].rollout.session_id, "one");
+        assert_eq!(live["quiet"].rollout.session_id, "two");
+        assert!(live.values().all(|m| m.ambiguous));
     }
 
     #[test]

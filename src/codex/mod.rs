@@ -50,8 +50,17 @@ impl CodexTracker {
         terminals: &[Terminal],
         now_ms: i64,
     ) -> BTreeMap<String, CodexSession> {
-        let matches = self.locator.map_terminals(terminals, now_ms);
-        self.usage.refresh(matches)
+        self.refresh_with_rollouts(terminals, now_ms).0
+    }
+
+    pub fn refresh_with_rollouts(
+        &mut self,
+        terminals: &[Terminal],
+        now_ms: i64,
+    ) -> (BTreeMap<String, CodexSession>, Vec<Rollout>) {
+        let recent = self.locator.for_terminals(terminals, now_ms);
+        let matches = RolloutLocator::display(terminals, &recent);
+        (self.usage.refresh(matches), recent)
     }
 }
 

@@ -13,6 +13,10 @@
 //! For a Codex ambiguity test, run start, create and close a second Codex
 //! in the same scratch worktree, then run anyway and resume as two processes.
 //! Use pair during a long tool call to check two replies in one turn.
+//! During nested claude -p run one. For interrupt, press Escape during
+//! the sleep and submit an unrelated prompt. For raised, run pending,
+//! close the disposable Codex and resume it in a new terminal. After a
+//! long turn run raised on the new handle in that same scratch folder.
 //! Use pending before closing a test terminal and replacement on its new,
 //! still unprompted successor. Neither of these two modes types anything.
 //! The separate "ambiguity" command prints aggregate counts from metadata
@@ -29,7 +33,7 @@ use stronghold::{
     claude::{self, SessionLocator, SubagentWatcher, TurnTracker, UsageTracker},
     codex::{self, CodexTracker},
     control::server::now_ms,
-    messages::{Fleet, KARL, Plan, Poller, Stage, Store},
+    messages::{Fleet, KARL, Plan, Poller, Sessions, Stage, Store},
     orca::{AgentIdentity, OrcaClient},
 };
 
@@ -61,9 +65,10 @@ fn ambiguity(client: &OrcaClient) -> Result<()> {
     list.terminals
         .retain(|t| t.connected && t.effective_identity() == Some(&AgentIdentity::Codex));
     let terms = &list.terminals;
-    let matches =
-        codex::RolloutLocator::new(codex::default_sessions_root()).map_terminals(terms, now_ms());
-    let ambiguous = matches.values().filter(|m| m.ambiguous).count();
+    let recent = codex::RolloutLocator::new(codex::default_sessions_root())
+        .recent(now_ms() - claude::sessions::RECENT_WINDOW_MS);
+    let matches = Sessions::scan(terms, Path::new(""), recent);
+    let ambiguous = matches.ambiguous.len();
     let shared = terms
         .iter()
         .filter(|t| {
@@ -76,8 +81,8 @@ fn ambiguity(client: &OrcaClient) -> Result<()> {
     println!(
         "{} connected Codex, {} unique, {ambiguous} ambiguous, {} unmapped, {shared} in shared worktrees",
         terms.len(),
-        matches.len() - ambiguous,
-        terms.len() - matches.len()
+        matches.verified.len(),
+        terms.len() - matches.verified.len() - ambiguous
     );
     Ok(())
 }
@@ -114,7 +119,8 @@ fn target(
         "wrong test folder"
     );
     let now = now_ms();
-    let sessions = match agent {
+    let mut recent = vec![];
+    let mut sessions = match agent {
         AgentIdentity::Claude => claude::worker::collect(
             &SessionLocator::default(),
             &mut SubagentWatcher::new(),
@@ -129,33 +135,55 @@ fn target(
                 identity_terminals: vec![t.clone()],
                 ..Default::default()
             };
-            data.codex = CodexTracker::new(codex::default_sessions_root())
-                .refresh(std::slice::from_ref(t), now);
+            (data.codex, recent) = CodexTracker::new(codex::default_sessions_root())
+                .refresh_with_rollouts(std::slice::from_ref(t), now);
             data
         }
         _ => bail!("unsupported test agent"),
     };
+    sessions.message_sessions = Sessions::scan(
+        std::slice::from_ref(t),
+        &dir.join(claude::hook::SESSION_MAP_FILE),
+        recent,
+    );
     sessions.apply_identities(std::slice::from_mut(t));
     if case == "replacement" {
         ensure!(
-            sessions.prompt_conversation_path(handle).is_none(),
+            !sessions.message_sessions.verified.contains_key(handle),
             "a stale rollout was accepted"
         );
-    } else if sessions
-        .codex
-        .get(handle)
-        .is_some_and(|s| s.rollout.ambiguous)
-    {
+    } else if sessions.message_sessions.ambiguous.contains(handle) {
         ensure!(
             matches!(case, "anyway" | "resume" | "pending"),
             "session ambiguous"
         );
     } else {
         ensure!(case != "anyway", "expected ambiguous Codex sessions");
-        let path = sessions
-            .prompt_conversation_path(handle)
+        let (_, path) = sessions
+            .message_sessions
+            .verified
+            .get(handle)
             .context("session missing")?;
         eprintln!("transcript {}", path.display());
+        if case == "raised" {
+            let display = sessions
+                .codex
+                .get(handle)
+                .context("missing display session")?;
+            ensure!(
+                display.rollout.rollout.path == *path && display.usage.is_some(),
+                "chat or usage missing"
+            );
+            let log = std::fs::read_to_string(path)?;
+            let pos = log
+                .rfind("\"type\":\"task_started\"")
+                .context("missing turn start")?;
+            ensure!(log.len() - pos > 512 * 1024, "turn too short");
+            eprintln!(
+                "display, usage and delivery agree, {} bytes after task_started",
+                log.len() - pos
+            );
+        }
     }
     let data = ClanData {
         terminals: vec![t.clone()],
@@ -201,12 +229,35 @@ fn main() -> Result<()> {
         println!("replacement has no session, pending reply stays on original terminal");
         return Ok(());
     }
+    if case == "raised" {
+        use stronghold::risen::{FILE, RisenAgent, Risings};
+        let pending = view.messages.last().context("missing pending")?;
+        ensure!(
+            pending.from == KARL
+                && pending.to != node
+                && pending.text == "Respond only LIVE-PENDING",
+            "expected pending reply in old terminal"
+        );
+        Risings::load(dir.join(FILE))
+            .mark(RisenAgent {
+                node_id: node.clone(),
+                handle: handle.clone(),
+                ghost_id: String::new(),
+                original_node_id: pending.to.clone(),
+                name: String::new(),
+                label: String::new(),
+                risen_at_ms: now_ms(),
+                died_at_ms: 0,
+                marked_at_ms: 0,
+            })
+            .map_err(anyhow::Error::msg)?;
+    }
     ensure!(
-        view.messages.iter().all(|m| m.dwarf() == node),
+        case == "raised" || view.messages.iter().all(|m| m.dwarf() == node),
         "foreign messages in test directory"
     );
     ensure!(
-        case == "resume"
+        matches!(case.as_str(), "resume" | "raised")
             || view.messages.iter().filter(|m| m.from == KARL).all(|m| view
                 .deliveries
                 .get(&m.id)
@@ -261,7 +312,13 @@ fn main() -> Result<()> {
                 store.reply(&parent.id, prompt, vec![picture(&store)?], now)?
             }
         }
-        "resume" => view
+        "interrupt" => store.send(
+            &node,
+            "Run sleep 45 with Bash before replying LIVE-INTERRUPT",
+            vec![],
+            now,
+        )?,
+        "resume" | "raised" => view
             .messages
             .iter()
             .rev()
@@ -360,7 +417,7 @@ fn main() -> Result<()> {
                     .filter(|p| p.reply_to.as_ref() == Some(&m.id));
                 let child = children.next().context("missing child")?;
                 ensure!(
-                    children.next().is_none() && child.from == node,
+                    children.next().is_none() && v.latest(&child.from) == node,
                     "unexpected answers"
                 );
                 println!("{} -> {}: {}", m.id, child.id, child.text);
@@ -381,6 +438,13 @@ fn main() -> Result<()> {
                         "unexpected picture answer"
                     );
                 }
+                return Ok(());
+            }
+            Stage::Interrupted if case == "interrupt" => {
+                ensure!(
+                    !v.messages.iter().any(|a| v.answers(a, &m.id)),
+                    "unexpected answer"
+                );
                 return Ok(());
             }
             Stage::Interrupted

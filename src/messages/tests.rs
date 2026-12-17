@@ -605,9 +605,12 @@ fn codex_fleet(s: &Store, handles: &[&str], started: i64, now: i64) -> Fleet {
             t
         })
         .collect();
+    let (codex, recent) =
+        CodexTracker::new(s.dir.join("rollouts")).refresh_with_rollouts(&terminals, now);
     let data = ClaudeData {
         identity_terminals: terminals.clone(),
-        codex: CodexTracker::new(s.dir.join("rollouts")).refresh(&terminals, now),
+        codex,
+        message_sessions: Sessions::scan(&terminals, &s.dir.join("session-map.jsonl"), recent),
         ..Default::default()
     };
     Fleet::capture(
@@ -668,6 +671,10 @@ fn old_codex_rollout_cannot_retarget_pending_reply_and_resume_needs_a_new_turn()
         &p,
         json!({"timestamp":(start+2).to_string(),"type":"event_msg","payload":{"type":"task_started","turn_id":"resumed"}}),
     );
+    record(
+        &p,
+        json!({"type":"response_item","payload":{"output":"x".repeat(650_000)}}),
+    );
     crate::codex::rollouts::tests::set_mtime(&p, start + 2);
     let resumed = codex_fleet(&s, &["new"], start, start + 3);
     assert_eq!(resumed.sessions["new"].0, "first");
@@ -711,10 +718,6 @@ fn ambiguous_codex_click_survives_restart_and_one_or_two_terminals_never_guess()
                 .is_err()
         );
         let s = Store::new(&s.dir);
-        f.terminals[0] = changed;
-        assert!(s.poll(&f, at + 4).unwrap().is_empty());
-        assert!(!s.read().unwrap().deliveries["M-2"].can_send_anyway());
-        f.terminals[0] = live;
         f.busy_input.insert("old".into());
         assert!(s.poll(&f, at + 5).unwrap().is_empty());
         assert_eq!(s.read().unwrap().deliveries["M-2"].stage, Stage::Draft);
@@ -787,15 +790,11 @@ fn starting_or_unreadable_is_not_an_override_offer() {
 }
 
 #[test]
-fn same_claude_process_can_clear_then_raise_but_a_new_process_cannot_repin() {
+fn same_claude_process_can_clear_then_raise() {
     let (_d, s) = fixture();
     let mut f = fleet(&s, "old", AgentIdentity::Claude);
     s.poll(&f, 1).unwrap();
     f.sessions.get_mut("old").unwrap().0 = "clear".into();
-    f.terminals[0].agent_started_ms = Some(2);
-    s.poll(&f, 2).unwrap();
-    assert_eq!(s.read().unwrap().session("term:old"), Some("sid"));
-    f.terminals[0].agent_started_ms = Some(1);
     s.send("term:old", "After clear", vec![], 3).unwrap();
     let e = send(&s, &f, 4);
     assert_eq!(e.cursor.unwrap().session, "clear");
@@ -820,7 +819,12 @@ fn queued_input_dies_with_its_incarnation_even_when_the_file_is_resumed() {
     let retry = send(&s, &raised, 40_000);
     assert_eq!(retry.line(), e.line());
     assert_eq!(retry.target.handle, "raised");
-    assert_eq!(send(&s, &raised, 100_000).target.handle, "raised");
+    let restarted = Store::new(&s.dir);
+    assert!(restarted.poll(&raised, 100_000).unwrap().is_empty());
+    assert!(restarted.poll(&raised, 1_000_000).unwrap().is_empty());
+    let v = restarted.read().unwrap();
+    assert_eq!(v.deliveries["M-1"].stage, Stage::NoReceipt);
+    assert_eq!(v.deliveries["M-1"].attempts, 2);
 }
 
 #[test]
@@ -878,7 +882,10 @@ fn read_then_proven_absent_is_terminal_and_slash_commands_are_not_answers() {
     s.poll(&gone, 6).unwrap();
     assert_eq!(s.read().unwrap().deliveries["M-2"].stage, Stage::Read);
     gone.complete = true;
-    s.poll(&gone, 7).unwrap();
+    let mut poller = Poller::default();
+    poller.poll(&s, &gone, 7).unwrap();
+    assert_eq!(s.read().unwrap().deliveries["M-2"].stage, Stage::Read);
+    poller.poll(&s, &gone, 600_007).unwrap();
     append(
         &s,
         &[
@@ -986,4 +993,284 @@ fn broken_message_log_leaves_legacy_writers_operational() {
         .mark(crate::risen::fixture("new"))
         .unwrap();
     assert_eq!(crate::risen::Risings::load(path).entries().len(), 1);
+}
+
+#[test]
+fn nested_claude_hook_never_replaces_the_interactive_session() {
+    let (_d, s) = fixture();
+    let mut f = fleet(&s, "old", AgentIdentity::Claude);
+    let hooks = s.dir.join("session-map.jsonl");
+    for (id, source, entry) in [
+        ("main", "startup", "cli"),
+        ("nested", "startup", "sdk-cli"),
+        ("fresh", "clear", ""),
+    ] {
+        let path = s.dir.join(format!("{id}.jsonl"));
+        fs::write(
+            &path,
+            format!("{}\n", json!({"sessionId":id, "entrypoint":entry})),
+        )
+        .unwrap();
+        let pane = crate::claude::HookMappings::pane_key(&f.terminals[0]).unwrap();
+        writeln!(
+            fs::OpenOptions::new()
+                .append(true)
+                .create(true)
+                .open(&hooks)
+                .unwrap(),
+            "{}",
+            json!({"sessionId":id, "paneKey":pane,"at":1000,"source":source,"transcriptPath":path})
+        )
+        .unwrap();
+        f.sessions = Sessions::scan(&f.terminals, &hooks, vec![]).verified;
+        s.poll(&f, 1500).unwrap();
+        assert_eq!(
+            s.read().unwrap().session("term:old"),
+            Some(if source == "clear" { "fresh" } else { "main" })
+        );
+    }
+    f.terminals[0].agent_started_ms = Some(3000);
+    assert!(
+        Sessions::scan(&f.terminals, &hooks, vec![])
+            .verified
+            .is_empty()
+    );
+}
+
+#[test]
+fn new_process_can_answer_new_questions_but_never_inherits_a_different_session_outbox() {
+    for agent in [AgentIdentity::Claude, AgentIdentity::Codex] {
+        let (_d, s) = fixture();
+        let mut f = fleet(&s, "old", agent);
+        s.poll(&f, 2).unwrap();
+        s.send("term:old", "Old", vec![], 3).unwrap();
+        f.terminals[0].agent_started_ms = Some(10);
+        f.sessions.get_mut("old").unwrap().0 = "new".into();
+        assert!(s.poll(&f, 11).unwrap().is_empty());
+        assert_eq!(s.read().unwrap().deliveries["M-1"].stage, Stage::Dead);
+        s.send("term:old", "New", vec![], 12).unwrap();
+        assert_eq!(send(&s, &f, 13).line(), "New");
+    }
+}
+
+#[test]
+fn queue_does_not_survive_continue_in_the_same_terminal() {
+    let (_d, s) = fixture();
+    let mut f = fleet(&s, "old", AgentIdentity::Claude);
+    s.send("term:old", "Queued", vec![], 2).unwrap();
+    let e = send(&s, &f, 3);
+    append(
+        &s,
+        &[json!({"type":"queue-operation","operation":"enqueue","content":e.line()})],
+    );
+    s.poll(&f, 4).unwrap();
+    f.terminals[0].agent_started_ms = Some(5);
+    assert_eq!(send(&s, &f, 30_000).line(), "Queued");
+    assert!(s.poll(&f, 60_000).unwrap().is_empty());
+    assert_eq!(s.read().unwrap().deliveries["M-1"].stage, Stage::NoReceipt);
+}
+
+#[test]
+fn api_failure_followed_by_an_unrelated_prompt_never_gets_its_answer() {
+    let (_d, s) = fixture();
+    let f = fleet(&s, "old", AgentIdentity::Claude);
+    s.send("term:old", "Original", vec![], 1).unwrap();
+    send(&s, &f, 2);
+    append(
+        &s,
+        &[
+            json!({"type":"user","message":{"content":"Original"}}),
+            json!({"type":"user","message":{"content":[{"type":"tool_result"},{"type":"text","text":"tool output"}]}}),
+            json!({"type":"user","isMeta":true,"message":{"content":"context"}}),
+            json!({"type":"assistant","isApiErrorMessage":true,"message":{"stop_reason":"end_turn","content":[{"type":"text","text":"API Error"}]}}),
+            json!({"type":"system","subtype":"turn_duration"}),
+        ],
+    );
+    s.poll(&f, 3).unwrap();
+    assert_eq!(s.read().unwrap().deliveries["M-1"].stage, Stage::Read);
+    append(
+        &s,
+        &[
+            json!({"type":"user","message":{"content":"Unrelated"}}),
+            json!({"type":"assistant","message":{"id":"a","stop_reason":"end_turn","content":[{"type":"text","text":"Wrong answer"}]}}),
+            json!({"type":"system","subtype":"turn_duration"}),
+        ],
+    );
+    s.poll(&f, 4).unwrap();
+    let v = s.read().unwrap();
+    assert_eq!(v.deliveries["M-1"].stage, Stage::Interrupted);
+    assert_eq!(v.messages.len(), 1);
+}
+
+#[test]
+fn transient_absence_or_pending_raise_preserves_the_answer_and_open_questions() {
+    let (_d, s) = fixture();
+    seed(&s);
+    let f = fleet(&s, "old", AgentIdentity::Claude);
+    s.send("term:old", "Hello", vec![], 2).unwrap();
+    send(&s, &f, 3);
+    append(&s, &[json!({"type":"user","message":{"content":"Hello"}})]);
+    let mut poller = Poller::default();
+    let gone = Fleet {
+        complete: true,
+        ..Default::default()
+    };
+    poller.poll(&s, &gone, 4).unwrap();
+    assert_eq!(s.read().unwrap().deliveries["M-2"].stage, Stage::Read);
+    let mut fallen = json!({"old": {
+        "id":"a", "restart_id":"b", "at_ms":5, "cause":"reboot", "attempts":0,
+        "status":"pending", "row":{
+            "node_id":"term:old", "handle":"old", "label":"A", "agent":"claude",
+            "cause":"restart", "died_at_ms":5, "runtime_id":"r", "first_seen_ms":1,
+            "last_seen_ms":4, "identity":{"source":"hook","id":"sid"},
+            "parked":false, "state":"Working"
+        }
+    }});
+    let path = s.dir.join("fallen.json");
+    fs::write(&path, fallen.to_string()).unwrap();
+    for at in [5, 800_000] {
+        poller.poll(&s, &gone, at).unwrap();
+    }
+    assert!(s.read().unwrap().settled.is_empty());
+    fallen["old"]["status"] = json!("raised");
+    fallen["old"]["raised_as"] = json!("new");
+    fs::write(&path, fallen.to_string()).unwrap();
+    let raised = fleet(&s, "new", AgentIdentity::Claude);
+    append(
+        &s,
+        &[
+            json!({"type":"assistant","message":{"id":"final","stop_reason":"end_turn","content":[{"type":"text","text":"Back"}]}}),
+            json!({"type":"system"}),
+        ],
+    );
+    poller.poll(&s, &raised, 900_000).unwrap();
+    assert_eq!(s.read().unwrap().latest("term:old"), "term:new");
+    assert_eq!(s.read().unwrap().deliveries["M-2"].stage, Stage::Answered);
+    for at in [1_000_000, 1_600_000] {
+        poller.poll(&s, &gone, at).unwrap();
+    }
+    assert!(s.read().unwrap().settled["M-1"].unanswered);
+}
+
+#[test]
+fn one_check_in_flight_and_intervals_back_off_to_thirty_seconds() {
+    let (_d, s) = fixture();
+    let f = fleet(&s, "old", AgentIdentity::Claude);
+    s.send("term:old", "Hello", vec![], 1).unwrap();
+    let mut poller = Poller::default();
+    let mut times = vec![];
+    for at in (1000..=83_000).step_by(1000) {
+        let plans = poller.poll(&s, &f, at).unwrap();
+        if let [Plan::Send(e)] = plans.as_slice() {
+            times.push(at);
+            let mut d = e.delivery.clone();
+            d.stage = Stage::Prompt;
+            s.hold(e.previous.as_ref(), d).unwrap();
+        }
+    }
+    assert_eq!(times, [1000, 3000, 8000, 23000, 53000, 83000]);
+    let plans = poller.poll(&s, &f, 113_000).unwrap();
+    assert_eq!(plans.len(), 1);
+    assert!(poller.poll(&s, &f, 200_000).unwrap().is_empty());
+    drop(plans);
+    assert_eq!(poller.poll(&s, &f, 200_001).unwrap().len(), 1);
+}
+
+#[test]
+fn send_anyway_finds_a_new_rollout_and_never_uses_another_dwarfs_identical_text() {
+    let (_d, s) = fixture();
+    let now = crate::control::server::now_ms();
+    let other = rollout(&s, "other", now);
+    let f = codex_fleet(&s, &["old", "other"], now - 1000, now);
+    for h in ["old", "other"] {
+        s.send(&format!("term:{h}"), "Status?", vec![], now)
+            .unwrap();
+    }
+    assert!(s.poll(&f, now).unwrap().is_empty());
+    for id in ["M-1", "M-2"] {
+        s.approve(id, now, |h| {
+            Ok(f.terminals.iter().find(|t| t.handle == h).unwrap().clone())
+        })
+        .unwrap();
+    }
+    let plans = s.poll(&f, now).unwrap();
+    assert_eq!(plans.len(), 2);
+    for plan in plans {
+        let Plan::Send(e) = plan else { panic!() };
+        assert_eq!(e.line(), format!("Status? ({})", e.delivery.id));
+        let cursors = e
+            .delivery
+            .approved()
+            .unwrap()
+            .candidates(s.dir.join("rollouts"), now)
+            .unwrap();
+        e.claim(&s, cursors, now).unwrap().unwrap();
+    }
+    let fresh = rollout(&s, "first", now + 1);
+    for (p, id, answer) in [(&other, "M-2", "Other"), (&fresh, "M-1", "First")] {
+        record(
+            p,
+            json!({"type":"event_msg","payload":{"type":"user_message","message":format!("Status? ({id})")}}),
+        );
+        record(
+            p,
+            json!({"type":"event_msg","payload":{"type":"task_complete","last_agent_message":answer}}),
+        );
+    }
+    let f = codex_fleet(&s, &["old", "other"], now - 1000, now + 2);
+    Store::new(&s.dir).poll(&f, now + 2).unwrap();
+    let v = s.read().unwrap();
+    for (id, answer) in [("M-1", "First"), ("M-2", "Other")] {
+        assert_eq!(v.deliveries[id].stage, Stage::Answered);
+        assert_eq!(
+            v.messages.iter().find(|m| v.answers(m, id)).unwrap().text,
+            answer
+        );
+    }
+}
+
+#[test]
+fn unused_approval_does_not_follow_a_raise() {
+    let (_d, s) = fixture();
+    let now = crate::control::server::now_ms();
+    rollout(&s, "one", now);
+    let f = codex_fleet(&s, &["old", "other"], now - 1000, now);
+    s.send("term:old", "Status?", vec![], now).unwrap();
+    s.poll(&f, now).unwrap();
+    s.approve("M-1", now, |_| Ok(f.terminals[0].clone()))
+        .unwrap();
+    let mut rising = crate::risen::fixture("new");
+    rising.original_node_id = "term:old".into();
+    s.risen(&rising).unwrap();
+    let new = codex_fleet(&s, &["new"], now - 1000, now + 1);
+    let e = send(&s, &new, now + 1);
+    assert_eq!(e.line(), "Status?");
+    assert!(e.delivery.approved().is_none());
+    assert_eq!(e.target.handle, "new");
+}
+
+#[test]
+fn an_ordinary_receipt_beats_a_later_unused_approval() {
+    let (_d, s) = fixture();
+    let now = crate::control::server::now_ms();
+    let p = rollout(&s, "one", now);
+    let f = codex_fleet(&s, &["old"], now - 1000, now);
+    s.send("term:old", "Status?", vec![], now).unwrap();
+    let e = send(&s, &f, now);
+    let f = codex_fleet(&s, &["old", "other"], now - 1000, now + 120_000);
+    s.poll(&f, now + 120_000).unwrap();
+    s.approve("M-1", now + 120_001, |_| Ok(f.terminals[0].clone()))
+        .unwrap();
+    record(
+        &p,
+        json!({"type":"event_msg","payload":{"type":"user_message","message":e.line()}}),
+    );
+    record(
+        &p,
+        json!({"type":"event_msg","payload":{"type":"task_complete","last_agent_message":"Done"}}),
+    );
+    assert!(s.poll(&f, now + 120_002).unwrap().is_empty());
+    let v = s.read().unwrap();
+    assert_eq!(v.deliveries["M-1"].stage, Stage::Answered);
+    assert_eq!(v.deliveries["M-1"].attempts, 1);
 }
