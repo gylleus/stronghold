@@ -25,8 +25,9 @@ pub(super) fn bottom(
         context_offer(ui, &gauge, can_compact, actions);
         ui.add_space(space::MD);
     }
+    super::chrome::unavailable(ui, view, actions);
     let ready = *view.state == SessionState::Ready;
-    composer(ui, state, ready, view.transcript.running, actions);
+    composer(ui, state, view, ready, view.transcript.running, actions);
     ui.add_space(space::SM);
     footer(ui, view, actions);
     ui.add_space(space::XS);
@@ -35,6 +36,7 @@ pub(super) fn bottom(
 fn composer(
     ui: &mut Ui,
     state: &mut ChatPanelState,
+    view: &ChatView<'_>,
     ready: bool,
     running: bool,
     actions: &mut Vec<ChatAction>,
@@ -87,6 +89,8 @@ fn composer(
                 {
                     actions.push(ChatAction::OpenPalette);
                 }
+                super::chrome::actions(ui, view, actions);
+                let show_hint = ui.available_width() >= 220.0;
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     ui.spacing_mut().item_spacing.x = space::MD;
                     let send = if running {
@@ -113,7 +117,9 @@ fn composer(
                     } else {
                         "⏎ send  ·  ⇧⏎ new line"
                     };
-                    kit::text_line(ui, hint, ty::SMALL, t.p.text_tertiary);
+                    if show_hint {
+                        kit::text_line(ui, hint, ty::SMALL, t.p.text_tertiary);
+                    }
                     send
                 })
                 .inner
@@ -212,8 +218,12 @@ fn footer(ui: &mut Ui, view: &ChatView<'_>, actions: &mut Vec<ChatAction>) {
             .max_rect(row.with_max_x(row.max.x - right.min_rect().width() - space::LG))
             .layout(Layout::left_to_right(Align::Center)),
     );
+    left.set_clip_rect(left.max_rect().intersect(ui.clip_rect()));
     left.spacing_mut().item_spacing.x = space::SM;
-    notes(&mut left, view);
+    super::chrome::identity(&mut left, view);
+    if left.available_width() > 90.0 {
+        notes(&mut left, view);
+    }
 }
 
 /// Context in use, cost and auto mode, separated by dots; the last is cut first.

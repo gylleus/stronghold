@@ -245,10 +245,9 @@ pub fn parse_marker(body: &str) -> Option<Marker> {
     let line = body.lines().map(str::trim).find(|l| !l.is_empty())?;
     let (kind, rest) = if let Some(rest) = line.strip_prefix("✅") {
         (MarkerKind::Ready, rest)
-    } else if let Some(rest) = line.strip_prefix("⏸") {
-        (MarkerKind::NotReady, rest.trim_start_matches('\u{fe0f}'))
     } else {
-        return None;
+        let rest = line.strip_prefix("⏸")?;
+        (MarkerKind::NotReady, rest.trim_start_matches('\u{fe0f}'))
     };
     let rest = rest.trim_start();
     let rest = rest
