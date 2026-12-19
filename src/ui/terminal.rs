@@ -16,7 +16,7 @@ use crate::poller::ScreenUpdate;
 use crate::suggest::Suggestion;
 use crate::ui::chat::TranscriptView;
 use crate::ui::icons;
-use crate::ui::kit::{self, Face, Kind};
+use crate::ui::kit::{self, Kind};
 use crate::ui::styled_view::styled_view;
 use crate::ui::term_style::AgentKind;
 use crate::ui::tokens::{self, Tone, height, radius, space, ty};
@@ -452,7 +452,7 @@ pub fn watch_handle(node: &Node) -> Option<&str> {
 }
 
 /// The details column for `node`: its label, Close… and attributes. Open in Orca
-/// sits in the conversation header instead.
+/// sits in the conversation footer instead.
 pub fn details_panel(
     ui: &mut egui::Ui,
     node: &Node,
@@ -613,8 +613,8 @@ pub const CHAT_TAB: &str = "Chat";
 /// Text of the switch to the terminal's live screen.
 pub const SCREEN_TAB: &str = "Screen";
 
-/// The conversation column for `node`: a one-line title, then its conversation (the whole
-/// session, from its transcript) or live screen, with a verified prompt above the composer.
+/// The conversation or live screen, with a verified prompt above the composer and a
+/// compact identity/action footer pinned below every view.
 pub fn terminal_panel(
     ui: &mut egui::Ui,
     node: &Node,
@@ -669,7 +669,11 @@ pub fn terminal_panel(
     } else if let Some(panel) = state.messages.as_mut() {
         panel.paste_targets.remove(&ui.ctx().viewport_id());
     }
-    pane_header(ui, &header, state, &mut response);
+    egui::Panel::bottom("terminal_identity")
+        .resizable(false)
+        .show_separator_line(false)
+        .frame(egui::Frame::NONE)
+        .show(ui, |ui| pane_footer(ui, &header, state, &mut response));
     if !messages_active(state, node) {
         crate::status_summary::show_chat(ui, node, now_ms, &mut state.summary_collapsed);
     }
@@ -1078,11 +1082,6 @@ fn command_review(
     }
 }
 
-/// Height of the pane header's identity row.
-const HEADER_HEIGHT: f32 = 40.0;
-/// Below this width the header's Orca actions get their own row.
-const ACTIONS_INLINE_MIN_WIDTH: f32 = 420.0;
-
 #[derive(Clone, Copy)]
 struct Header<'a> {
     node: &'a Node,
@@ -1091,48 +1090,38 @@ struct Header<'a> {
     has_chat: bool,
 }
 
-/// Identity (avatar, name, repo · branch · model) on the left; the state pill, Open in Orca,
-/// the overflow menu and close on the right. A narrow pane moves Open in Orca and the menu to
-/// their own row, so the name keeps its room.
-fn pane_header(
+/// A single footer row: the name, coloured live status and controls remain visible while
+/// the conversation scrolls. Metadata lives in the name's tooltip and the overflow menu.
+fn pane_footer(
     ui: &mut egui::Ui,
     header: &Header<'_>,
     state: &mut InputPanelState,
     response: &mut TerminalPanelResponse,
 ) {
     let Header { node, handle, .. } = *header;
+    let t = tokens::of(ui);
     let in_graveyard = messages_node(node) && !node.live;
     let tone = if in_graveyard {
         Tone::Neutral
     } else {
         kit::state_tone(node.state)
     };
-    let narrow = ui.available_width() < ACTIONS_INLINE_MIN_WIDTH;
-    // Right to left, so a cluster reads pill, Open in Orca, ···, ×.
-    let cluster = |ui: &mut egui::Ui, height: f32| {
-        let (rect, _) = ui.allocate_exact_size(
-            egui::vec2(ui.available_width(), height),
-            egui::Sense::hover(),
-        );
-        let mut child = ui.new_child(
-            egui::UiBuilder::new()
-                .max_rect(rect)
-                .layout(egui::Layout::right_to_left(egui::Align::Center)),
-        );
-        child.spacing_mut().item_spacing.x = space::SM;
-        child
-    };
-    let mut trailing = cluster(ui, HEADER_HEIGHT);
-    let rect = trailing.max_rect();
-    let mut below =
-        (narrow && (has_orca_actions(node) || handle.is_some())).then(|| cluster(ui, height::MD));
+    let (rect, _) = ui.allocate_exact_size(
+        egui::vec2(ui.available_width(), height::MD),
+        egui::Sense::hover(),
+    );
+    let mut trailing = ui.new_child(
+        egui::UiBuilder::new()
+            .max_rect(rect)
+            .layout(egui::Layout::right_to_left(egui::Align::Center)),
+    );
+    trailing.spacing_mut().item_spacing.x = space::XS;
     response.close |= kit::icon_button(icons::X)
         .show(&mut trailing)
         .on_hover_text("Close (clears selection)")
         .clicked();
-    let actions = below.as_mut().unwrap_or(&mut trailing);
-    overflow_menu(actions, header, state, response);
-    open_in_orca(actions, node, handle, response);
+    overflow_menu(&mut trailing, header, state, response);
+    open_in_orca(&mut trailing, node, handle, rect.width() < 600.0, response);
     kit::pill(
         &mut trailing,
         tone,
@@ -1143,87 +1132,34 @@ fn pane_header(
             state_label(node.state)
         },
     );
-    let identity_right = (trailing.min_rect().left() - space::LG).max(rect.left());
+    let name_rect = rect.with_max_x((trailing.min_rect().left() - space::SM).max(rect.left()));
     let mut identity = ui.new_child(
         egui::UiBuilder::new()
-            .max_rect(egui::Rect::from_min_max(
-                rect.min,
-                egui::pos2(identity_right, rect.bottom()),
-            ))
+            .max_rect(name_rect)
             .layout(egui::Layout::left_to_right(egui::Align::Center)),
     );
-    identity.spacing_mut().item_spacing.x = space::MD + 2.0;
-    let letters = initials(&node.label);
-    let face = if letters.is_empty() {
-        Face::Icon(icons::kind_icon(node.kind))
-    } else {
-        Face::Initials(&letters)
-    };
-    kit::avatar(&mut identity, face, tone, 32.0);
-    title_block(&mut identity, header);
-    ui.add_space(space::XS);
-    kit::hairline(ui);
+    identity.set_clip_rect(name_rect.intersect(ui.clip_rect()));
+    kit::text_line(&mut identity, &node.label, ty::UI, t.p.text)
+        .on_hover_text(session_details(header).join("\n"));
 }
 
-/// The name over "repo · branch · model". Only the branch gives way when space runs out.
-fn title_block(ui: &mut egui::Ui, header: &Header<'_>) {
-    let t = tokens::of(ui);
+fn session_details(header: &Header<'_>) -> Vec<String> {
     let node = header.node;
-    let width = ui.available_width();
-    let truncated = |text: &str, f: tokens::Font, color, w: f32| {
-        let mut job = kit::job(ui.ctx(), text, f, color, w);
-        job.wrap = egui::text::TextWrapping::truncate_at_width(w);
-        ui.painter().layout_job(job)
-    };
-    let title = truncated(&node.label, ty::TITLE, t.p.text, width);
-    let repo = node
+    let mut details = vec![node.label.clone()];
+    if let Some(repo) = node
         .worktree_path
         .as_deref()
-        .and_then(crate::model::repo_of);
-    let model = header.model.filter(|m| !m.trim().is_empty());
-    let fixed: Vec<_> = [repo.as_deref(), model]
-        .into_iter()
-        .flatten()
-        .map(|s| kit::galley(ui, s, ty::SMALL, t.p.text_tertiary))
-        .collect();
-    let sep = kit::galley(ui, "  ·  ", ty::SMALL, t.p.text_tertiary);
-    let row_width = |galleys: &[std::sync::Arc<egui::Galley>], parts: usize| {
-        galleys.iter().map(|g| g.size().x).sum::<f32>()
-            + sep.size().x * parts.saturating_sub(1) as f32
-    };
-    let taken = row_width(&fixed, fixed.len() + usize::from(node.branch.is_some()));
-    let branch = node.branch.as_deref().map(|b| {
-        truncated(
-            b,
-            ty::SMALL,
-            t.p.text_tertiary,
-            (width - taken).max(sep.size().x),
-        )
-    });
-    // Reading order: repo, branch, model.
-    let mut subtitle = fixed;
-    if let Some(branch) = branch {
-        subtitle.insert(usize::from(repo.is_some()), branch);
+        .and_then(crate::model::repo_of)
+    {
+        details.push(repo);
     }
-    let sub_w = row_width(&subtitle, subtitle.len());
-    let sub_h = subtitle.first().map_or(0.0, |g| g.size().y);
-    let size = egui::vec2(title.size().x.max(sub_w).min(width), title.size().y + sub_h);
-    let (rect, response) = ui.allocate_exact_size(size, egui::Sense::hover());
-    // Repo and model don't truncate; on a very narrow pane they stop at the edge.
-    let painter = ui.painter_at(rect);
-    let title_h = title.size().y;
-    painter.galley(rect.min, title, t.p.text);
-    let mut x = rect.left();
-    for (i, g) in subtitle.into_iter().enumerate() {
-        if i > 0 {
-            painter.galley(egui::pos2(x, rect.top() + title_h), sep.clone(), t.p.text);
-            x += sep.size().x;
-        }
-        let w = g.size().x;
-        painter.galley(egui::pos2(x, rect.top() + title_h), g, t.p.text);
-        x += w;
+    if let Some(branch) = &node.branch {
+        details.push(branch.clone());
     }
-    response.on_hover_text(&node.label);
+    if let Some(model) = header.model.filter(|m| !m.trim().is_empty()) {
+        details.push(model.to_owned());
+    }
+    details
 }
 
 /// Review in Orca and Open in Orca: not for the King or subagents, which have no terminal of
@@ -1236,6 +1172,7 @@ fn open_in_orca(
     ui: &mut egui::Ui,
     node: &Node,
     handle: Option<&str>,
+    compact: bool,
     response: &mut TerminalPanelResponse,
 ) {
     if !has_orca_actions(node) {
@@ -1244,12 +1181,12 @@ fn open_in_orca(
     let open = ui
         .add_enabled(
             handle.is_some(),
-            kit::button(Kind::Secondary, "Open in Orca")
+            kit::button(Kind::Ghost, if compact { "" } else { "Open in Orca" })
                 .icon(icons::ARROW_SQUARE_OUT)
                 .small(),
         )
         .on_hover_text(format!(
-            "Show this terminal's tab in Orca ({})",
+            "Open in Orca: show this terminal’s tab ({})",
             ui.ctx().format_shortcut(&OPEN_SHORTCUT)
         ))
         .on_disabled_hover_text("No live terminal.");
@@ -1275,9 +1212,6 @@ fn overflow_menu(
         ..
     } = *header;
     let review = has_orca_actions(node);
-    if !review && handle.is_none() {
-        return;
-    }
     let current = if state.show_scrollback {
         "Scrollback"
     } else if state.show_screen || !has_chat {
@@ -1289,6 +1223,10 @@ fn overflow_menu(
         .show(ui)
         .on_hover_text(format!("More · view: {current}"));
     egui::Popup::menu(&button).show(|ui| {
+        for detail in session_details(header) {
+            ui.label(detail);
+        }
+        ui.separator();
         if review {
             ui.add_enabled_ui(handle.is_some(), |ui| {
                 if let Some(action) = crate::ui::review::node_orca_menu(ui, &node.id) {
@@ -1498,16 +1436,6 @@ fn status_row(ui: &mut egui::Ui, lead: Lead, text: &str) -> egui::Response {
         .inner
     })
     .inner
-}
-
-/// Up to two initials: the first letter or digit of the label's first two words.
-fn initials(label: &str) -> String {
-    label
-        .split_whitespace()
-        .filter_map(|word| word.chars().find(|c| c.is_alphanumeric()))
-        .take(2)
-        .flat_map(char::to_uppercase)
-        .collect()
 }
 
 /// Widget id of `handle`'s input box, so other code can focus it.
@@ -2931,7 +2859,7 @@ mod tests {
     }
 
     #[test]
-    fn agent_and_envoy_headers_show_the_transcript_model() {
+    fn agent_and_envoy_menus_show_the_transcript_model() {
         for kind in [
             NodeKind::Envoy,
             NodeKind::Worker,
@@ -2946,24 +2874,27 @@ mod tests {
             ) {
                 view.transcript.apply_history(&record);
             }
-            crate::ui::test_util::click_label("claude-test-model", |ui| {
-                terminal_panel(
-                    ui,
-                    &node(kind, false, None),
-                    None,
-                    PanelInput {
-                        review_rows: &[],
-                        state: &mut state,
-                        terminal: None,
-                        sampled_prompt: None,
-                        sampled_pending: None,
-                        prompt_transcript: None,
-                        conversation: Some(&mut view),
-                        names: &|_| None,
-                    },
-                    0,
-                )
-            });
+            crate::ui::test_util::click_labels(
+                &[&icons::DOTS.to_string(), "claude-test-model"],
+                |ui| {
+                    terminal_panel(
+                        ui,
+                        &node(kind, false, None),
+                        None,
+                        PanelInput {
+                            review_rows: &[],
+                            state: &mut state,
+                            terminal: None,
+                            sampled_prompt: None,
+                            sampled_pending: None,
+                            prompt_transcript: None,
+                            conversation: Some(&mut view),
+                            names: &|_| None,
+                        },
+                        0,
+                    )
+                },
+            );
         }
     }
 
@@ -3090,7 +3021,7 @@ mod tests {
     }
 
     #[test]
-    fn pane_header_has_no_whip_button() {
+    fn pane_footer_keeps_close_without_a_whip_button() {
         for kind in [NodeKind::Worker, NodeKind::Coordinator, NodeKind::Terminal] {
             for live in [true, false] {
                 let output = chat_frame(&node(kind, live, Some("t1")));
@@ -3117,24 +3048,95 @@ mod tests {
     }
 
     #[test]
-    fn narrow_conversation_keeps_the_actions_on_their_own_row() {
+    fn narrow_conversation_keeps_open_in_orca_in_the_footer() {
         let node = node(NodeKind::Worker, true, Some("t1"));
         let mut state = InputPanelState::default();
-        let response = crate::ui::test_util::click_label("Open in Orca", |ui| {
-            ui.set_max_width(ACTIONS_INLINE_MIN_WIDTH - 1.0);
-            let input = PanelInput {
-                review_rows: &[],
-                state: &mut state,
-                terminal: None,
-                sampled_prompt: None,
-                sampled_pending: None,
-                prompt_transcript: None,
-                conversation: None,
-                names: &|_| None,
-            };
-            terminal_panel(ui, &node, None, input, 0)
-        });
+        let response =
+            crate::ui::test_util::click_label(&icons::ARROW_SQUARE_OUT.to_string(), |ui| {
+                ui.set_max_width(390.0);
+                let input = PanelInput {
+                    review_rows: &[],
+                    state: &mut state,
+                    terminal: None,
+                    sampled_prompt: None,
+                    sampled_pending: None,
+                    prompt_transcript: None,
+                    conversation: None,
+                    names: &|_| None,
+                };
+                terminal_panel(ui, &node, None, input, 0)
+            });
         assert_eq!(response.requests, vec![ActionRequest::open("t1")]);
+    }
+
+    #[test]
+    fn footer_identity_and_state_remain_visible_in_each_view() {
+        use crate::ui::test_util::visible_text_center;
+        for width in [320.0, 390.0, 900.0] {
+            let ctx = egui::Context::default();
+            let mut dwarf = node(NodeKind::Worker, true, Some("t1"));
+            dwarf.label = "Tova Cinderhall".into();
+            let mut input = InputPanelState::with_messages();
+            input.messages.as_mut().unwrap().ready = true;
+            let mut view = loaded_view(20);
+            for state in [
+                NodeState::Working,
+                NodeState::NeedsInput,
+                NodeState::Idle,
+                NodeState::Failed,
+                NodeState::Done,
+                NodeState::Stalled,
+            ] {
+                dwarf.state = state;
+                for messages in [true, false] {
+                    input.messages.as_mut().unwrap().set_active(messages);
+                    for show_screen in [false, true] {
+                        input.show_screen = show_screen;
+                        let mut output = None;
+                        for _ in 0..3 {
+                            output = Some(ctx.run_ui(
+                                egui::RawInput {
+                                    screen_rect: Some(egui::Rect::from_min_size(
+                                        egui::Pos2::ZERO,
+                                        egui::vec2(width, 600.0),
+                                    )),
+                                    ..Default::default()
+                                },
+                                |ui| {
+                                    terminal_panel(
+                                        ui,
+                                        &dwarf,
+                                        None,
+                                        PanelInput {
+                                            state: &mut input,
+                                            review_rows: &[],
+                                            terminal: None,
+                                            sampled_prompt: None,
+                                            sampled_pending: None,
+                                            prompt_transcript: None,
+                                            conversation: Some(&mut view),
+                                            names: &|_| None,
+                                        },
+                                        0,
+                                    );
+                                },
+                            ));
+                            output.as_mut().unwrap().textures_delta.clear();
+                        }
+                        let output = output.unwrap();
+                        let name =
+                            visible_text_center(&output, "Tova Cinderhall").expect("name visible");
+                        let status = visible_text_center(&output, state_label(state))
+                            .expect("status visible");
+                        let menu = visible_text_center(&output, &icons::DOTS.to_string())
+                            .expect("menu visible");
+                        assert!(name.y > 560.0 && status.y > 560.0 && menu.y > 560.0);
+                        assert!(name.x < status.x && status.x < menu.x && menu.x < width);
+                        assert!(visible_text_center(&output, CHAT_TAB).unwrap().y < 50.0);
+                    }
+                }
+            }
+        }
     }
 
     /// Shapes of one headless frame of `draw`.
@@ -3345,6 +3347,7 @@ mod tests {
             .unwrap();
         let mut node = node(NodeKind::Worker, true, Some("t1"));
         node.agent = Some(agent.clone());
+        node.label = "Tova Cinderhall".into();
         let terminal = Terminal {
             handle: "t1".into(),
             connected: true,
@@ -3874,7 +3877,7 @@ mod tests {
     }
 
     #[test]
-    fn node_states_take_distinct_tones_and_labels_their_initials() {
+    fn node_states_take_distinct_tones() {
         for (state, tone) in [
             (NodeState::Working, Tone::Info),
             (NodeState::Idle, Tone::Neutral),
@@ -3884,16 +3887,6 @@ mod tests {
             (NodeState::Done, Tone::Success),
         ] {
             assert_eq!(kit::state_tone(state), tone, "{state:?}");
-        }
-        for (label, letters) in [
-            ("Dvalin Copperkey", "DC"),
-            ("Sir Parley of the Long Table", "SP"),
-            ("envoy", "E"),
-            ("term:w-tax", "T"),
-            ("(beta) build", "BB"),
-            ("—", ""),
-        ] {
-            assert_eq!(initials(label), letters, "{label}");
         }
     }
 

@@ -28,10 +28,7 @@ fn main() {
             transcript.model = Some("claude-opus-4-6".into());
             transcript.context_tokens = Some(150_000);
             transcript.context_window = Some(200_000);
-            let mut panel = ChatPanelState {
-                docked: true,
-                ..Default::default()
-            };
+            let mut panel = ChatPanelState::default();
             let status = if running { "running" } else { "ready" };
             let path = format!("{out}/{status}-{}.png", size[0]);
             gpu.capture(

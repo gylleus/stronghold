@@ -33,9 +33,6 @@ pub struct ChatPanelState {
     pub focus_input: bool,
     /// Scroll position and row heights of the message list.
     pub list: MessageList,
-    /// In a dock tab strip that carries the state and overflow menu ([`king_strip`],
-    /// [`king_menu`]); the pane keeps its dedicated New chat button.
-    pub docked: bool,
 }
 
 /// A conversation read from a session transcript on disk (an agent's or a subagent's), with
@@ -200,7 +197,6 @@ pub fn input_id() -> egui::Id {
 /// Draws the pane into the rest of `ui`.
 pub fn chat_ui(ui: &mut Ui, state: &mut ChatPanelState, view: ChatView<'_>) -> Vec<ChatAction> {
     let mut actions = Vec::new();
-    header::header(ui, &view, state.docked, &mut actions);
     egui::Panel::bottom("king_chat_input_panel")
         // The panel clips at its edges; the margin leaves the focus ring room.
         .frame(egui::Frame::NONE.inner_margin(Margin::symmetric(space::XS as i8, 0)))
@@ -870,9 +866,9 @@ fn bubble_text(ui: &mut Ui, text: &str) {
     markdown::body_paragraph(ui, &spans);
 }
 
+mod chrome;
 mod composer;
-mod header;
-pub use header::{king_menu, king_strip};
+pub use chrome::king_menu;
 mod markdown;
 mod permission;
 mod shell_suggestions;
@@ -1558,7 +1554,11 @@ mod tests {
         );
 
         let (_, off) = draw(&Transcript::default(), false, Vec::new());
-        assert!(off.contains("Auto"), "the switch is always there: {off}");
+        // Auto mode is reachable through the composer and dock menus.
+        assert!(
+            off.contains("New chat"),
+            "composer actions remain visible: {off}"
+        );
         assert!(!off.contains(AUTO_HINT), "{off}");
     }
 
@@ -1936,7 +1936,7 @@ mod tests {
         assert_eq!(node_names(None)(&NodeId::terminal("w-tax")), None);
     }
 
-    /// The composer's, footer's and header's controls ask for their actions.
+    /// The composer and footer controls ask for their actions.
     #[test]
     fn pane_controls_ask_for_their_actions() {
         // The bottom panel takes its height in the second frame, so settle before clicking.
@@ -2003,7 +2003,10 @@ mod tests {
             click(&["Speak replies off"], false),
             [ChatAction::ToggleSpeakReplies]
         );
-        assert_eq!(click(&["Auto"], false), [ChatAction::SetAutoMode(true)]);
+        assert_eq!(
+            click(&[&glyph(icons::DOTS), "Auto mode"], false),
+            [ChatAction::SetAutoMode(true)]
+        );
         assert_eq!(click(&[&glyph(icons::STOP)], true), [ChatAction::Interrupt]);
         assert_eq!(
             click(&[&glyph(icons::DOTS), "Compact conversation"], false),
@@ -2035,7 +2038,7 @@ mod tests {
     }
 
     #[test]
-    fn new_chat_stays_visible_and_clickable_in_narrow_busy_headers() {
+    fn new_chat_stays_visible_and_clickable_beside_narrow_busy_composers() {
         for width in [320.0, 390.0, 900.0] {
             for running in [false, true] {
                 let mut transcript = scripted_transcript();
@@ -2045,10 +2048,7 @@ mod tests {
                 transcript.context_window = Some(200_000);
                 let ctx = egui::Context::default();
                 let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width, 600.0));
-                let mut state = ChatPanelState {
-                    docked: true,
-                    ..Default::default()
-                };
+                let mut state = ChatPanelState::default();
                 let mut frame = |events| {
                     let mut actions = Vec::new();
                     let mut output = ctx.run_ui(
@@ -2079,10 +2079,10 @@ mod tests {
                 let (output, actions) = frame(vec![]);
                 assert!(actions.is_empty());
                 let at = crate::ui::test_util::visible_text_center(&output, "New chat")
-                    .expect("dedicated header button is drawn without opening a menu");
+                    .expect("composer button is drawn without opening a menu");
                 assert!(
-                    screen.contains(at) && at.y < 40.0,
-                    "button outside header: {at:?}"
+                    screen.contains(at) && at.y > 400.0,
+                    "button outside composer: {at:?}"
                 );
                 let click = |pressed| egui::Event::PointerButton {
                     pos: at,
@@ -2097,86 +2097,90 @@ mod tests {
         }
     }
 
-    /// Docked, New chat stays in the pane; the strip carries state and the menu keeps its actions.
+    /// Identity stays in the footer even without dock chrome; the former top row is gone.
     #[test]
-    fn docked_new_chat_stays_in_the_pane_and_menu() {
-        let texts = |docked: bool| {
-            let ctx = egui::Context::default();
-            let mut state = ChatPanelState {
-                docked,
-                ..ChatPanelState::default()
-            };
-            let transcript = Transcript::default();
-            let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
-                chat_ui(
-                    ui,
-                    &mut state,
-                    ChatView {
-                        transcript: &transcript,
-                        state: &SessionState::Ready,
-                        node_labels: &[],
-                        node_name: &any_name,
-                        auto_mode: false,
-                        speak_replies: false,
-                    },
-                );
-            });
-            output.textures_delta.clear();
-            crate::ui::test_util::texts(&output)
-        };
-        assert!(texts(false).iter().any(|t| t == "New chat"));
-        let docked = texts(true);
-        assert!(
-            docked.iter().any(|t| t == "New chat") && !docked.iter().any(|t| t == "King"),
-            "{docked:?}"
-        );
-
-        let strip = |width: f32| {
-            let area = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width, 24.0));
-            move |ui: &mut Ui| king_strip(ui, area, &SessionState::Ready, false, None)
-        };
-        let plus = icons::PLUS.to_string();
+    fn identity_and_live_state_stay_below_the_conversation() {
+        use crate::ui::test_util::visible_text_center;
         let ctx = egui::Context::default();
-        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
-            strip(20.0)(ui);
-        });
-        output.textures_delta.clear();
-        assert!(
-            crate::ui::test_util::texts(&output).is_empty(),
-            "nothing when it doesn't fit"
-        );
-        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
-            strip(70.0)(ui);
-        });
-        output.textures_delta.clear();
-        let narrow = crate::ui::test_util::texts(&output);
-        assert!(
-            narrow.iter().any(|t| t == "ready") && !narrow.contains(&plus),
-            "the strip only carries state: {narrow:?}"
-        );
+        let mut panel = ChatPanelState::default();
+        let mut transcript = Transcript::default();
+        transcript
+            .items
+            .push(ChatItem::User("First message".into()));
+        for (state, running, label) in [
+            (SessionState::Ready, false, "ready"),
+            (SessionState::Ready, true, "running"),
+            (SessionState::Starting, false, "starting…"),
+            (
+                SessionState::Unavailable("Session offline".into()),
+                false,
+                "unavailable",
+            ),
+            (SessionState::Stopped, false, "stopped"),
+            (
+                SessionState::Crashed {
+                    reason: "test crash".into(),
+                    retry_in: std::time::Duration::from_secs(3),
+                },
+                false,
+                "crashed",
+            ),
+        ] {
+            transcript.running = running;
+            let mut output = None;
+            for _ in 0..3 {
+                output = Some(ctx.run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(egui::Rect::from_min_size(
+                            egui::Pos2::ZERO,
+                            egui::vec2(390.0, 600.0),
+                        )),
+                        ..Default::default()
+                    },
+                    |ui| {
+                        chat_ui(
+                            ui,
+                            &mut panel,
+                            ChatView {
+                                transcript: &transcript,
+                                state: &state,
+                                node_labels: &[],
+                                node_name: &any_name,
+                                auto_mode: false,
+                                speak_replies: false,
+                            },
+                        );
+                    },
+                ));
+                output.as_mut().unwrap().textures_delta.clear();
+            }
+            let output = output.unwrap();
+            let name = visible_text_center(&output, "King").expect("visible footer identity");
+            let status = visible_text_center(&output, label).expect("visible live state");
+            assert!(name.y > 560.0 && status.y > 560.0);
+            assert!(visible_text_center(&output, "First message").unwrap().y < 100.0);
+        }
+    }
 
-        let menu = |docked: bool| {
-            move |ui: &mut Ui| king_menu(ui, &SessionState::Ready, false, false, docked)
-        };
+    #[test]
+    fn king_menu_keeps_new_chat_compact_and_auto_reachable() {
         for (label, action) in [
             ("New chat", ChatAction::NewChat),
             ("Compact conversation", ChatAction::Compact),
             ("Auto mode", ChatAction::SetAutoMode(true)),
         ] {
             assert_eq!(
-                crate::ui::test_util::click_label(label, menu(true)),
+                crate::ui::test_util::click_label(label, |ui| {
+                    king_menu(ui, &SessionState::Ready, false, false)
+                }),
                 Some(action)
             );
         }
-        let ctx = egui::Context::default();
-        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
-            menu(false)(ui);
-        });
-        output.textures_delta.clear();
-        let undocked = crate::ui::test_util::texts(&output);
-        assert!(
-            !undocked.iter().any(|t| t == "New chat" || t == "Auto mode"),
-            "the header has its own: {undocked:?}"
+        assert_eq!(
+            crate::ui::test_util::click_label("Compact conversation", |ui| {
+                king_menu(ui, &SessionState::Ready, true, false)
+            }),
+            None
         );
     }
 }

@@ -8,7 +8,7 @@ use crate::chat::{ChatConfig, ChatSession, STATUS_REPORT_PROMPT};
 use crate::model::{ClanSnapshot, NodeId};
 use crate::traffic::{AgentMessage, MessageKind, Traffic};
 use crate::ui::chat::{
-    ChatAction, ChatPanelState, ChatView, chat_ui, king_menu, king_strip, node_labels, node_names,
+    ChatAction, ChatPanelState, ChatView, chat_ui, king_menu, node_labels, node_names,
 };
 
 /// The user writing (or speaking) to the King in the chat.
@@ -112,28 +112,11 @@ impl AppChat {
         }
     }
 
-    /// Whether a dock tab strip carries the header's controls this frame.
-    pub(super) fn set_docked(&mut self, docked: bool) {
-        self.panel.docked = docked;
-    }
-
-    /// The King's state pill in `area` of the dock's tab strip.
-    pub(super) fn strip(&mut self, ui: &mut egui::Ui, area: egui::Rect) {
-        let transcript = &self.session.transcript;
-        king_strip(
-            ui,
-            area,
-            &self.session.state,
-            transcript.running,
-            transcript.model.as_deref(),
-        );
-    }
-
     /// The King's items in the dock's `···` menu; true when one was picked.
     pub(super) fn menu(&mut self, ui: &mut egui::Ui) -> bool {
         let running = self.session.transcript.running;
         let auto_mode = self.session.auto_mode();
-        let picked = king_menu(ui, &self.session.state, running, auto_mode, true);
+        let picked = king_menu(ui, &self.session.state, running, auto_mode);
         picked.map(|action| self.run(action)).is_some()
     }
 }
@@ -155,7 +138,7 @@ impl AppChat {
 }
 
 impl AppChat {
-    /// Read-only: the control API and MCP report it, nothing outside the header sets it.
+    /// Read-only: the control API and MCP report it, only chat controls set it.
     /// The King's chat process state.
     pub(super) fn state(&self) -> &crate::chat::SessionState {
         &self.session.state
@@ -165,7 +148,7 @@ impl AppChat {
         self.session.auto_mode()
     }
 
-    /// The model the chat header shows.
+    /// The model shown in chat session details.
     pub(super) fn running_model(&self) -> Option<&str> {
         self.session.transcript.model.as_deref()
     }

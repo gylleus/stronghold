@@ -40,7 +40,7 @@ fn identity(metadata: &Metadata) -> u64 {
 impl Tail {
     fn baseline(file: &mut File, metadata: &Metadata) -> Self {
         // If attachment falls in an unfinished record, discard its remainder too.
-        let mut end = [b'\n'];
+        let mut end = *b"\n";
         if metadata.len() > 0 {
             let _ = file.seek(SeekFrom::End(-1));
             let _ = file.read_exact(&mut end);
