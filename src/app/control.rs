@@ -499,6 +499,7 @@ impl StrongholdApp {
                 self.traffic.calls.push((call, None));
                 Ok(json!({ "drawn": true }))
             }
+            ControlCommand::HoldFrame(request) => self.hold_frame(ctx, &request),
             ControlCommand::Finish(request) => self.control_finish(request),
             ControlCommand::Board(request) => self.control_board(request),
             ControlCommand::Raise(launch, _) => {
@@ -638,7 +639,8 @@ impl StrongholdApp {
                 self.remove_attention(&NodeId::terminal(&delivery.coordinator_handle));
             }
         }
-        self.farm.pulse(crate::ui::farm::Pulse::Broadcast);
+        self.holds()
+            .for_each(|farm| farm.pulse(crate::ui::farm::Pulse::Broadcast));
         let spawned = std::thread::Builder::new()
             .name("control-broadcast".into())
             .spawn(move || {

@@ -3,6 +3,7 @@
 
 pub mod client;
 pub mod commands;
+pub mod hold;
 pub mod protocol;
 mod review;
 pub mod server;

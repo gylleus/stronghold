@@ -130,7 +130,9 @@ impl StrongholdApp {
                 .filter(|a| a.live)
                 .map(|a| a.id);
             if self.review.queue.apply_status(&url, result, now) {
-                self.farm.celebrate_merge(agent, ctx.input(|i| i.time));
+                let now_s = ctx.input(|i| i.time);
+                self.holds()
+                    .for_each(|farm| farm.celebrate_merge(agent.clone(), now_s));
                 rang = true;
             }
             self.review.dirty = true;
@@ -202,7 +204,8 @@ impl StrongholdApp {
                                     .is_none_or(|n| !n.is_parked())
                         })
                         .map(|a| a.id);
-                    self.farm.celebrate_pr(agent, time);
+                    self.holds()
+                        .for_each(|farm| farm.celebrate_pr(agent.clone(), time));
                 }
                 ctx.request_repaint();
             } else {

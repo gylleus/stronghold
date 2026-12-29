@@ -743,6 +743,38 @@ are ignored.
 → {"ok":true,"result":{"drawn":true}}
 ```
 
+### `hold_frame`
+
+Draws one frame of the hold offscreen and returns it as a PNG, for a view outside the app (the
+[Orca plugin](../orca-plugin/README.md)). The app keeps a second hold for this, with its own
+camera, fed the same clan and effects as the window's and sharing its selection; it is freed
+after two minutes without a request. Works while the window is hidden.
+
+| param | type | default |
+|---|---|---|
+| `width`, `height` | int (required) | the view in points, 1 to 4096 |
+| `scale` | number | 1: pixels per point, 0.5 to 4; the frame is at most 4096 pixels per side |
+| `events` | list | pointer input since the last frame, in view points (at most 256) |
+
+Events: `{"type":"move","x","y"}`, `{"type":"down"|"up","x","y","keys"?}` (the primary
+button), `{"type":"wheel","dx","dy","keys"?}` (content movement in points; `keys.ctrl`, as a
+browser reports a pinch, or `keys.cmd` zooms) and `{"type":"leave"}`. `keys` is
+`{"shift","ctrl","alt","cmd"}`, all optional bools. Right clicks are not forwarded: the
+context menu's actions open dialogs in the app window.
+
+```json
+{"v":1,"method":"hold_frame","params":{"width":420,"height":640,"scale":2,
+  "events":[{"type":"down","x":202,"y":272},{"type":"up","x":202,"y":272}]}}
+→ {"ok":true,"result":{"png":"iVBORw0…","width":840,"height":1280,"scale":2,
+   "clicked":{"id":"term:term_…","label":"Tova Cinderhall","handle":"term_…","live":true},
+   "hovered":null,"selected":{"id":"term:term_…","label":"Tova Cinderhall","handle":"term_…","live":true}}}
+```
+
+`clicked` is the dwarf a click landed on this frame, `hovered` the one under the pointer and
+`selected` the app's primary selection; each is `null` when there is none. A sidebar-sized frame
+takes about 15 ms in a release build. A failure while drawing is reported as `failed` and does
+not affect the app.
+
 ## Notifications
 
 Every notification goes through one dispatcher in the app: agents' `notify`, nodes entering

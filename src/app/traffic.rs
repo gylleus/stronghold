@@ -35,13 +35,9 @@ impl StrongholdApp {
         let Some(snapshot) = &self.snapshot else {
             return;
         };
-        if messages
+        let envoy_sent = messages
             .iter()
-            .any(|m| super::envoy_visuals::sent_by_envoy(m, snapshot))
-        {
-            self.farm.envoy_activity(true, ctx.input(|i| i.time));
-            ctx.request_repaint();
-        }
+            .any(|m| super::envoy_visuals::sent_by_envoy(m, snapshot));
         let flights: Vec<_> = messages
             .iter()
             .filter_map(|m| {
@@ -52,6 +48,12 @@ impl StrongholdApp {
                 flight
             })
             .collect();
+        if envoy_sent {
+            let now_s = ctx.input(|i| i.time);
+            self.holds()
+                .for_each(|farm| farm.envoy_activity(true, now_s));
+            ctx.request_repaint();
+        }
         if flights.is_empty() {
             return;
         }
@@ -59,7 +61,8 @@ impl StrongholdApp {
         let still = crate::ui::farm::death::reduce_motion();
         for flight in flights {
             log::debug!("traffic: {:?}", flight);
-            self.farm.message(flight, now_s, still);
+            self.holds()
+                .for_each(|farm| farm.message(flight.clone(), now_s, still));
         }
         ctx.request_repaint();
     }
@@ -84,7 +87,8 @@ impl StrongholdApp {
         let still = crate::ui::farm::death::reduce_motion();
         for (id, cue) in &cues {
             log::debug!("pop: {id:?} {cue:?}");
-            self.farm.pop(id.clone(), *cue, now_s, still);
+            self.holds()
+                .for_each(|farm| farm.pop(id.clone(), *cue, now_s, still));
         }
         self.pop_sound(cues.iter().map(|(_, cue)| *cue));
         ctx.request_repaint();
@@ -177,7 +181,8 @@ impl StrongholdApp {
                 continue;
             }
             log::debug!("beam: {:?}", beam);
-            self.farm.beam(beam, now_s, still);
+            self.holds()
+                .for_each(|farm| farm.beam(beam.clone(), now_s, still));
         }
         ctx.request_repaint();
     }

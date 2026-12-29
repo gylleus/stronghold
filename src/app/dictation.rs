@@ -166,7 +166,9 @@ impl StrongholdApp {
         {
             target = Some(node.clone());
         }
-        self.farm.set_voice_target(target, ctx.input(|i| i.time));
+        let now_s = ctx.input(|i| i.time);
+        self.holds()
+            .for_each(|farm| farm.set_voice_target(target.clone(), now_s));
     }
 
     /// Runs dictation for this frame: takes ⌘E/Esc before other shortcuts see them, delivers a

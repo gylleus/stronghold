@@ -1,0 +1,62 @@
+{
+  "manifestVersion": 2,
+  "id": "stronghold",
+  "name": "Stronghold",
+  "version": "0.1.0",
+  "description": "The live Stronghold hold inside Orca: see who needs you, click a dwarf to jump to its terminal, and talk to it. Stronghold runs in the background.",
+  "engines": {
+    "orca": ">=1.4.300"
+  },
+  "execution": "trusted-worker",
+  "pluginApi": 1,
+  "main": "src/worker.ts",
+  "contributes": {
+    "panels": [
+      {
+        "id": "hold",
+        "title": "Stronghold",
+        "icon": "hammer",
+        "entry": "src/hold.html",
+        "ui": "html",
+        "whenHidden": "keep"
+      }
+    ],
+    "commands": [
+      {
+        "id": "stronghold.start",
+        "title": "Stronghold: Start in the background"
+      }
+    ],
+    "statusBarItems": [
+      {
+        "id": "needs",
+        "text": "Stronghold",
+        "icon": "hammer",
+        "tooltip": "Stronghold: dwarves waiting on you",
+        "alignment": "left",
+        "command": "stronghold.start"
+      }
+    ],
+    "settings": [
+      {
+        "key": "controlSocket",
+        "title": "Control socket",
+        "description": "Path to Stronghold's control socket. Leave empty for the default in Stronghold's data folder.",
+        "type": "string",
+        "default": "",
+        "placeholder": "~/Library/Application Support/Stronghold/control.sock"
+      }
+    ]
+  },
+  "capabilities": [
+    {
+      "kind": "workspace:read"
+    },
+    {
+      "kind": "workspace:write"
+    },
+    {
+      "kind": "settings:own"
+    }
+  ]
+}
