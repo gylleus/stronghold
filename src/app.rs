@@ -29,6 +29,7 @@ mod mail;
 mod messages;
 mod needs;
 mod notifications;
+mod orca_hold;
 mod palette;
 mod pane_windows;
 mod panes;
@@ -100,6 +101,10 @@ pub struct StrongholdApp {
     snapshot: Option<ClanSnapshot>,
     clan: ClanView,
     farm: ui::farm::FarmView,
+    /// The hold drawn offscreen for the Orca plugin; `None` until it asks for a frame.
+    orca_hold: Option<orca_hold::OrcaHold>,
+    /// The window's GPU, shared with the offscreen hold.
+    render_state: Option<eframe::egui_wgpu::RenderState>,
     files: ui::file_viewer::FileViewer,
     board: board::AppBoard,
     /// Node selected in the clan, shared with the side panels.
@@ -307,6 +312,8 @@ impl StrongholdApp {
                 farm.three_d.set_render_state(cc.wgpu_render_state.clone());
                 farm
             },
+            orca_hold: None,
+            render_state: cc.wgpu_render_state.clone(),
             selected: None,
             hold_focus_request: None,
             conversation_focus_requested: false,
@@ -771,7 +778,8 @@ impl StrongholdApp {
         let response =
             ui::king::king_details(ui, &mut self.king, inputs, || Box::new(OrcaClient::new()));
         if self.king.broadcast.take_sent() {
-            self.farm.pulse(ui::farm::Pulse::Broadcast);
+            self.holds()
+                .for_each(|farm| farm.pulse(ui::farm::Pulse::Broadcast));
             for handle in self.king.broadcast.take_sent_targets() {
                 self.remove_attention(&NodeId::terminal(&handle));
             }
@@ -1205,7 +1213,7 @@ impl StrongholdApp {
         if self.worktrees.tick(worktrees, now_ms) {
             self.poller.send(PollerCommand::RefreshNow);
         }
-        let ready = self
+        let ready: std::collections::BTreeSet<NodeId> = self
             .snapshot
             .as_ref()
             .map(|s| {
@@ -1224,7 +1232,8 @@ impl StrongholdApp {
                     .collect()
             })
             .unwrap_or_default();
-        self.farm.set_ready_to_wrap(ready);
+        self.holds()
+            .for_each(|farm| farm.set_ready_to_wrap(ready.clone()));
         self.worktrees
             .tick_auto(*self.whip_window.worktree_settings(), now_ms);
         if !std::mem::take(&mut self.cleanup_in_farm) {
@@ -1615,8 +1624,9 @@ impl eframe::App for StrongholdApp {
                 crate::traffic::resolve(snapshot, &event.binding.actor)
             {
                 log::debug!(target: "stronghold::activity", "delivered actor={} kind={:?}", id.0, event.kind);
-                self.farm
-                    .file_activity(id, event.kind, ctx.input(|i| i.time));
+                let now_s = ctx.input(|i| i.time);
+                self.holds()
+                    .for_each(|farm| farm.file_activity(id.clone(), event.kind, now_s));
             }
         }
         self.poll_traffic(ctx);
@@ -1709,6 +1719,7 @@ impl eframe::App for StrongholdApp {
         self.sync_screen_watch();
         self.sync_transcript();
         self.publish_control_status();
+        self.drop_idle_orca_hold();
         ctx.request_repaint_after(TICK);
     }
 

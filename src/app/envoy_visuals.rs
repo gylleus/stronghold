@@ -56,7 +56,9 @@ impl StrongholdApp {
             .envoy_items
             .observe(inbox.chain(drafts).chain(requests))
         {
-            self.farm.envoy_activity(false, ctx.input(|i| i.time));
+            let now_s = ctx.input(|i| i.time);
+            self.holds()
+                .for_each(|farm| farm.envoy_activity(false, now_s));
             ctx.request_repaint();
         }
     }

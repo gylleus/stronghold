@@ -418,25 +418,15 @@ impl StrongholdApp {
                     });
                 });
             }
-            Some(data) => {
+            Some(_) => {
                 self.farm.set_envoy_receipt(receipt);
+                let Some(feed) = self.farm_feed() else {
+                    return;
+                };
+                feed.apply(&mut self.farm);
                 let Some(snapshot) = &self.snapshot else {
                     return;
                 };
-                self.farm.hide_plain_terminals = self.whip_window.hide_plain_terminals();
-                self.farm.set_art(self.whip_window.art());
-                self.farm.set_king_busy(self.king_thinking());
-                self.farm.set_king_focused(self.shows_chat());
-                self.farm.set_envoy_health(self.envoy_status().health());
-                self.farm.set_envoy_pending(self.envoy_core.pending_count());
-                let sites = ui::farm::rubble::sites(
-                    &data.worktrees,
-                    &snapshot.nodes,
-                    self.worktrees.stale_plan(),
-                );
-                self.farm.set_rubble(sites, self.worktrees.cleanup_job());
-                self.farm.set_ledger(self.ledger.poll().clone());
-                self.farm.set_graveyard(self.graveyard.poll().clone());
                 let response = self.farm.show(ui, snapshot, &mut self.clan);
                 self.cleanup_in_farm = true;
                 if response.open_ledger {
@@ -534,5 +524,58 @@ impl StrongholdApp {
                 .auto_shrink([false, false])
                 .show(ui, |ui| self.details_contents(ui, now_ms));
         });
+    }
+}
+
+/// What a hold shows besides the snapshot: art, the King, the Envoy, rubble, the Ledger and
+/// the Graveyard. The window's hold and the one drawn for Orca get the same.
+pub(super) struct FarmFeed {
+    hide_plain_terminals: bool,
+    art: ui::farm::art::ArtSettings,
+    king_busy: bool,
+    king_focused: bool,
+    envoy_health: crate::envoy::EnvoyHealth,
+    envoy_pending: usize,
+    rubble: Vec<ui::farm::rubble::Site>,
+    cleanup: Option<ui::farm::rubble::CleanupJob>,
+    ledger: crate::ledger::Shelf,
+    graveyard: std::sync::Arc<crate::graveyard::watch::Plot>,
+}
+
+impl FarmFeed {
+    pub(super) fn apply(&self, farm: &mut ui::farm::FarmView) {
+        farm.hide_plain_terminals = self.hide_plain_terminals;
+        farm.set_art(&self.art);
+        farm.set_king_busy(self.king_busy);
+        farm.set_king_focused(self.king_focused);
+        farm.set_envoy_health(self.envoy_health);
+        farm.set_envoy_pending(self.envoy_pending);
+        farm.set_rubble(self.rubble.clone(), self.cleanup.clone());
+        farm.set_ledger(self.ledger.clone());
+        farm.set_graveyard(self.graveyard.clone());
+    }
+}
+
+impl StrongholdApp {
+    /// The hold's feed, once the app has Orca data and a snapshot.
+    pub(super) fn farm_feed(&mut self) -> Option<FarmFeed> {
+        let (data, snapshot) = (self.data.as_ref()?, self.snapshot.as_ref()?);
+        let rubble = ui::farm::rubble::sites(
+            &data.worktrees,
+            &snapshot.nodes,
+            self.worktrees.stale_plan(),
+        );
+        Some(FarmFeed {
+            hide_plain_terminals: self.whip_window.hide_plain_terminals(),
+            art: self.whip_window.art().clone(),
+            king_busy: self.king_thinking(),
+            king_focused: self.shows_chat(),
+            envoy_health: self.envoy_status().health(),
+            envoy_pending: self.envoy_core.pending_count(),
+            rubble,
+            cleanup: self.worktrees.cleanup_job(),
+            ledger: self.ledger.poll().clone(),
+            graveyard: self.graveyard.poll().clone(),
+        })
     }
 }

@@ -3,6 +3,11 @@
 install:
     scripts/install.sh
 
+# Loads the Orca plugin from this checkout into Orca; it follows the folder as it changes.
+# The first load prints an `--approve` command to re-run.
+orca-plugin:
+    orca plugin dev load orca-plugin
+
 # Same as install, but leaves ~/.cargo/bin/stronghold alone.
 install-app:
     scripts/install.sh --app-only
