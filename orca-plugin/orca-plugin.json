@@ -1,9 +1,9 @@
 {
   "manifestVersion": 2,
-  "id": "stronghold",
-  "name": "Stronghold",
+  "id": "clan",
+  "name": "Clan",
   "version": "0.1.0",
-  "description": "The live Stronghold hold inside Orca: see who needs you, click a dwarf to jump to its terminal, and talk to it. Stronghold runs in the background.",
+  "description": "Every dwarf across your Orca workspaces in one pixel-art hall: who needs you, who is working, what each last said. Click one to jump to it, reply in place, or start a new dwarf in a fresh worktree.",
   "engines": {
     "orca": ">=1.4.300"
   },
@@ -13,38 +13,39 @@
   "contributes": {
     "panels": [
       {
-        "id": "hold",
-        "title": "Stronghold",
+        "id": "hall",
+        "title": "Clan",
         "icon": "hammer",
-        "entry": "src/hold.html",
+        "entry": "src/hall.html",
         "ui": "html",
         "whenHidden": "keep"
       }
     ],
     "commands": [
       {
-        "id": "stronghold.start",
-        "title": "Stronghold: Start in the background"
+        "id": "clan.open",
+        "title": "Clan: Show the hall"
       }
     ],
     "statusBarItems": [
       {
         "id": "needs",
-        "text": "Stronghold",
+        "text": "Clan",
         "icon": "hammer",
-        "tooltip": "Stronghold: dwarves waiting on you",
+        "tooltip": "Dwarves waiting on you",
         "alignment": "left",
-        "command": "stronghold.start"
+        "command": "clan.open"
       }
     ],
-    "settings": [
+    "events": [
       {
-        "key": "controlSocket",
-        "title": "Control socket",
-        "description": "Path to Stronghold's control socket. Leave empty for the default in Stronghold's data folder.",
-        "type": "string",
-        "default": "",
-        "placeholder": "~/Library/Application Support/Stronghold/control.sock"
+        "on": "agent.status.changed"
+      },
+      {
+        "on": "workspace.created"
+      },
+      {
+        "on": "workspace.removed"
       }
     ]
   },
@@ -56,7 +57,13 @@
       "kind": "workspace:write"
     },
     {
-      "kind": "settings:own"
+      "kind": "workspace:create"
+    },
+    {
+      "kind": "agent:read"
+    },
+    {
+      "kind": "agent:launch"
     }
   ]
 }

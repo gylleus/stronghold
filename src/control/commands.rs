@@ -191,8 +191,6 @@ pub enum ControlCommand {
     AgentMessage(crate::traffic::AgentMessage),
     /// An MCP tool call acted on agents: draw it as a beam from its caller.
     ToolCall(crate::traffic::beam::ToolCall),
-    /// Draw one frame of the Hold offscreen for a view outside the app, after its input.
-    HoldFrame(crate::control::hold::FrameRequest),
     /// Run a summoned ghost's spawn plan, then record its rising; answered within the duration.
     /// Never parsed from a method.
     Summon(Box<crate::graveyard::summon::SummonLaunch>, Duration),
@@ -435,9 +433,6 @@ impl ControlCommand {
                 crate::traffic::AgentMessage::from_params(params).map(Self::AgentMessage)
             }
             "tool_call" => crate::traffic::beam::ToolCall::from_params(params).map(Self::ToolCall),
-            "hold_frame" => {
-                crate::control::hold::FrameRequest::from_params(params).map(Self::HoldFrame)
-            }
             _ => return None,
         };
         Some(result)

@@ -253,7 +253,6 @@ impl StrongholdApp {
     pub(super) fn status_report(&mut self) {
         self.open_chat();
         self.chat.session.send(STATUS_REPORT_PROMPT);
-        self.holds()
-            .for_each(|farm| farm.pulse(crate::ui::farm::Pulse::StatusReport));
+        self.farm.pulse(crate::ui::farm::Pulse::StatusReport);
     }
 }

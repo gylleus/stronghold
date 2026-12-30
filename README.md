@@ -71,9 +71,11 @@ Resurrect 64 palette, native “Hold pixels”.*
   shows their GitHub status.
 - **Stay in touch through the Envoy.** An optional Slack liaison routes messages
   between people and agents; routine sends go out on their own, the rest wait for approval.
-- **Use it from Orca.** The [Orca plugin](orca-plugin/README.md) shows the live hold in
-  Orca's right sidebar while Stronghold runs hidden in the background: click a dwarf to jump to
-  its terminal, see who needs you, and message the selected dwarf. `just orca-plugin` loads it.
+- **Run the clan from Orca.** The [Clan plugin](orca-plugin/README.md) shows every dwarf
+  across your Orca workspaces in a pixel-art hall in Orca's right sidebar: who needs you, who is
+  working, what each last said. Reply in place or start a new dwarf in a fresh worktree; it reads
+  Orca directly, so Stronghold needn't run. `just orca-plugin` loads it. To delegate from Orca,
+  run [the King as an Orca bot](docs/orca-king.md).
 - **Share context.** Search and read the Ledger, load role instructions from the
   playbook, or use Stronghold's MCP tools from your own agent chat.
 

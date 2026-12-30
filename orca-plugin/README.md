@@ -1,58 +1,36 @@
-# Stronghold for Orca
+# Clan: the clan inside Orca
 
-An Orca plugin that brings Stronghold into Orca: the live pixel-art hold in Orca's right
-sidebar, who needs you, and a message box for the selected dwarf. Stronghold keeps running in
-the background and does all the work; you don't need to open its window.
+An Orca plugin that shows every dwarf across your Orca workspaces in one place, without
+Stronghold:
 
-## Use it
+- **The hall:** a pixel-art strip with every live dwarf, animated by state. Dwarves waiting on you
+  wave under a `!`; working dwarves hammer at an anvil; finished ones rest their hammer. Hover
+  for the name, click to select, double-click to jump to the dwarf.
+- **The list:** Needs you, Working, Finished and Resting. Each dwarf shows its repo, agent, how
+  long it has been in that state, what it is doing or last said, and its PR with checks. Click
+  to select it, double-click to open its terminal (or its workspace when it has none).
+- **Reply:** a box at the bottom sends text to the selected dwarf's prompt.
+- **New dwarf:** pick a repo, an agent and a name (one is suggested), write the kickoff, and the
+  plugin creates a worktree named after the dwarf and starts the agent there with your prompt.
+- **Status bar:** how many dwarves need you.
 
-1. Install Stronghold (`just install`) so the running app can draw its hold for Orca.
-2. Load the plugin: `just orca-plugin`, then re-run the `--approve` command it prints. It runs
-   as you (Orca's `trusted-worker` profile), so Orca asks once.
-3. Open **Stronghold** (the hammer) in Orca's right sidebar.
+Everything is drawn in the panel. The worker reads `orca worktree ps --json` when an agent's
+status changes, and every 4 seconds, then sends the panel a few KB of JSON when the clan changes.
 
-If Stronghold isn't running, the plugin starts it hidden (`open -g -j`). The status bar item
-shows how many dwarves need you; clicking it starts Stronghold if it is down.
+For delegation, run the King as an Orca bot: see [docs/orca-king.md](../docs/orca-king.md).
 
-In the panel:
-
-- **Click a dwarf** to select it and jump to its terminal in Orca.
-- **Drag** to pan, **scroll or pinch** to zoom, **hover** for the dwarf's tooltip.
-- **The top strip** lists who needs you; click a name to jump to its terminal.
-- **The message box** types into the selected dwarf's terminal and presses Enter.
-
-## How it works
-
-```
-Orca panel (src/hold.ts)  ──plugin.request──▶  worker (src/worker.ts)  ──control.sock──▶  Stronghold
-   canvas, input                                 relays, terminal.focus                    hold_frame
-```
-
-- Stronghold draws a second hold offscreen on its GPU, with its own camera, fed the same clan
-  and effects as the window's, and answers each `hold_frame` request with a PNG
-  ([control API](../docs/control-api.md#hold_frame)). It frees that hold after two minutes
-  without requests.
-- The panel asks for the next frame as soon as one is drawn while you interact, and about
-  eight times a second otherwise, sending the pointer events it saw since the last one. A
-  sidebar frame takes about 15 ms in Stronghold.
-- The worker polls `status`, `agents` and `attention_queue` every few seconds for the status bar
-  and the needs strip, and focuses terminals with Orca's `terminal.focus`.
-
-## Limits
-
-- Right clicks aren't forwarded: the context menu's actions (close, whip, park) open dialogs
-  in Stronghold's window. Use Stronghold's window or its MCP tools for those.
-- Keyboard shortcuts in the hold (Cmd+], j/k) don't reach Stronghold.
-- Plugin frames have no microphone, so voice stays in Stronghold.
-
-## Develop
-
-`orca plugin dev watch orca-plugin` reloads on save and streams the logs. To point a dev copy at
-a test Stronghold (one started with its own `STRONGHOLD_DATA_DIR`):
+## Load it
 
 ```sh
-orca plugin dev request orca-plugin stronghold.socket --data '{"path":"/path/to/control.sock"}'
+just orca-plugin        # orca plugin dev load orca-plugin; approve the fingerprint it prints
 ```
 
-An empty `path` goes back to the default socket. `orca plugin shot local.stronghold --panel hold`
-saves a picture of the panel.
+Then open **Clan** (hammer icon) in Orca's right sidebar.
+
+## Files
+
+- `orca-plugin.json`: the manifest (panel, status bar item, events, capabilities).
+- `src/worker.ts`: reads the clan from Orca and runs focus, reply and new dwarf.
+- `src/hall.html`, `src/hall.ts`: the panel.
+- `src/sprites.ts`: the pixel dwarves, one look per name, the coat in its agent's colour.
+- `src/protocol.ts`: the panel ↔ worker contract.

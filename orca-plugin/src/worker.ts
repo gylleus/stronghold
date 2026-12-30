@@ -1,264 +1,222 @@
-// The plugin's worker: talks to the running Stronghold over its control socket
-// (docs/control-api.md) and to Orca through the host API. Stronghold does the work; this only
-// relays frames and input, and starts Stronghold hidden when it is not running.
+// The Clan worker: reads every workspace and agent from Orca (`orca worktree ps`, the same view
+// as Orca's sidebar), posts the clan to the panel when it changes, keeps the status bar count, and
+// runs the panel's actions through Orca's host API. Nothing here talks to Stronghold.
 import { execFile } from 'node:child_process'
-import { existsSync } from 'node:fs'
-import { createConnection, type Socket } from 'node:net'
-import { homedir } from 'node:os'
-import { join } from 'node:path'
 import type { OrcaWorkerApi } from 'orca/worker'
-import type { Dwarf, Need, Summary } from './protocol'
+import type { Clan, Dwarf, DwarfState, Pr, Project } from './protocol'
 
-const DEFAULT_SOCKET = join(homedir(), 'Library/Application Support/Stronghold/control.sock')
-/** How often the status bar and the panel's needs list refresh. */
-const SUMMARY_EVERY_MS = 4000
-/** Stronghold answers a frame within its UI timeout; past this the socket is reset. */
-const CALL_TIMEOUT_MS = 15000
+/** Refresh at least this often, so "last said" and "doing" stay fresh between status events. */
+const REFRESH_EVERY_MS = 4000
+/** Status events arrive in bursts; refresh once per burst. */
+const EVENT_DEBOUNCE_MS = 250
 
-type ControlReply = { ok: boolean; result?: any; error?: { code: string; message: string } }
-
-class ControlError extends Error {
-  constructor(
-    readonly code: string,
-    message: string
-  ) {
-    super(message)
-  }
-}
-
-/** One connection to the control socket; requests are answered in order, one line each. */
-class Control {
-  /** The socket path; a change drops the open connection. */
-  path = DEFAULT_SOCKET
-  private socket: Socket | null = null
-  private buffer = ''
-  private waiting: { resolve: (r: ControlReply) => void; reject: (e: Error) => void }[] = []
-
-  private connect(): Socket {
-    if (this.socket) return this.socket
-    const socket = createConnection(this.path)
-    socket.setEncoding('utf8')
-    socket.on('data', (chunk: string) => {
-      this.buffer += chunk
-      let newline: number
-      while ((newline = this.buffer.indexOf('\n')) >= 0) {
-        const line = this.buffer.slice(0, newline)
-        this.buffer = this.buffer.slice(newline + 1)
-        const next = this.waiting.shift()
-        if (!next) continue
-        try {
-          next.resolve(JSON.parse(line))
-        } catch (error) {
-          next.reject(error as Error)
-        }
-      }
-    })
-    const fail = (error: Error) => this.reset(error)
-    socket.on('error', fail)
-    socket.on('close', () => fail(new ControlError('unavailable', 'Stronghold closed the connection')))
-    this.socket = socket
-    return socket
-  }
-
-  setPath(path: string) {
-    const next = path.trim().replace(/^~(?=\/)/, homedir()) || DEFAULT_SOCKET
-    if (next === this.path) return
-    this.path = next
-    this.reset(new ControlError('unavailable', 'the control socket changed'))
-  }
-
-  reset(error: Error) {
-    this.socket?.destroy()
-    this.socket = null
-    this.buffer = ''
-    for (const w of this.waiting.splice(0)) w.reject(error)
-  }
-
-  async call(method: string, params?: unknown): Promise<any> {
-    const socket = this.connect()
-    const reply = await new Promise<ControlReply>((resolve, reject) => {
-      const timer = setTimeout(
-        () => this.reset(new ControlError('timeout', `Stronghold did not answer ${method}`)),
-        CALL_TIMEOUT_MS
-      )
-      this.waiting.push({
-        resolve: (r) => (clearTimeout(timer), resolve(r)),
-        reject: (e) => (clearTimeout(timer), reject(e))
-      })
-      socket.write(JSON.stringify({ v: 1, method, params: params ?? null }) + '\n')
-    })
-    if (!reply.ok) {
-      throw new ControlError(reply.error?.code ?? 'failed', reply.error?.message ?? 'failed')
-    }
-    return reply.result
-  }
-}
-
-/** Starts Stronghold hidden (`open -g -j`), unless its socket is already there. */
-function startStronghold(socket: string): Promise<boolean> {
-  if (existsSync(socket)) return Promise.resolve(false)
-  return new Promise((resolve) => {
-    execFile('/usr/bin/open', ['-g', '-j', '-b', 'com.gylleus.stronghold'], (error) =>
-      resolve(!error)
-    )
-  })
-}
-
-function dwarf(node: any): Dwarf | null {
-  if (!node || typeof node.id !== 'string') return null
-  return { id: node.id, label: node.label ?? node.id, handle: node.handle ?? null, live: node.live }
-}
-
-function reasonOf(needsInput: any): string {
-  if (!needsInput) return 'waiting'
-  if (typeof needsInput.question === 'string' && needsInput.question) return needsInput.question
-  return (
-    {
-      permission: 'asks permission',
-      choice: 'asks you to choose',
-      multi_select: 'asks you to choose',
-      confirm: 'asks you to confirm',
-      freeform_question: 'asks a question'
-    }[needsInput.kind as string] ?? 'waiting on you'
-  )
-}
+const ORDER: Record<DwarfState, number> = { needs: 0, working: 1, done: 2, resting: 3 }
 
 let timer: ReturnType<typeof setInterval> | undefined
 
-export function deactivate(): void {
-  clearInterval(timer)
+function orcaCli(args: string[]): Promise<any> {
+  const cli = process.env.ORCA_CLI_COMMAND || 'orca'
+  return new Promise((resolve, reject) => {
+    execFile(cli, [...args, '--json'], { maxBuffer: 32 * 1024 * 1024 }, (error, stdout) => {
+      if (error && !stdout) return reject(error)
+      try {
+        const answer = JSON.parse(stdout)
+        if (answer.ok === false) return reject(new Error(answer.error?.message ?? 'orca failed'))
+        resolve(answer.result)
+      } catch {
+        reject(error ?? new Error('orca printed no JSON'))
+      }
+    })
+  })
 }
 
-export default async function activate(orca: OrcaWorkerApi): Promise<void> {
-  const control = new Control()
-  const readSocket = async () => {
-    const value = await orca.settings.get('controlSocket').catch(() => undefined)
-    control.setPath(typeof value === 'string' ? value : '')
-  }
-  await readSocket()
-  orca.settings.onDidChange(() => void readSocket())
-  let lastSummary = ''
-  let started = false
+const clip = (text: unknown, max = 400): string | null => {
+  if (typeof text !== 'string') return null
+  const flat = text.replace(/\s+/g, ' ').trim()
+  return flat ? (flat.length > max ? `${flat.slice(0, max - 1)}…` : flat) : null
+}
 
-  async function focusTerminal(handle: string | null): Promise<boolean> {
-    if (!handle) return false
-    try {
-      const { focused } = await orca.host.call('terminal.focus', { terminalId: handle })
-      if (focused) return true
-    } catch (error) {
-      orca.log(`terminal.focus ${handle}: ${(error as Error).message}`)
+function agentState(state: string): DwarfState {
+  if (state === 'blocked' || state === 'waiting') return 'needs'
+  if (state === 'working') return 'working'
+  return 'done'
+}
+
+function pr(linked: any): Pr | null {
+  if (!linked?.url) return null
+  return {
+    number: linked.number,
+    url: linked.url,
+    title: clip(linked.title, 120) ?? '',
+    state: linked.state ?? 'open',
+    checks: linked.checksSummary?.state && linked.checksSummary.state !== 'none' ? linked.checksSummary.state : null
+  }
+}
+
+export function clanFrom(worktrees: any[]): Dwarf[] {
+  const dwarves: Dwarf[] = []
+  for (const w of worktrees) {
+    if (w.isArchived) continue
+    const base = {
+      name: w.displayName || w.branch?.replace('refs/heads/', '') || w.repo,
+      repo: w.repo,
+      branch: w.branch?.replace('refs/heads/', '') ?? null,
+      workspaceId: w.worktreeId,
+      pr: pr(w.linkedPR)
     }
-    // Stronghold knows terminals by the CLI's runtime handle; the CLI shows those directly.
-    const cli = process.env.ORCA_CLI_COMMAND || 'orca'
-    return new Promise((resolve) =>
-      execFile(cli, ['terminal', 'switch', '--terminal', handle, '--json'], (error) => {
-        if (error) orca.log(`orca terminal switch ${handle}: ${error.message}`)
-        resolve(!error)
+    // Only the main agent of each pane: subagents show inside their parent's terminal.
+    const agents = (w.agents ?? []).filter((a: any) => !a.parentPaneKey)
+    if (!agents.length) {
+      dwarves.push({
+        ...base,
+        id: w.worktreeId,
+        terminal: null,
+        agent: null,
+        state: 'resting',
+        since: w.lastActivityAt ?? null,
+        asked: null,
+        said: null,
+        doing: null
       })
-    )
+      continue
+    }
+    agents.forEach((a: any, index: number) => {
+      const state = agentState(a.state)
+      dwarves.push({
+        ...base,
+        name: agents.length > 1 ? `${base.name} · ${index + 1}` : base.name,
+        id: `${w.worktreeId}|${a.paneKey}`,
+        terminal: a.address ?? null,
+        agent: a.agentType ?? null,
+        state,
+        since: a.stateStartedAt ?? null,
+        asked: clip(a.prompt),
+        said: clip(a.lastAssistantMessage),
+        doing: state === 'working' ? clip(a.programStatus?.message ?? a.toolName, 120) : null
+      })
+    })
   }
+  return dwarves.sort(
+    (a, b) => ORDER[a.state] - ORDER[b.state] || (b.since ?? 0) - (a.since ?? 0)
+  )
+}
 
-  async function summary(): Promise<Summary> {
+export default async function activate(orca: OrcaWorkerApi) {
+  let clan: Clan = { dwarves: [] }
+  let posted = ''
+  let refreshing: Promise<void> | null = null
+  let debounce: ReturnType<typeof setTimeout> | undefined
+
+  async function load() {
     try {
-      const status = await control.call('status')
-      const waiting = await control.call('agents', { needs_input: true })
-      const queue = await control.call('attention_queue')
-      const needs: Need[] = (waiting.agents ?? []).map((a: any) => ({
-        id: a.id,
-        label: a.label,
-        reason: reasonOf(a.needs_input),
-        handle: a.terminal_handle ?? null
-      }))
-      for (const r of queue.reports ?? []) {
-        if (r.kind !== 'question' && r.kind !== 'blocked') continue
-        if (needs.some((n) => n.id === r.node_id)) continue
-        needs.push({
-          id: r.node_id ?? r.handle ?? r.label,
-          label: r.agent_label ?? r.label ?? 'a dwarf',
-          reason: r.summary ?? r.kind,
-          handle: r.handle ?? null
-        })
-      }
-      return { connected: true, agents: status.clan?.agents, live: status.clan?.live, needs }
+      const result = await orcaCli(['worktree', 'ps', '--limit', '200'])
+      clan = { dwarves: clanFrom(result.worktrees ?? []) }
     } catch (error) {
-      return { connected: false, error: (error as Error).message, needs: [] }
+      clan = { dwarves: clan.dwarves, error: (error as Error).message }
     }
-  }
-
-  async function refresh() {
-    const next = await summary()
-    if (!next.connected && !started) {
-      started = true
-      if (await startStronghold(control.path)) orca.log('started Stronghold in the background')
-    }
-    const text = !next.connected
-      ? 'Stronghold offline'
-      : next.needs.length
-        ? `${next.needs.length} need${next.needs.length === 1 ? 's' : ''} you`
-        : `${next.live ?? 0} dwarves at work`
+    const needs = clan.dwarves.filter((d) => d.state === 'needs')
+    const working = clan.dwarves.filter((d) => d.state === 'working').length
     try {
       await orca.host.call('statusBar.update', {
         id: 'needs',
-        text,
-        tone: !next.connected ? 'danger' : next.needs.length ? 'warning' : 'neutral',
-        tooltip: next.needs.length
-          ? next.needs.map((n) => `${n.label}: ${n.reason}`).join('\n').slice(0, 256)
-          : 'Stronghold'
+        text: needs.length ? `${needs.length} need${needs.length === 1 ? 's' : ''} you` : `${working} at work`,
+        tone: clan.error ? 'danger' : needs.length ? 'warning' : 'neutral',
+        tooltip: needs.length ? needs.map((d) => d.name).join(', ').slice(0, 256) : 'Clan: nobody needs you'
       })
     } catch (error) {
       orca.log(`statusBar.update: ${(error as Error).message}`)
     }
-    const json = JSON.stringify(next)
-    if (json !== lastSummary) {
-      lastSummary = json
-      orca.panels.post('clan.summary', next)
+    const json = JSON.stringify(clan)
+    if (json !== posted) {
+      posted = json
+      orca.panels.post('clan', clan)
     }
   }
 
-  timer = setInterval(() => void refresh(), SUMMARY_EVERY_MS)
+  // One refresh at a time; a request during one waits for it.
+  function refresh() {
+    refreshing ??= load().finally(() => (refreshing = null))
+    return refreshing
+  }
+
+  const soon = () => {
+    clearTimeout(debounce)
+    debounce = setTimeout(() => void refresh(), EVENT_DEBOUNCE_MS)
+  }
+  orca.events.on('agent.status.changed', soon)
+  orca.events.on('workspace.created', soon)
+  orca.events.on('workspace.removed', soon)
+  timer = setInterval(() => void refresh(), REFRESH_EVERY_MS)
   void refresh()
 
-  orca.panels.handle('hold.frame', async (input) => {
-    const frame = await control.call('hold_frame', input)
-    const clicked = dwarf(frame.clicked)
-    // A click on a dwarf jumps to its terminal, as clicking it in Orca's sidebar would.
-    if (clicked?.handle) void focusTerminal(clicked.handle)
-    return {
-      png: frame.png,
-      width: frame.width,
-      height: frame.height,
-      selected: dwarf(frame.selected),
-      hovered: dwarf(frame.hovered),
-      clicked
-    }
+  const find = (id: string) => {
+    const dwarf = clan.dwarves.find((d) => d.id === id)
+    if (!dwarf) throw new Error('That dwarf is gone.')
+    return dwarf
+  }
+
+  orca.panels.handle('clan', async () => {
+    await refresh()
+    return clan
   })
 
-  orca.panels.handle('clan.summary', () => summary())
-
   orca.panels.handle('dwarf.focus', async ({ id }) => {
-    const { agent } = await control.call('agent', { id, screen: false })
-    await control.call('select', { id })
-    return { focused: await focusTerminal(agent?.terminal_handle ?? null) }
+    const dwarf = find(id)
+    if (dwarf.terminal) {
+      const { focused } = await orca.host.call('terminal.focus', { terminalId: dwarf.terminal })
+      if (focused) return { focused }
+    }
+    await orca.host.call('workspace.open', { workspaceId: dwarf.workspaceId })
+    return { focused: true }
   })
 
   orca.panels.handle('dwarf.send', async ({ id, text }) => {
-    await control.call('send', { id, text, enter: true })
+    const dwarf = find(id)
+    if (!dwarf.terminal) throw new Error(`${dwarf.name} has no terminal to type into.`)
+    // The CLI, not terminal.sendText: the host method only reaches the focused workspace's
+    // terminals, and the CLI pastes into a running agent's prompt the way Orca's own send does.
+    try {
+      await orcaCli(['terminal', 'send', '--terminal', dwarf.terminal, '--text', text, '--enter', '--wait-submit', '5'])
+    } catch (error) {
+      const message = (error as Error).message
+      if (/agent_prompt_blocked|permission|trust menu/i.test(message)) {
+        throw new Error(`${dwarf.name} is at a permission or choice menu: answer it in its terminal.`)
+      }
+      throw error
+    }
+    soon()
     return { sent: true }
   })
 
-  orca.panels.handle('stronghold.start', async () => ({ started: await startStronghold(control.path) }))
-
-  // `orca plugin dev request <dir> stronghold.socket '{"path":"…"}'` points a development copy
-  // at another Stronghold (a test instance); an empty path restores the default.
-  orca.panels.handle('stronghold.socket', async (input) => {
-    const path = (input as { path?: unknown } | undefined)?.path
-    if (typeof path === 'string') await orca.settings.set('controlSocket', path)
-    await readSocket()
-    return { path: control.path }
+  orca.panels.handle('projects', async () => {
+    const { projects } = await orca.host.call('project.list', {})
+    return {
+      projects: projects
+        .filter((p: any) => p.kind === 'git' && !p.hidden)
+        .map((p: any): Project => ({ id: p.id, name: p.name, hostId: p.hostId ?? null }))
+        .sort((a: Project, b: Project) => a.name.localeCompare(b.name))
+    }
   })
 
-  orca.commands.register('stronghold.start', async () => {
-    const didStart = await startStronghold(control.path)
-    return didStart ? 'Starting Stronghold in the background.' : 'Stronghold is running.'
+  orca.panels.handle('dwarf.spawn', async ({ projectId, hostId, name, agent, prompt }) => {
+    const kickoff = `You are ${name}, a dwarf in Karl's clan. Sign Slack/#agent-comms posts "— ${name}, Karl's AI agent".\n\n${prompt}`
+    const { workspaceId } = await orca.host.call('workspace.create', {
+      projectId,
+      ...(hostId ? { hostId } : {}),
+      name,
+      agent,
+      prompt: kickoff
+    })
+    soon()
+    return { workspaceId }
   })
+
+  orca.commands.register('clan.open', async () => {
+    await orcaCli(['plugin', 'open', 'local.clan', '--panel', 'hall']).catch(() => {})
+    return 'Clan'
+  })
+}
+
+export function deactivate() {
+  clearInterval(timer)
 }

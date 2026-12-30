@@ -216,8 +216,7 @@ impl StrongholdApp {
             };
             if let Some(action) = action {
                 self.attention_input(&action);
-                self.holds()
-                    .for_each(|farm| farm.prepare_wrap_up(row.node_id.clone()));
+                self.farm.prepare_wrap_up(row.node_id.clone());
                 let id = self.actions.submit(action);
                 self.wrap_up
                     .pending
@@ -235,10 +234,10 @@ impl StrongholdApp {
             return;
         };
         if result.outcome.is_ok() {
-            self.holds().for_each(|farm| farm.confirm_wrap_up(&node));
+            self.farm.confirm_wrap_up(&node);
         }
         if let Err(error) = &result.outcome {
-            self.holds().for_each(|farm| farm.cancel_wrap_up(&node));
+            self.farm.cancel_wrap_up(&node);
             self.wrap_up.stage = Some(Stage::Message(format!(
                 "Wrap up failed for {node}: {error}. Its report is kept."
             )));
