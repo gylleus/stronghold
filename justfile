@@ -3,7 +3,7 @@
 install:
     scripts/install.sh
 
-# Loads the Orca plugin from this checkout into Orca; it follows the folder as it changes.
+# Loads the Clan plugin from this checkout into Orca; it follows the folder as it changes.
 # The first load prints an `--approve` command to re-run.
 orca-plugin:
     orca plugin dev load orca-plugin
